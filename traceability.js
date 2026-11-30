@@ -685,15 +685,25 @@ function classifyTraceAuditLog(log) {
     if (globalAllData.rawOtcheti && globalAllData.rawOtcheti.length > 0) {
         let expectedDelta = (oq !== null && nq !== null) ? diffQty : (nq || 0);
         let targetQty = Math.abs(expectedDelta);
+        let opRawNorm = normalizePartCode(opRaw);
+        let opIsFinished = isFinishedStockOp(opRaw);
+        let lastRouteOpNorm = (globalAllData.tRoutes && globalAllData.tRoutes.length > 0)
+            ? normalizePartCode(globalAllData.tRoutes[globalAllData.tRoutes.length - 1]['Име на операция'] || globalAllData.tRoutes[globalAllData.tRoutes.length - 1]['Име'])
+            : '';
+        let isFinishedOrLast = opIsFinished || (lastRouteOpNorm && opRawNorm === lastRouteOpNorm);
+
         let candidates = globalAllData.rawOtcheti.filter(r => {
             if (String(r['Статус'] || '').trim().toLowerCase() === 'брак') return false;
-            let tDiff = Math.abs(parseSafeTs(r['Дата']) - logTs);
             let rawQ = parseFloat(r['Количество']) || 0;
+            // При намаление (diffQty < 0) положителен отчет на същия детайл важи САМО за преход от междинна към следваща операция (не и за Готов склад / последна оп.)
+            if (expectedDelta < 0 && rawQ > 0) {
+                if (!opRawNorm || isFinishedOrLast) return false;
+                if (normalizePartCode(r['Операция']) === opRawNorm) return false;
+            }
+            let tDiff = Math.abs(parseSafeTs(r['Дата']) - logTs);
             return Math.abs(Math.abs(rawQ) - targetQty) < 0.01 && tDiff < 600000;
         });
         if (candidates.length > 0) {
-            let opRawNorm = normalizePartCode(opRaw);
-            let opIsFinished = isFinishedStockOp(opRaw);
             candidates.sort((a, b) => {
                 let signA = ((parseFloat(a['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
                 let signB = ((parseFloat(b['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
