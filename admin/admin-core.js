@@ -1592,6 +1592,12 @@ function buildDynamicTableRow(item, trueIndex, config) {
         if (!config.readOnlyTab) {
             const tdActions = document.createElement('td'); tdActions.style.textAlign = 'center';
             let extraActionBtns = '';
+            if (currentTab === 'sklad_inventory') {
+                let encodedCode = encodeURIComponent(String(item['ID Детайл'] || '').trim()).replace(/'/g, '%27');
+                extraActionBtns = `
+                    <button type="button" class="action-btn" onclick="window.open('traceability.html?search=${encodedCode}', '_blank')" title="🕵️ Детектив и пълен дневник на движенията в склада" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px;">🕵️</button>
+                `;
+            }
             if (currentTab === 'sklad') {
                 let safeCode = String(item['ID Детайл'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
                 extraActionBtns = `

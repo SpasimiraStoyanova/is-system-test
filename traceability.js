@@ -47,6 +47,21 @@ function normalizePartCode(str) {
     return String(str || '').replace(/[^а-яА-Яa-zA-Z0-9#/?*№]/g, '').toLowerCase();
 }
 
+function escapeTraceHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function isManualAdjustmentOtchet(r) {
+    if (!r) return false;
+    let w = String(r['Оператор'] || '').trim().toLowerCase();
+    return w.includes('корекция наличност') || w.includes('система (корекция');
+}
+
 // 0. Зареждане на Номенклатура, BOM и Склад Материали
 let nomList = [];
 let nomMap = {}; // normCode -> nom, normName -> nom
@@ -348,7 +363,7 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
 
     globalAllData.childrenBOM = childrenRaw;
 
-    // 4. Fetch BOM Parents (Родители - изделия, в които се влага детайлът)
+    // 4. Fetch BOM Parents (Родители - изделия, в които се влага детайлът: от BOM и от Номенклатура -> ID Родител)
     let parentsRaw = [];
     let seenParentNorms = new Set();
 
@@ -361,6 +376,23 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
             if (pCode && !seenParentNorms.has(pNorm) && !normCodes.has(pNorm)) {
                 seenParentNorms.add(pNorm);
                 parentsRaw.push(b);
+            }
+        }
+    });
+
+    (nomList || []).forEach(n => {
+        let originParent = normalizePartCode(n['ID Родител']);
+        if (originParent && normCodes.has(originParent)) {
+            let pCode = String(n['ID Детайл'] || '').trim();
+            let pNorm = normalizePartCode(pCode);
+            if (pCode && !seenParentNorms.has(pNorm) && !normCodes.has(pNorm)) {
+                seenParentNorms.add(pNorm);
+                parentsRaw.push({
+                    'ID Родител': pCode,
+                    'ID Компонент': globalAllData.targetName || searchCode,
+                    'Количество': n['Разходна норма'] || 1,
+                    'source': 'nom_parent'
+                });
             }
         }
     });
@@ -541,6 +573,393 @@ function renderTimeline() {
     container.innerHTML = html;
 }
 
+let currentTraceLedgerFilter = 'all';
+window.__currentTraceLedgerRows = [];
+
+function extractAuditQtyInfo(log) {
+    let o = log.old_data || {};
+    let n = log.new_data || {};
+    let oq = o['Количество'] !== undefined ? parseFloat(o['Количество']) : (o['Общо'] !== undefined ? parseFloat(o['Общо']) : null);
+    let nq = n['Количество'] !== undefined ? parseFloat(n['Количество']) : (n['Общо'] !== undefined ? parseFloat(n['Общо']) : null);
+    if (nq === null && n['Ново Количество'] !== undefined) nq = parseFloat(n['Ново Количество']);
+    if (log.action_type === 'INSERT' && oq === null) oq = 0;
+    let diffQty = (oq !== null && nq !== null) ? (nq - oq) : (nq || 0);
+    let opRaw = String(n['Операция'] || o['Операция'] || '').trim();
+    return { o, n, oq, nq, diffQty, opRaw };
+}
+
+function getAuditPriority(log) {
+    if (log.action_type === 'REVISION') return 4;
+    if (log.action_type === 'MANUAL_ADJUSTMENT') return 3;
+    let n = log.new_data || {};
+    if (n['Ново Количество'] !== undefined || n['Разлика'] !== undefined) return 2;
+    return 1;
+}
+
+function dedupeAuditLogs(logs) {
+    if (!Array.isArray(logs) || logs.length <= 1) return logs || [];
+    let sorted = logs.slice().sort((a, b) => {
+        let ta = parseSafeTs(a.changed_at);
+        let tb = parseSafeTs(b.changed_at);
+        if (Math.abs(tb - ta) < 5000) {
+            return getAuditPriority(b) - getAuditPriority(a);
+        }
+        return tb - ta;
+    });
+
+    let kept = [];
+    sorted.forEach(log => {
+        let ts = parseSafeTs(log.changed_at);
+        let info = extractAuditQtyInfo(log);
+        let opNorm = normalizePartCode(info.opRaw);
+        let isDup = kept.some(k => {
+            if (Math.abs(parseSafeTs(k.changed_at) - ts) >= 5000) return false;
+            let kInfo = extractAuditQtyInfo(k);
+            let kOpNorm = normalizePartCode(kInfo.opRaw);
+            let sameOp = (!opNorm || !kOpNorm || opNorm === kOpNorm);
+            return sameOp && info.oq === kInfo.oq && info.nq === kInfo.nq;
+        });
+        if (!isDup) kept.push(log);
+    });
+    return kept;
+}
+
+function classifyTraceAuditLog(log) {
+    let dStr = parseSafeDate(log.changed_at).toLocaleString('bg-BG');
+    let logTs = parseSafeTs(log.changed_at);
+    let { o, n, oq, nq, diffQty, opRaw } = extractAuditQtyInfo(log);
+    let diffSign = diffQty > 0 ? '+' : '';
+    let hasAdminPayload = (n['Ново Количество'] !== undefined || n['Разлика'] !== undefined);
+
+    let balanceHint = (oq !== null && nq !== null && oq !== nq)
+        ? `от ${oq} на <b>${nq} бр.</b>`
+        : `<b>${nq !== null ? nq : (oq || 0)} бр.</b>`;
+
+    // 1. Проверка за Ревизия
+    let matchRev = null;
+    if (log.action_type === 'REVISION') {
+        matchRev = { checked_by: n['Проверил'], notes: n['Бележка'] };
+    } else if (globalAllData.recentChecks && globalAllData.recentChecks.length > 0) {
+        matchRev = globalAllData.recentChecks.find(c => {
+            let cTs = parseSafeTs(c.created_at);
+            let tDiff = Math.abs(cTs - logTs);
+            let qtyMatch = (nq !== null && Math.abs((parseFloat(c.actual_qty) || 0) - nq) < 0.01) ||
+                           (Math.abs((parseFloat(c.difference) || 0) - diffQty) < 0.01);
+            return tDiff < 300000 && qtyMatch;
+        });
+    }
+
+    if (matchRev) {
+        let checker = escapeTraceHtml(matchRev.checked_by || 'Администратор');
+        let noteText = matchRev.notes ? ` ("${escapeTraceHtml(matchRev.notes)}")` : '';
+        let changeText = (oq !== null && nq !== null && oq !== nq)
+            ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
+            : `засечено на <span style="color:#10b981; font-weight:bold;">${nq || 0} бр.</span>`;
+        return {
+            ts: logTs, dateStr: dStr, category: 'revision',
+            badge: '📋 Ревизия', badgeBg: 'rgba(56,189,248,0.18)', badgeColor: '#38bdf8',
+            opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
+            detailText: `Физическо засичане${noteText}`,
+            actorText: checker,
+            cardHtml: `📋 <b style="color:#38bdf8;">Ревизия (Засичане)</b>: ${changeText} [Проверил: <b>${checker}</b>]${noteText ? `<span style="color:#94a3b8; font-style:italic;">${noteText}</span>` : ''}`
+        };
+    }
+
+    // 2. Търсим съвпадащ отчет на самия детайл
+    let matchOtchet = null;
+    if (globalAllData.rawOtcheti && globalAllData.rawOtcheti.length > 0) {
+        let expectedDelta = (oq !== null && nq !== null) ? diffQty : (nq || 0);
+        let targetQty = Math.abs(expectedDelta);
+        let candidates = globalAllData.rawOtcheti.filter(r => {
+            if (String(r['Статус'] || '').trim().toLowerCase() === 'брак') return false;
+            let tDiff = Math.abs(parseSafeTs(r['Дата']) - logTs);
+            let rawQ = parseFloat(r['Количество']) || 0;
+            return Math.abs(Math.abs(rawQ) - targetQty) < 0.01 && tDiff < 600000;
+        });
+        if (candidates.length > 0) {
+            candidates.sort((a, b) => {
+                let signA = ((parseFloat(a['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
+                let signB = ((parseFloat(b['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
+                if (signA !== signB) return signA - signB;
+                let manA = isManualAdjustmentOtchet(a) === (hasAdminPayload || log.action_type === 'MANUAL_ADJUSTMENT') ? 0 : 1;
+                let manB = isManualAdjustmentOtchet(b) === (hasAdminPayload || log.action_type === 'MANUAL_ADJUSTMENT') ? 0 : 1;
+                if (manA !== manB) return manA - manB;
+                return Math.abs(parseSafeTs(a['Дата']) - logTs) - Math.abs(parseSafeTs(b['Дата']) - logTs);
+            });
+            matchOtchet = candidates[0];
+        }
+    }
+
+    let opWorker = matchOtchet ? String(matchOtchet['Оператор'] || '').trim() : '';
+    let isSysManual = matchOtchet ? isManualAdjustmentOtchet(matchOtchet) : false;
+
+    if (matchOtchet && !isSysManual && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload) {
+        if (opWorker === 'СИСТЕМА (Спасен)') {
+            return {
+                ts: logTs, dateStr: dStr, category: 'manual',
+                badge: '♻️ Спасен при брак', badgeBg: 'rgba(16,185,129,0.18)', badgeColor: '#10b981',
+                opLabel: opRaw || String(matchOtchet['Операция'] || ''), oq, nq, diffQty,
+                detailText: 'Възстановен компонент при бракуване на сглобка',
+                actorText: 'Система',
+                cardHtml: `♻️ <b style="color:#10b981;">Спасен при брак</b>: <span style="color:#10b981; font-weight:bold;">${diffSign}${diffQty} бр.</span> (${balanceHint})`
+            };
+        }
+        let isPr = isProbaOtchet(matchOtchet);
+        let pPlan = escapeTraceHtml(String(matchOtchet['ID План'] || '').trim());
+        let workerEsc = escapeTraceHtml(opWorker || 'Оператор');
+        let opFromOtchet = String(matchOtchet['Операция'] || opRaw || '').trim();
+        let badgeTitle = isPr ? `🟣 <b style="color:#c084fc;">Отчетено по ЛИЛАВА КАРТА (🧪 ${pPlan || 'ПРОБА'})</b>` : `🟢 <b style="color:#10b981;">Отчетено през карта / терминал</b>`;
+        let valColor = isPr ? `color:#c084fc; font-weight:bold;` : `color:#10b981; font-weight:bold;`;
+        let cardStr = log.action_type === 'INSERT'
+            ? `${badgeTitle}: добавени първоначални <b>${nq || 0} бр.</b> [Оператор: <b>${workerEsc}</b>]`
+            : `${badgeTitle}: <span style="${valColor}">${diffSign}${diffQty} бр.</span> (${balanceHint}) [Оператор: <b>${workerEsc}</b>]`;
+        return {
+            ts: logTs, dateStr: dStr, category: 'terminal',
+            badge: isPr ? '🟣 Проба (Терминал)' : '🟢 Терминал',
+            badgeBg: isPr ? 'rgba(168,85,247,0.2)' : 'rgba(16,185,129,0.18)',
+            badgeColor: isPr ? '#c084fc' : '#10b981',
+            opLabel: opFromOtchet || 'готов продукт', oq, nq, diffQty,
+            detailText: isPr ? `Отчетено по Лилава карта (${pPlan || 'ПРОБА'})` : `Отчетено от терминал${pPlan ? ' • План ' + pPlan : ''}`,
+            actorText: workerEsc,
+            cardHtml: cardStr
+        };
+    }
+
+    // 3. Проверка дали намалението идва от влагане в родител (BOM / Номенклатура ID Родител)
+    if (diffQty < 0 && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload && !isSysManual && globalAllData.parentOtcheti && globalAllData.parentOtcheti.length > 0) {
+        let absDrop = Math.abs(diffQty);
+        let parentCandidates = [];
+        globalAllData.parentOtcheti.forEach(pr => {
+            if (isManualAdjustmentOtchet(pr)) return;
+            let st = String(pr['Статус'] || '').trim().toLowerCase();
+            if (st !== 'отчетено' && st !== 'завършено' && st !== 'брак') return;
+            let tDiff = Math.abs(parseSafeTs(pr['Дата']) - logTs);
+            if (tDiff >= 600000) return;
+
+            let prNorm = normalizePartCode(pr['ID Детайл']);
+            let bomLink = (globalAllData.parentsBOM || []).find(b => normalizePartCode(b['ID Родител']) === prNorm);
+            let mult = bomLink ? (parseFloat(String(bomLink['Количество'] || '1').replace(',', '.')) || 1) : 1;
+            let prQty = parseFloat(pr['Количество']) || 0;
+            if (Math.abs((prQty * mult) - absDrop) < 0.01) {
+                let targetOpUpper = bomLink && bomLink.targetOpNameCache ? bomLink.targetOpNameCache : '';
+                let prOpUpper = String(pr['Операция'] || '').trim().toUpperCase();
+                let opScore = (targetOpUpper && prOpUpper === targetOpUpper) ? 0 : 1;
+                parentCandidates.push({ pr, tDiff, opScore });
+            }
+        });
+
+        if (parentCandidates.length > 0) {
+            parentCandidates.sort((a, b) => (a.opScore - b.opScore) || (a.tDiff - b.tDiff));
+            let matchedParent = parentCandidates[0].pr;
+            let pName = escapeTraceHtml(String(matchedParent['ID Детайл'] || '').trim());
+            let pOp = escapeTraceHtml(String(matchedParent['Операция'] || '').trim());
+            let pWorker = escapeTraceHtml(String(matchedParent['Оператор'] || 'Оператор').trim());
+            return {
+                ts: logTs, dateStr: dStr, category: 'consumed',
+                badge: '🟠 Вложено в друг детайл', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#f59e0b',
+                opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
+                detailText: `Вложено в ${pName}${pOp ? ' (Оп. ' + pOp + ')' : ''}`,
+                actorText: pWorker,
+                cardHtml: `🟠 <b style="color:#f59e0b;">Вложено в ${pName}</b>: <span style="color:#f59e0b; font-weight:bold;">${diffQty} бр.</span> (${balanceHint}) [${pOp ? pOp + ' • ' : ''}Оператор: <b>${pWorker}</b>]`
+            };
+        }
+    }
+
+    // 4. Ръчна корекция (Админ панел)
+    const adminActorRaw = log.changed_by || n['Извършил'] || log.changed_by_email || (opWorker.includes('—') ? opWorker.split('—').slice(1).join('—').trim() : '');
+    const adminActor = escapeTraceHtml(adminActorRaw || 'Администратор');
+    const actorBadge = adminActorRaw ? ` [Админ: <b>${adminActor}</b>]` : '';
+
+    if (log.action_type === 'MANUAL_ADJUSTMENT' || isSysManual || hasAdminPayload) {
+        let changeText = (oq !== null && nq !== null && oq !== nq)
+            ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
+            : `променено на <span style="color:#10b981; font-weight:bold;">${nq || 0} бр.</span>`;
+        return {
+            ts: logTs, dateStr: dStr, category: 'manual',
+            badge: '✏️ Ръчна корекция', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#fbbf24',
+            opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
+            detailText: 'Ръчна промяна на наличност в Админ',
+            actorText: adminActor,
+            cardHtml: `✏️ <b style="color:#f59e0b;">Ръчна корекция (Админ)</b>: ${changeText}${actorBadge}`
+        };
+    }
+
+    if (log.action_type === 'INSERT') {
+        return {
+            ts: logTs, dateStr: dStr, category: 'manual',
+            badge: '📦 Начален / Ръчен запис', badgeBg: 'rgba(16,185,129,0.18)', badgeColor: '#10b981',
+            opLabel: opRaw || 'готов продукт', oq: 0, nq: nq || 0, diffQty: nq || 0,
+            detailText: 'Добавен запис в склад',
+            actorText: adminActor,
+            cardHtml: `📦 <b style="color:#10b981;">Добавен в склад</b> с <b>${nq || 0} бр.</b>${actorBadge}`
+        };
+    }
+    if (log.action_type === 'UPDATE') {
+        let changeText = (oq !== null && nq !== null && oq !== nq)
+            ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
+            : `редакция на запис в склад`;
+        return {
+            ts: logTs, dateStr: dStr, category: 'manual',
+            badge: '✏️ Ръчна корекция', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#fbbf24',
+            opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
+            detailText: 'Ръчна редакция в таблица Склад',
+            actorText: adminActor,
+            cardHtml: `✏️ <b style="color:#f59e0b;">Ръчна корекция в склад</b>: ${changeText}${actorBadge}`
+        };
+    }
+    if (log.action_type === 'DELETE') {
+        return {
+            ts: logTs, dateStr: dStr, category: 'manual',
+            badge: '🗑️ Изтрит запис', badgeBg: 'rgba(239,68,68,0.18)', badgeColor: '#ef4444',
+            opLabel: opRaw || 'готов продукт', oq, nq: 0, diffQty: -(oq || 0),
+            detailText: `Изтрит от склад (беше ${oq || 0} бр.)`,
+            actorText: adminActor,
+            cardHtml: `<b style="color:#ef4444;">Изтрит от склад</b> (беше ${oq || 0} бр.)${actorBadge}`
+        };
+    }
+    return {
+        ts: logTs, dateStr: dStr, category: 'manual',
+        badge: escapeTraceHtml(log.action_type || 'Действие'), badgeBg: 'rgba(148,163,184,0.18)', badgeColor: '#94a3b8',
+        opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
+        detailText: `Действие ${escapeTraceHtml(log.action_type || '')}`,
+        actorText: adminActor,
+        cardHtml: `Действие ${escapeTraceHtml(log.action_type || '')}`
+    };
+}
+
+function buildTraceLedgerRows(curFromTs, curToTs) {
+    let rows = [];
+    let periodAudits = dedupeAuditLogs((globalAllData.auditHistory || []).filter(l => {
+        let t = parseSafeTs(l.changed_at);
+        return t >= curFromTs && t < curToTs;
+    }));
+    periodAudits.forEach(l => {
+        rows.push(classifyTraceAuditLog(l));
+    });
+
+    (globalAllData.rawOtcheti || []).forEach(r => {
+        let t = parseSafeTs(r['Дата']);
+        if (t < curFromTs || t >= curToTs) return;
+        if (String(r['Статус'] || '').trim().toLowerCase() === 'брак') {
+            let q = Math.abs(parseFloat(r['Количество']) || 0);
+            rows.push({
+                ts: t,
+                dateStr: parseSafeDate(r['Дата']).toLocaleString('bg-BG'),
+                category: 'scrap',
+                badge: '🔴 Брак',
+                badgeBg: 'rgba(239,68,68,0.18)',
+                badgeColor: '#ef4444',
+                opLabel: String(r['Операция'] || 'Операция').trim(),
+                oq: null,
+                nq: null,
+                diffQty: -q,
+                detailText: 'Отчетен брак в производството',
+                actorText: escapeTraceHtml(String(r['Оператор'] || 'Оператор').trim())
+            });
+        }
+    });
+
+    rows.sort((a, b) => b.ts - a.ts);
+    return rows;
+}
+
+function renderTraceLedgerRowsHtml(rows, filterCat) {
+    let filtered = filterCat === 'all' ? rows : rows.filter(r => r.category === filterCat);
+    if (!filtered || filtered.length === 0) {
+        return `<tr><td colspan="6" style="text-align:center; padding:24px; color:#94a3b8;">Няма движения в тази категория за избрания период.</td></tr>`;
+    }
+    return filtered.map(r => {
+        let diffVal = parseFloat(r.diffQty) || 0;
+        let diffSign = diffVal > 0 ? '+' : '';
+        let diffColor = diffVal > 0 ? '#10b981' : (diffVal < 0 ? '#ef4444' : '#94a3b8');
+        let stockTransition = (r.oq !== null && r.nq !== null)
+            ? `<span style="color:#94a3b8;">${r.oq}</span> <span style="color:#64748b;">➔</span> <b style="color:#f8fafc;">${r.nq} бр.</b>`
+            : `<span style="color:#64748b;">—</span>`;
+        return `
+            <tr style="border-bottom:1px solid #1e293b;">
+                <td style="padding:10px 12px; white-space:nowrap; color:#cbd5e1; font-size:0.88rem;">${r.dateStr}</td>
+                <td style="padding:10px 12px; white-space:nowrap;">
+                    <span style="background:${r.badgeBg}; color:${r.badgeColor}; border:1px solid ${r.badgeColor}44; padding:3px 9px; border-radius:12px; font-weight:700; font-size:0.82rem;">${r.badge}</span>
+                </td>
+                <td style="padding:10px 12px; color:#f1f5f9; font-size:0.9rem;">
+                    <div>${r.detailText}</div>
+                    <div style="font-size:0.8rem; color:#94a3b8;">Отговорник: <b style="color:#cbd5e1;">${r.actorText || '—'}</b></div>
+                </td>
+                <td style="padding:10px 12px; color:#93c5fd; font-size:0.86rem; font-weight:600;">${escapeTraceHtml(r.opLabel || '—')}</td>
+                <td style="padding:10px 12px; text-align:right; font-weight:900; font-size:0.98rem; color:${diffColor}; white-space:nowrap;">${diffSign}${diffVal} бр.</td>
+                <td style="padding:10px 12px; text-align:right; white-space:nowrap; font-size:0.92rem;">${stockTransition}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+function renderTraceLedgerSectionHtml(rows) {
+    let counts = { all: rows.length, terminal: 0, consumed: 0, manual: 0, scrap: 0, revision: 0 };
+    rows.forEach(r => { if (counts[r.category] !== undefined) counts[r.category]++; });
+
+    let filters = [
+        { key: 'all', label: `Всички (${counts.all})` },
+        { key: 'terminal', label: `🟢 От терминал (${counts.terminal})` },
+        { key: 'consumed', label: `🟠 Вложени в други (${counts.consumed})` },
+        { key: 'manual', label: `✏️ Ръчни корекции (${counts.manual})` },
+        { key: 'scrap', label: `🔴 Брак (${counts.scrap})` },
+        { key: 'revision', label: `📋 Ревизии (${counts.revision})` }
+    ];
+
+    let buttonsHtml = filters.map(f => {
+        let active = currentTraceLedgerFilter === f.key;
+        let bg = active ? '#3b82f6' : '#1e293b';
+        let color = active ? '#ffffff' : '#cbd5e1';
+        let border = active ? '#60a5fa' : '#334155';
+        return `<button type="button" class="trace-ledger-filter-btn" data-filter="${f.key}" onclick="setTraceLedgerFilter('${f.key}')" style="background:${bg}; color:${color}; border:1px solid ${border}; padding:5px 12px; border-radius:16px; font-size:0.84rem; font-weight:700; cursor:pointer;">${f.label}</button>`;
+    }).join('');
+
+    return `
+        <div id="traceLedgerSection" style="width:100%; max-width:1280px; margin:28px auto 0 auto; background:rgba(15,23,42,0.92); border:1px solid #334155; border-radius:10px; padding:18px 20px; box-sizing:border-box; box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+                <div>
+                    <div style="font-size:1.15rem; font-weight:900; color:#f8fafc;">📜 Пълен дневник на движенията в склада (Картон)</div>
+                    <div style="font-size:0.84rem; color:#94a3b8; margin-top:2px;">Всяка единична промяна на бройките — от терминал, влагане в друг детайл, ръчна корекция, брак или ревизия</div>
+                </div>
+                <div id="traceLedgerFilters" style="display:flex; flex-wrap:wrap; gap:6px;">
+                    ${buttonsHtml}
+                </div>
+            </div>
+            <div style="overflow-x:auto;">
+                <table style="width:100%; border-collapse:collapse; text-align:left;">
+                    <thead>
+                        <tr style="background:#020617; color:#94a3b8; font-size:0.8rem; text-transform:uppercase; border-bottom:2px solid #334155;">
+                            <th style="padding:10px 12px;">Дата и час</th>
+                            <th style="padding:10px 12px;">Тип движение</th>
+                            <th style="padding:10px 12px;">Детайли / Отговорник</th>
+                            <th style="padding:10px 12px;">Операция</th>
+                            <th style="padding:10px 12px; text-align:right;">Промяна</th>
+                            <th style="padding:10px 12px; text-align:right;">Склад (Преди ➔ След)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="traceLedgerTableBody">
+                        ${renderTraceLedgerRowsHtml(rows, currentTraceLedgerFilter)}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    `;
+}
+
+window.setTraceLedgerFilter = function(filterCat) {
+    currentTraceLedgerFilter = filterCat || 'all';
+    document.querySelectorAll('.trace-ledger-filter-btn').forEach(btn => {
+        let active = btn.getAttribute('data-filter') === currentTraceLedgerFilter;
+        btn.style.background = active ? '#3b82f6' : '#1e293b';
+        btn.style.color = active ? '#ffffff' : '#cbd5e1';
+        btn.style.borderColor = active ? '#60a5fa' : '#334155';
+    });
+    const tbody = document.getElementById('traceLedgerTableBody');
+    if (tbody) {
+        tbody.innerHTML = renderTraceLedgerRowsHtml(window.__currentTraceLedgerRows || [], currentTraceLedgerFilter);
+    }
+};
+
 async function renderVSM(dateKey) {
     currentSelectedDateKey = dateKey;
     renderTimeline();
@@ -560,9 +979,11 @@ async function renderVSM(dateKey) {
     }
 
     let opsProduced = {};   // Произведени в текущия интервал (за периода или за деня)
+    let opsManualAdj = {};  // Ръчни админ корекции в текущия интервал
     let opsScrap = {};      // Брак в текущия интервал
     let opsPrior = {};      // Натрупани ПРЕДИ текущия интервал
     let cumProduced = {};   // Общо до края на текущия интервал
+    let cumManualAdj = {};  // Общо ръчни админ корекции до края на интервала
     let cumScrap = {};      // Общо брак до края на текущия интервал
 
     let opsProba = {};      // 🧪 Произведени от Проба (Лилава карта) в текущия интервал
@@ -576,30 +997,43 @@ async function renderVSM(dateKey) {
         let q = parseFloat(r['Количество']) || 0;
         let op = String(r['Операция'] || 'Без оп.').trim().toUpperCase();
         let isPr = isProbaOtchet(r);
+        let isManualAdj = isManualAdjustmentOtchet(r);
         let pPlan = String(r['ID План'] || '').trim();
 
         if (dTs >= curFromTs && dTs < curToTs) {
             if (st === 'отчетено' || st === 'завършено') {
-                opsProduced[op] = (opsProduced[op] || 0) + q;
-                if (isPr) {
-                    opsProba[op] = (opsProba[op] || 0) + q;
-                    if (!probaPlans[op]) probaPlans[op] = new Set();
-                    if (pPlan) probaPlans[op].add(pPlan);
+                if (isManualAdj) {
+                    opsManualAdj[op] = (opsManualAdj[op] || 0) + q;
+                } else {
+                    opsProduced[op] = (opsProduced[op] || 0) + q;
+                    if (isPr) {
+                        opsProba[op] = (opsProba[op] || 0) + q;
+                        if (!probaPlans[op]) probaPlans[op] = new Set();
+                        if (pPlan) probaPlans[op].add(pPlan);
+                    }
                 }
             } else if (st === 'брак') {
                 opsScrap[op] = (opsScrap[op] || 0) + Math.abs(q);
             }
         } else if (dTs < curFromTs) {
             if (st === 'отчетено' || st === 'завършено') {
-                opsPrior[op] = (opsPrior[op] || 0) + q;
-                if (isPr) opsPriorProba[op] = (opsPriorProba[op] || 0) + q;
+                if (isManualAdj) {
+                    opsPrior[op] = (opsPrior[op] || 0) + q;
+                } else {
+                    opsPrior[op] = (opsPrior[op] || 0) + q;
+                    if (isPr) opsPriorProba[op] = (opsPriorProba[op] || 0) + q;
+                }
             }
         }
 
         if (dTs < targetTs) {
             if (st === 'отчетено' || st === 'завършено') {
-                cumProduced[op] = (cumProduced[op] || 0) + q;
-                if (isPr) cumProba[op] = (cumProba[op] || 0) + q;
+                if (isManualAdj) {
+                    cumManualAdj[op] = (cumManualAdj[op] || 0) + q;
+                } else {
+                    cumProduced[op] = (cumProduced[op] || 0) + q;
+                    if (isPr) cumProba[op] = (cumProba[op] || 0) + q;
+                }
             } else if (st === 'брак') {
                 cumScrap[op] = (cumScrap[op] || 0) + Math.abs(q);
             }
@@ -690,6 +1124,7 @@ async function renderVSM(dateKey) {
         let parentProbaPlans = {}; // pName -> Set
 
         (globalAllData.parentOtcheti || []).forEach(r => {
+            if (isManualAdjustmentOtchet(r)) return;
             let dTs = parseSafeTs(r['Дата']);
             let st = String(r['Статус'] || '').trim().toLowerCase();
             if (st === 'отчетено' || st === 'завършено') {
@@ -798,9 +1233,11 @@ async function renderVSM(dateKey) {
     for (let i = 0; i < opChain.length; i++) {
         let opName = opChain[i];
         let prodHere = 0;
+        let manualAdjHere = 0;
         let scrapHere = 0;
         let priorHere = 0;
         let cProdHere = 0;
+        let cManualAdjHere = 0;
         let cScrapHere = 0;
         
         let probaHere = 0;
@@ -809,12 +1246,14 @@ async function renderVSM(dateKey) {
         let opPlans = new Set();
 
         for (let k in opsProduced) if (k.includes(opName) || opName.includes(k)) prodHere += opsProduced[k];
+        for (let k in opsManualAdj) if (k.includes(opName) || opName.includes(k)) manualAdjHere += opsManualAdj[k];
         for (let k in opsScrap) if (k.includes(opName) || opName.includes(k)) scrapHere += opsScrap[k];
         for (let k in opsPrior) if (k.includes(opName) || opName.includes(k)) priorHere += opsPrior[k];
         for (let k in opsProba) if (k.includes(opName) || opName.includes(k)) probaHere += opsProba[k];
         for (let k in opsPriorProba) if (k.includes(opName) || opName.includes(k)) priorProbaHere += opsPriorProba[k];
         
         for (let k in cumProduced) if (k.includes(opName) || opName.includes(k)) cProdHere += cumProduced[k];
+        for (let k in cumManualAdj) if (k.includes(opName) || opName.includes(k)) cManualAdjHere += cumManualAdj[k];
         for (let k in cumScrap) if (k.includes(opName) || opName.includes(k)) cScrapHere += cumScrap[k];
         for (let k in cumProba) if (k.includes(opName) || opName.includes(k)) cProbaHere += cumProba[k];
         for (let k in probaPlans) {
@@ -835,11 +1274,11 @@ async function renderVSM(dateKey) {
         let consumedDisplay = isLastOp ? totalConsumed : 0;
         let cConsumedDisplay = isLastOp ? cumTotalConsumed : 0;
         
-        let balance = prodHere - movedForward - consumedDisplay;
+        let balance = prodHere + manualAdjHere - movedForward - consumedDisplay;
         let balanceColor = balance < 0 ? 'var(--danger)' : (balance > 0 ? 'var(--success)' : 'var(--text-main)');
         let balanceSign = balance > 0 ? '+' : '';
         
-        let cBalance = cProdHere - cMovedForward - cConsumedDisplay;
+        let cBalance = cProdHere + cManualAdjHere - cMovedForward - cConsumedDisplay;
         let cBalanceColor = cBalance < 0 ? 'var(--danger)' : (cBalance > 0 ? 'var(--success)' : 'var(--text-main)');
         let cBalanceSign = cBalance > 0 ? '+' : '';
         
@@ -859,18 +1298,17 @@ async function renderVSM(dateKey) {
         let auditLinesHtml = '';
         let allTimelineEvents = [];
 
-        // 1. Складови промени (audit_logs)
-        (globalAllData.auditHistory || []).forEach(l => {
+        // 1. Складови промени (audit_logs) - с дедупликация на тригер + ръчен лог
+        let dedupedAuditsForOp = dedupeAuditLogs((globalAllData.auditHistory || []).filter(l => {
             let lTs = parseSafeTs(l.changed_at);
-            if (lTs >= curFromTs && lTs < curToTs) {
-                let n = l.new_data || {};
-                let o = l.old_data || {};
-                let lOp = String(n['Операция'] || o['Операция'] || '').trim().toUpperCase();
-                let matchesOp = !lOp || lOp.includes(opName) || opName.includes(lOp) || (isLastOp && (lOp === 'ГОТОВ ПРОДУКТ' || lOp.includes('ГОТОВ')));
-                if (matchesOp) {
-                    allTimelineEvents.push({ type: 'audit', ts: lTs, data: l });
-                }
-            }
+            if (lTs < curFromTs || lTs >= curToTs) return false;
+            let n = l.new_data || {};
+            let o = l.old_data || {};
+            let lOp = String(n['Операция'] || o['Операция'] || '').trim().toUpperCase();
+            return !lOp || lOp.includes(opName) || opName.includes(lOp) || (isLastOp && (lOp === 'ГОТОВ ПРОДУКТ' || lOp.includes('ГОТОВ')));
+        }));
+        dedupedAuditsForOp.forEach(l => {
+            allTimelineEvents.push({ type: 'audit', ts: parseSafeTs(l.changed_at), data: l });
         });
 
         // 2. Отчети (otcheti) за тази операция (бракове и проби)
@@ -898,8 +1336,8 @@ async function renderVSM(dateKey) {
                     let r = ev.data;
                     let dStr = parseSafeDate(r['Дата']).toLocaleString('bg-BG');
                     let q = parseFloat(r['Количество']) || 1;
-                    let opText = r['Операция'] ? ` (${r['Операция']})` : '';
-                    let opWorker = r['Оператор'] || 'Неизвестен';
+                    let opText = r['Операция'] ? ` (${escapeTraceHtml(r['Операция'])})` : '';
+                    let opWorker = escapeTraceHtml(r['Оператор'] || 'Неизвестен');
                     return `<li style="margin-bottom:4px;">🕒 ${dStr}: 🔴 <b style="color:#ef4444;">Отчетен БРАК</b>: <b>${q} бр.</b>${opText} [Оператор: <b>${opWorker}</b>]</li>`;
                 }
 
@@ -907,113 +1345,22 @@ async function renderVSM(dateKey) {
                     let r = ev.data;
                     let dStr = parseSafeDate(r['Дата']).toLocaleString('bg-BG');
                     let q = parseFloat(r['Количество']) || 0;
-                    let pPlan = String(r['ID План'] || '').trim();
-                    let opWorker = r['Оператор'] || 'Неизвестен';
+                    let pPlan = escapeTraceHtml(String(r['ID План'] || '').trim());
+                    let opWorker = escapeTraceHtml(r['Оператор'] || 'Неизвестен');
                     return `<li style="margin-bottom:4px;">🕒 ${dStr}: 🟣 <b style="color:#c084fc;">Отчетено по ЛИЛАВА КАРТА (🧪 ${pPlan || 'ПРОБА'})</b>: <b style="color:#e9d5ff;">+${q} бр.</b> [Оператор: <b>${opWorker}</b>]</li>`;
                 }
 
-                let log = ev.data;
-                let dStr = parseSafeDate(log.changed_at).toLocaleString('bg-BG');
-                let logTs = parseSafeTs(log.changed_at);
-                let o = log.old_data || {};
-                let n = log.new_data || {};
-                let oq = o['Количество'] !== undefined ? parseFloat(o['Количество']) : (o['Общо'] !== undefined ? parseFloat(o['Общо']) : null);
-                let nq = n['Количество'] !== undefined ? parseFloat(n['Количество']) : (n['Общо'] !== undefined ? parseFloat(n['Общо']) : null);
-                if (nq === null && n['Ново Количество'] !== undefined) nq = parseFloat(n['Ново Количество']);
-                let diffQty = (oq !== null && nq !== null) ? (nq - oq) : (nq || 0);
-                let diffSign = diffQty > 0 ? '+' : '';
-
-                // 1. Проверка за Ревизия (от бутона в Инвентарен детектив)
-                let matchRev = null;
-                if (log.action_type === 'REVISION') {
-                    matchRev = { checked_by: n['Проверил'], notes: n['Бележка'] };
-                } else if (globalAllData.recentChecks && globalAllData.recentChecks.length > 0) {
-                    matchRev = globalAllData.recentChecks.find(c => {
-                        let cTs = parseSafeTs(c.created_at);
-                        let tDiff = Math.abs(cTs - logTs);
-                        let qtyMatch = (nq !== null && Math.abs((parseFloat(c.actual_qty) || 0) - nq) < 0.01) ||
-                                       (Math.abs((parseFloat(c.difference) || 0) - diffQty) < 0.01);
-                        return tDiff < 300000 && qtyMatch;
-                    });
-                }
-
-                if (matchRev) {
-                    let checker = matchRev.checked_by || 'Администратор';
-                    let noteText = matchRev.notes ? ` <span style="color:#94a3b8; font-style:italic;">("${matchRev.notes}")</span>` : '';
-                    let changeText = (oq !== null && nq !== null && oq !== nq)
-                        ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
-                        : `засечено на <span style="color:#10b981; font-weight:bold;">${nq || 0} бр.</span>`;
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: 📋 <b style="color:#38bdf8;">Ревизия (Засичане)</b>: ${changeText} [Проверил: <b>${checker}</b>]${noteText}</li>`;
-                }
-
-                // 2. Проверка за отчет през карта / терминал или служебна корекция от админ
-                let matchOtchet = null;
-                if (globalAllData.rawOtcheti && globalAllData.rawOtcheti.length > 0) {
-                    let expectedDelta = (oq !== null && nq !== null) ? diffQty : (nq || 0);
-                    let targetQty = Math.abs(expectedDelta);
-                    let candidates = globalAllData.rawOtcheti.filter(r => {
-                        let tDiff = Math.abs(parseSafeTs(r['Дата']) - logTs);
-                        let rawQ = parseFloat(r['Количество']) || 0;
-                        let qtyMatch = Math.abs(Math.abs(rawQ) - targetQty) < 0.01;
-                        return qtyMatch && tDiff < 600000; // До 10 минути разлика
-                    });
-                    if (candidates.length > 0) {
-                        candidates.sort((a, b) => {
-                            let signA = ((parseFloat(a['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
-                            let signB = ((parseFloat(b['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
-                            if (signA !== signB) return signA - signB;
-                            return Math.abs(parseSafeTs(a['Дата']) - logTs) - Math.abs(parseSafeTs(b['Дата']) - logTs);
-                        });
-                        matchOtchet = candidates[0];
-                    }
-                }
-
-                let opWorker = matchOtchet ? String(matchOtchet['Оператор'] || '').trim() : '';
-                let isSysManual = opWorker.includes('СИСТЕМА') || opWorker.includes('Корекция');
-
-                // Ако е отчет от карта / терминал
-                if (matchOtchet && !isSysManual) {
-                    let isPr = isProbaOtchet(matchOtchet);
-                    let pPlan = String(matchOtchet['ID План'] || '').trim();
-                    let badgeTitle = isPr ? `🟣 <b style="color:#c084fc;">Отчетено по ЛИЛАВА КАРТА (🧪 ${pPlan || 'ПРОБА'})</b>` : `🟢 <b style="color:#10b981;">Отчетено през карта / терминал</b>`;
-                    let valColor = isPr ? `color:#c084fc; font-weight:bold;` : `color:#10b981; font-weight:bold;`;
-                    if (log.action_type === 'INSERT') {
-                        return `<li style="margin-bottom:4px;">🕒 ${dStr}: ${badgeTitle}: добавени първоначални <b>${nq || 0} бр.</b> [Оператор: <b>${opWorker}</b>]</li>`;
-                    } else {
-                        return `<li style="margin-bottom:4px;">🕒 ${dStr}: ${badgeTitle}: <span style="${valColor}">${diffSign}${diffQty} бр.</span> (от ${oq} на <b>${nq} бр.</b>) [Оператор: <b>${opWorker}</b>]</li>`;
-                    }
-                }
-
-                // 3. Ръчна корекция през Админ панела
-                const adminActor = log.changed_by || n['Извършил'] || log.changed_by_email || (opWorker.includes('—') ? opWorker.split('—').slice(1).join('—').trim() : '');
-                const actorBadge = adminActor ? ` [Админ: <b>${adminActor}</b>]` : '';
-
-                if (log.action_type === 'MANUAL_ADJUSTMENT' || isSysManual) {
-                    let changeText = (oq !== null && nq !== null && oq !== nq)
-                        ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
-                        : `променено на <span style="color:#10b981; font-weight:bold;">${nq || 0} бр.</span>`;
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: ✏️ <b style="color:#f59e0b;">Ръчна корекция (Админ панел)</b>: ${changeText}${actorBadge}</li>`;
-                }
-
-                // 4. Обикновени INSERT / UPDATE / DELETE от склад
-                if (log.action_type === 'INSERT') {
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: 📦 <b style="color:#10b981;">Добавен в склад</b> с <b>${nq || 0} бр.</b>${actorBadge}</li>`;
-                } else if (log.action_type === 'UPDATE') {
-                    let changeText = (oq !== null && nq !== null && oq !== nq) 
-                        ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
-                        : `редакция на запис в склад`;
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: ✏️ <b style="color:#f59e0b;">Ръчна корекция в склад</b>: ${changeText}${actorBadge}</li>`;
-                } else if (log.action_type === 'DELETE') {
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: <b style="color:#ef4444;">Изтрит от склад</b> (беше ${oq || 0} бр.)${actorBadge}</li>`;
-                }
-                return `<li style="margin-bottom:4px;">🕒 ${dStr}: Действие ${log.action_type}</li>`;
+                let cls = classifyTraceAuditLog(ev.data);
+                return `<li style="margin-bottom:4px;">🕒 ${cls.dateStr}: ${cls.cardHtml}</li>`;
             });
+            let extraHint = allTimelineEvents.length > 6 ? `<div style="margin-top:4px; font-size:0.75rem; color:#94a3b8;">Показани последните 6 от ${allTimelineEvents.length} (виж пълния дневник отдолу ↓)</div>` : '';
             auditLinesHtml = `
                 <div style="margin-top:10px; text-align:left; font-size:0.8rem; background:rgba(15,23,42,0.8); padding:8px 12px; border-radius:6px; border:1px solid #334155;">
                     <div style="color:#38bdf8; font-weight:bold; margin-bottom:5px; font-size:0.85rem;">🔍 История на движения и отчети:</div>
                     <ul style="margin:0; padding-left:16px; color:#cbd5e1; list-style-type:disc; line-height:1.4;">
                         ${items.join('')}
                     </ul>
+                    ${extraHint}
                 </div>
             `;
         }
@@ -1199,6 +1546,11 @@ async function renderVSM(dateKey) {
                  <span style="color:#cbd5e1">Брак:</span>
                  <span class="vsm-stat scrap">-${scrapHere} бр.</span>
                </div>
+               ${manualAdjHere !== 0 ? `
+               <div class="target-row">
+                 <span style="color:#cbd5e1">Ръчна корекция (Админ):</span>
+                 <span class="vsm-stat" style="color:#f59e0b;">${manualAdjHere > 0 ? '+' : ''}${manualAdjHere} бр.</span>
+               </div>` : ''}
                <div style="border-top: 1px solid #334155; margin: 5px 0;"></div>
                ${dailyMovementHtml}
                <div class="target-row" style="margin-top: 5px;">
@@ -1230,14 +1582,20 @@ async function renderVSM(dateKey) {
         return;
     }
 
+    let allLedgerRows = buildTraceLedgerRows(curFromTs, curToTs);
+    window.__currentTraceLedgerRows = allLedgerRows;
+
     document.getElementById('workspace').innerHTML = `
-      <div class="vsm-flow">
-         ${childrenFlowHtml}
-         <div class="vsm-arrow">--▶</div>
-         ${targetFlowHtml}
-         <div class="vsm-arrow">--▶</div>
-         ${parentsFlowHtml}
+      <div class="vsm-flow-wrap">
+        <div class="vsm-flow">
+           ${childrenFlowHtml}
+           <div class="vsm-arrow">--▶</div>
+           ${targetFlowHtml}
+           <div class="vsm-arrow">--▶</div>
+           ${parentsFlowHtml}
+        </div>
       </div>
+      ${renderTraceLedgerSectionHtml(allLedgerRows)}
     `;
 }
 

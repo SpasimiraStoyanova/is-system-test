@@ -78,13 +78,23 @@
 
     .workspace {
       flex: 1;
-      padding: 40px;
+      padding: 32px 28px;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: flex-start;
-      overflow-x: auto;
+      overflow-y: auto;
+      overflow-x: hidden;
       background-image: radial-gradient(#334155 1px, transparent 1px);
       background-size: 30px 30px;
+    }
+
+    .vsm-flow-wrap {
+      width: 100%;
+      overflow-x: auto;
+      display: flex;
+      justify-content: flex-start;
+      padding-bottom: 10px;
     }
 
     /* VSM Styles */
@@ -236,7 +246,7 @@
   <div id="filter_all" style="display:none"></div>
 
   <script src="admin/admin-config.js?v=13"></script>
-  <script src="traceability.js?v=29"></script>
+  <script src="traceability.js?v=30"></script>
 </body>
 
 </html>
