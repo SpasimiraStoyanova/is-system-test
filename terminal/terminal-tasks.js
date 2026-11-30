@@ -481,7 +481,7 @@ async function loadTasks(isSilent = false) {
 
       let skladData = skladRes.data || [];
       window.globalSkladData = skladData;
-      let getSkladQty = (code) => { let c = normalizeStr(code); let item = skladData.find(s => normalizeStr(s['ID Детайл']) === c); return item ? (parseFloat(item['Остатък']) || 0) : 0; };
+      let getSkladQty = window.getSkladQty;
       let monitorProgressMap = {};
       try {
           monitorProgressMap = computeMonitorMetrics(plansRes.data, reportsRes.data, skladRes.data, invRes.data, nomRes.data, bomRes.data, routesRes.data) || {};
@@ -2024,6 +2024,14 @@ function renderTasks(tasks) {
 
 let currentRenderedTasksMap = {};
 
+window.getSkladQty = function(code) {
+    const skladList = Array.isArray(window.globalSkladData) ? window.globalSkladData : [];
+    const c = normalizeStr(code);
+    if (!c) return 0;
+    const item = skladList.find(s => normalizeStr(s['ID Детайл']) === c);
+    return item ? (parseFloat(item['Остатък']) || 0) : 0;
+};
+
 window.findRouteBufferAnomaly = function(partName, curOpNum, curOpName, missingQty = 1) {
     if (!partName) return null;
     const norm = normalizeStr(partName);
@@ -2239,7 +2247,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                 let lastOpName = normalizeStr(cRoutes[cRoutes.length - 1]['Име на операция']);
                 childStock = stockMap[cNorm + '_' + lastOpName] || 0;
             } else {
-                const skladAvail = (typeof getSkladQty === 'function') ? getSkladQty(cNorm) : 0;
+                const skladAvail = (typeof window.getSkladQty === 'function') ? window.getSkladQty(cNorm) : 0;
                 childStock = (stockMap[cNorm + '_готов продукт'] || 0) + skladAvail;
             }
 
@@ -2338,7 +2346,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
             const lastMatOp = normalizeStr(matRoutes[matRoutes.length - 1]['Име на операция']);
             matStock = stockMap[matNormCode + '_' + lastMatOp] || 0;
         } else {
-            const skladMatAvail = (typeof getSkladQty === 'function') ? getSkladQty(matNormCode) : 0;
+            const skladMatAvail = (typeof window.getSkladQty === 'function') ? window.getSkladQty(matNormCode) : 0;
             matStock = (stockMap[matNormCode + '_готов продукт'] || 0) + skladMatAvail;
         }
         if (matStock < (missingQty * matReqMult)) {
@@ -2553,7 +2561,7 @@ window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encRe
     const targetMachine = upstream ? upstream.target_machine : 'Склад';
 
     let routeInfoHtml = '';
-    if (targetMachine && targetMachine !== 'Склад') {
+    if (targetMachine && targetMachine !== 'Склад' && targetMachine !== 'Склад Материали') {
         routeInfoHtml = `
             <div style="background:#eff6ff; border:1.5px solid #bfdbfe; border-radius:8px; padding:10px; margin-top:12px; font-size:0.92em; color:#1e40af; text-align:left;">
                 👉 <b>Сигналът ще бъде насочен към:</b><br>
@@ -2565,8 +2573,9 @@ window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encRe
         `;
     } else {
         routeInfoHtml = `
-            <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px; margin-top:10px; font-size:0.88em; color:#1e40af;">
-                📦 Сигналът ще бъде изпратен към Склад Материали и Планиране.
+            <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px; margin-top:10px; font-size:0.88em; color:#1e40af; text-align:left;">
+                📦 <b>Насочено към:</b> Склад Материали и Планиране
+                ${targetPart ? `<br>Липсващ материал / заготовка: <b>${targetPart}</b>` : ''}
             </div>
         `;
     }
@@ -2649,7 +2658,7 @@ window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encRe
                 btn.disabled = true;
             }
 
-            const alertTargetText = (targetMachine && targetMachine !== 'Склад')
+            const alertTargetText = (targetMachine && targetMachine !== 'Склад' && targetMachine !== 'Склад Материали')
                 ? `Сигналът е изпратен към колегата на работно място "${targetMachine}" и към Планиране!`
                 : `Сигналът е изпратен към Склад и Планиране!`;
 

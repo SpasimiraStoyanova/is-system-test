@@ -428,7 +428,7 @@ function renderMaterialRequestsList() {
                     ${(targetObj.chain && targetObj.chain.length > 0) ? `<div style="margin-top:6px; font-size:0.82em; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:4px 8px; border-radius:6px;">🔗 <b>Верига назад:</b> ${targetObj.chain.join(' ⬅️ ')}</div>` : ''}
                 </div>
             `;
-        } else if (tMachine && tMachine !== 'Склад') {
+        } else if (tMachine && tMachine !== 'Склад' && tMachine !== 'Склад Материали') {
             targetDetailHtml = `
                 <div style="background: #eff6ff; border: 1.5px solid #bfdbfe; border-radius: 8px; padding: 8px 12px; font-size: 0.88em; color: #1e40af; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
                     <div>
@@ -440,8 +440,9 @@ function renderMaterialRequestsList() {
             `;
         } else {
             targetDetailHtml = `
-                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 12px; font-size: 0.85em; color: #475569;">
-                    📦 <b>Насочено към:</b> Склад Материали (суровина / заготовка)
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 12px; font-size: 0.85em; color: #475569; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                    <span>📦 <b>Насочено към:</b> Склад Материали (суровина / заготовка)</span>
+                    ${tPart ? `<span style="font-weight: 800; color: #1e3a8a;">Детайл: ${tPart}</span>` : ''}
                 </div>
             `;
         }
