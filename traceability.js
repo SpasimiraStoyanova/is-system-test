@@ -139,25 +139,56 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-async function fetchRobustRows(table, select, searchCol, searchStr) {
+async function fetchInBatches(table, select, col, values, chunkSize = 25) {
+    if (!values || values.length === 0) return [];
+    let chunks = [];
+    for (let i = 0; i < values.length; i += chunkSize) {
+        chunks.push(values.slice(i, i + chunkSize));
+    }
+    const chunkResults = await Promise.all(chunks.map(async (chunk) => {
+        try {
+            let rows = [];
+            let sr = 0;
+            while (true) {
+                let { data, error } = await client.from(table).select(select).in(col, chunk).range(sr, sr + 999);
+                if (error) {
+                    console.warn(`fetchInBatches error (${table}):`, error);
+                    break;
+                }
+                if (!data || data.length === 0) break;
+                rows.push(...data);
+                if (data.length < 1000) break;
+                sr += 1000;
+            }
+            return rows;
+        } catch (e) {
+            console.warn(`fetchInBatches exception (${table}):`, e);
+            return [];
+        }
+    }));
+    return chunkResults.flat();
+}
+
+async function fetchTargetRobust(table, searchCol, primaryStr, secondaryStr) {
+    let exactIds = Array.from(new Set([primaryStr, secondaryStr].filter(Boolean)));
+    let rows = await fetchInBatches(table, '*', searchCol, exactIds);
+    if (rows.length > 0) return rows;
+
+    // Fallback за търсене без значение от главни/малки букви, ако детайлът липсва в Номенклатура
+    let tokens = (primaryStr || '').split(/[^а-яА-Яa-zA-Z0-9]+/).filter(t => t.length > 0);
+    if (tokens.length === 0) return [];
     let allData = [];
     let sr = 0;
-    let tokens = searchStr ? searchStr.split(/[^а-яА-Яa-zA-Z0-9]+/).filter(t => t.length > 0) : [];
-    
-    while(true) {
-        let q = client.from(table).select(select).range(sr, sr + 999);
-        if (searchCol && tokens.length > 0) {
-            tokens.forEach(t => {
-                q = q.ilike(searchCol, `%${t}%`);
-            });
-        }
+    while (true) {
+        let q = client.from(table).select('*').range(sr, sr + 999);
+        tokens.forEach(t => { q = q.ilike(searchCol, `%${t}%`); });
         let { data, error } = await q;
         if (error || !data || data.length === 0) break;
         allData.push(...data);
         if (data.length < 1000) break;
         sr += 1000;
     }
-    return { data: allData };
+    return allData;
 }
 
 let globalTimeline = {}; // { 'YYYY-MM-DD': { rawOtcheti: [], parentOtcheti: [] } }
@@ -238,53 +269,7 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
     filterToTs = new Date(dateTo).getTime() + 86400000;
     globalTimeline = {};
 
-    // 1. Fetch Routes (Marshruti)
-    let { data: rData } = await fetchRobustRows('marshruti', '*', 'Код на детайла', searchCode);
-    if ((!rData || rData.length === 0) && searchName !== searchCode) {
-        let { data: rData2 } = await fetchRobustRows('marshruti', '*', 'Код на детайла', searchName);
-        if (rData2 && rData2.length > 0) rData = rData2;
-    }
-    
-    globalAllData.routesSetNorm = new Set();
-    if (rData) rData.forEach(r => globalAllData.routesSetNorm.add(normalizePartCode(r['Код на детайла'])));
-    
-    globalAllData.tRoutes = rData ? rData.filter(r => {
-        let dbId = normalizePartCode(r['Код на детайла']);
-        return normCodes.has(dbId);
-    }) : [];
-    globalAllData.tRoutes.sort((a,b) => parseInt(a['№ Операция']||0) - parseInt(b['№ Операция']||0));
-
-    // 2. Fetch Target Otcheti (търсим по код и по име)
-    let { data: rawOtcheti } = await fetchRobustRows('otcheti', '*', 'ID Детайл', searchCode);
-    if ((!rawOtcheti || rawOtcheti.length === 0) && searchName !== searchCode) {
-        let { data: rawOtcheti2 } = await fetchRobustRows('otcheti', '*', 'ID Детайл', searchName);
-        if (rawOtcheti2 && rawOtcheti2.length > 0) rawOtcheti = rawOtcheti2;
-    }
-
-    globalAllData.rawOtcheti = [];
-    if (rawOtcheti) {
-        rawOtcheti.forEach(r => {
-            let dbId = normalizePartCode(r['ID Детайл']);
-            if (!normCodes.has(dbId)) return;
-            globalAllData.rawOtcheti.push(r);
-            let dTs = parseSafeTs(r['Дата']);
-            if (dTs >= filterFromTs && dTs < filterToTs) {
-                let dateStr = parseSafeDate(r['Дата']).toISOString().split('T')[0];
-                if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
-                globalTimeline[dateStr].rawOtcheti.push(r);
-            }
-        });
-        
-        globalAllData.rawOtcheti.sort((a,b) => parseSafeTs(a['Дата']) - parseSafeTs(b['Дата']));
-        let fChainSet = new Set();
-        globalAllData.rawOtcheti.forEach(r => {
-            let op = String(r['Операция'] || 'Без оп.').trim().toUpperCase();
-            fChainSet.add(op);
-        });
-        globalAllData.fallbackOpChain = Array.from(fChainSet);
-    }
-
-    // 3. Fetch BOM Children & Raw Materials (Детайли, полуфабрикати и изходни суровини)
+    // 3. Подготвяме BOM деца и суровини синхронно от кеша
     if (bomCache.length === 0) {
         try {
             let { data: bData } = await client.from('bom').select('*').limit(50000);
@@ -364,7 +349,7 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
 
     globalAllData.childrenBOM = childrenRaw;
 
-    // 4. Fetch BOM Parents (Родители - изделия, в които се влага детайлът: от BOM и от Номенклатура -> ID Родител)
+    // 4. Подготвяме BOM родители (изделия, в които се влага детайлът: от BOM и от Номенклатура -> ID Родител)
     let parentsRaw = [];
     let seenParentNorms = new Set();
 
@@ -399,80 +384,121 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
     });
 
     globalAllData.parentsBOM = parentsRaw;
-    
     globalAllData.parentOtcheti = [];
-    if (globalAllData.parentsBOM.length > 0) {
-        let parentNames = globalAllData.parentsBOM.map(b => String(b['ID Родител'])).filter(Boolean);
-        let pNorms = parentNames.map(p => normalizePartCode(p));
-        let parentNamesUnique = [...new Set(parentNames)];
-        
-        globalAllData.parentRoutes = {};
-        let pChunks = [];
-        for(let i=0; i<parentNamesUnique.length; i+=100) pChunks.push(parentNamesUnique.slice(i, i+100));
-        for (let chunk of pChunks) {
-             let { data: pRoutes } = await client.from('marshruti').select('*').in('Код на детайла', chunk);
-             if (pRoutes) {
-                 pRoutes.forEach(r => {
-                     let pN = normalizePartCode(r['Код на детайла']);
-                     if (!globalAllData.parentRoutes[pN]) globalAllData.parentRoutes[pN] = [];
-                     globalAllData.parentRoutes[pN].push(r);
-                 });
-             }
+    globalAllData.parentRoutes = {};
+
+    // Събираме всички алиаси (код и вътрешно име) за родителите
+    let parentNamesUnique = [...new Set(globalAllData.parentsBOM.map(b => String(b['ID Родител'] || '').trim()).filter(Boolean))];
+    let pNormsSet = new Set(parentNamesUnique.map(p => normalizePartCode(p)));
+    let parentAliasesSet = new Set();
+    parentNamesUnique.forEach(p => {
+        parentAliasesSet.add(p);
+        let pNom = nomMap[normalizePartCode(p)];
+        if (pNom) {
+            if (pNom['ID Детайл']) parentAliasesSet.add(String(pNom['ID Детайл']).trim());
+            if (pNom['Вътрешно име']) parentAliasesSet.add(String(pNom['Вътрешно име']).trim());
         }
+    });
+    let parentQueryIds = Array.from(parentAliasesSet);
+
+    // 5. Паралелно извличане на маршрути, отчети, родители, склад, одити и ревизии
+    const [
+        rDataRes,
+        targetOtchRes,
+        pRoutesRes,
+        pOtchRes,
+        invRes,
+        auditRes,
+        chkRes
+    ] = await Promise.all([
+        fetchTargetRobust('marshruti', 'Код на детайла', searchCode, searchName !== searchCode ? searchName : cleanInput).catch(() => []),
+        fetchTargetRobust('otcheti', 'ID Детайл', searchCode, searchName !== searchCode ? searchName : cleanInput).catch(() => []),
+        parentQueryIds.length > 0 ? fetchInBatches('marshruti', '*', 'Код на детайла', parentQueryIds, 35).catch(() => []) : Promise.resolve([]),
+        parentQueryIds.length > 0 ? fetchInBatches('otcheti', '*', 'ID Детайл', parentQueryIds, 25).catch(() => []) : Promise.resolve([]),
+        client.from('inventory').select('*').limit(10000),
+        client.from('audit_logs').select('*').in('table_name', ['inventory', 'inventory_gp', 'inventory_wip', 'sklad']).order('changed_at', { ascending: false }).limit(1000).then(r => r, () => ({ data: [] })),
+        client.from('inventory_checks').select('*').order('created_at', { ascending: false }).limit(100).then(r => r, () => ({ data: [] }))
+    ]);
+
+    // 1) Целеви маршрути
+    let rData = rDataRes || [];
+    globalAllData.routesSetNorm = new Set();
+    rData.forEach(r => globalAllData.routesSetNorm.add(normalizePartCode(r['Код на детайла'])));
+    globalAllData.tRoutes = rData.filter(r => normCodes.has(normalizePartCode(r['Код на детайла'])));
+    globalAllData.tRoutes.sort((a,b) => parseInt(a['№ Операция']||0) - parseInt(b['№ Операция']||0));
+
+    // 2) Целеви отчети
+    let rawOtcheti = targetOtchRes || [];
+    globalAllData.rawOtcheti = [];
+    rawOtcheti.forEach(r => {
+        let dbId = normalizePartCode(r['ID Детайл']);
+        if (!normCodes.has(dbId)) return;
+        globalAllData.rawOtcheti.push(r);
+        let dTs = parseSafeTs(r['Дата']);
+        if (dTs >= filterFromTs && dTs < filterToTs) {
+            let dateStr = parseSafeDate(r['Дата']).toISOString().split('T')[0];
+            if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
+            globalTimeline[dateStr].rawOtcheti.push(r);
+        }
+    });
+    globalAllData.rawOtcheti.sort((a,b) => parseSafeTs(a['Дата']) - parseSafeTs(b['Дата']));
+    let fChainSet = new Set();
+    globalAllData.rawOtcheti.forEach(r => {
+        let op = String(r['Операция'] || 'Без оп.').trim().toUpperCase();
+        fChainSet.add(op);
+    });
+    globalAllData.fallbackOpChain = Array.from(fChainSet);
+
+    // 4) Маршрути и отчети на родителите
+    if (globalAllData.parentsBOM.length > 0) {
+        (pRoutesRes || []).forEach(r => {
+            let pN = normalizePartCode(r['Код на детайла']);
+            if (!globalAllData.parentRoutes[pN]) globalAllData.parentRoutes[pN] = [];
+            globalAllData.parentRoutes[pN].push(r);
+        });
         for (let pN in globalAllData.parentRoutes) {
-             globalAllData.parentRoutes[pN].sort((a,b) => (parseInt(a['№ Операция'])||0) - (parseInt(b['№ Операция'])||0));
+            globalAllData.parentRoutes[pN].sort((a,b) => (parseInt(a['№ Операция'])||0) - (parseInt(b['№ Операция'])||0));
         }
         globalAllData.parentsBOM.forEach(b => {
-             let pNorm = normalizePartCode(b['ID Родител']);
-             let injOpNum = parseInt(b['Влага се на Оп. №']);
-             let pR = globalAllData.parentRoutes[pNorm] || [];
-             let targetOpName = null;
-             if (pR.length > 0) {
-                 if (!isNaN(injOpNum)) {
-                     let match = pR.find(r => parseInt(r['№ Операция']) === injOpNum);
-                     if (match) targetOpName = String(match['Име на операция']).trim().toUpperCase();
-                 }
-                 if (!targetOpName) targetOpName = String(pR[0]['Име на операция']).trim().toUpperCase();
-             }
-             b.targetOpNameCache = targetOpName; 
+            let pNorm = normalizePartCode(b['ID Родител']);
+            let injOpNum = parseInt(b['Влага се на Оп. №']);
+            let pR = globalAllData.parentRoutes[pNorm] || [];
+            let targetOpName = null;
+            if (pR.length > 0) {
+                if (!isNaN(injOpNum)) {
+                    let match = pR.find(r => parseInt(r['№ Операция']) === injOpNum);
+                    if (match) targetOpName = String(match['Име на операция']).trim().toUpperCase();
+                }
+                if (!targetOpName) targetOpName = String(pR[0]['Име на операция']).trim().toUpperCase();
+            }
+            b.targetOpNameCache = targetOpName;
         });
 
-        for (let pName of parentNamesUnique) {
-            const { data: pOtch } = await fetchRobustRows('otcheti', '*', 'ID Детайл', pName);
-            if (pOtch) {
-                pOtch.forEach(r => {
-                    let dbId = normalizePartCode(r['ID Детайл']);
-                    if (pNorms.includes(dbId)) {
-                        globalAllData.parentOtcheti.push(r);
-                        let dTs = parseSafeTs(r['Дата']);
-                        if (dTs >= filterFromTs && dTs < filterToTs) {
-                            let dateStr = parseSafeDate(r['Дата']).toISOString().split('T')[0];
-                            if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
-                            globalTimeline[dateStr].parentOtcheti.push(r);
-                        }
-                    }
-                });
+        (pOtchRes || []).forEach(r => {
+            let dbId = normalizePartCode(r['ID Детайл']);
+            if (pNormsSet.has(dbId)) {
+                globalAllData.parentOtcheti.push(r);
+                let dTs = parseSafeTs(r['Дата']);
+                if (dTs >= filterFromTs && dTs < filterToTs) {
+                    let dateStr = parseSafeDate(r['Дата']).toISOString().split('T')[0];
+                    if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
+                    globalTimeline[dateStr].parentOtcheti.push(r);
+                }
             }
-        }
+        });
     }
 
-    // 5. Fetch Inventory from the unified 'inventory' table
+    // 5) Текущ склад от таблица 'inventory'
     globalAllData.currentStock = 0;
     globalAllData.stockByOp = {};
     globalAllData.invRows = [];
-    
-    let { data: invData } = await client
-        .from('inventory')
-        .select('*')
-        .limit(10000);
-    
-    let allStock = invData || [];
+    let allStock = (invRes && invRes.data) ? invRes.data : [];
     allStock.forEach(i => {
         let dbId = normalizePartCode(i['ID Детайл']);
         let dbName = normalizePartCode(i['Име']);
         if (normCodes.has(dbId) || normCodes.has(dbName)) {
-            let qty = (i['Общо'] !== undefined && i['Общо'] !== null) 
-                ? i['Общо'] 
+            let qty = (i['Общо'] !== undefined && i['Общо'] !== null)
+                ? i['Общо']
                 : ((i['Количество'] !== undefined && i['Количество'] !== null) ? i['Количество'] : i['Свободни']);
             let numQty = (parseFloat(String(qty || '0').replace(',', '.')) || 0);
             globalAllData.currentStock += numQty;
@@ -484,52 +510,29 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
         }
     });
 
-    // 6. Fetch Audit History for warehouse changes for this item
+    // 6) Одит история за движенията в склада
     globalAllData.auditHistory = [];
-    try {
-        let { data: auditData } = await client
-            .from('audit_logs')
-            .select('*')
-            .in('table_name', ['inventory', 'inventory_gp', 'inventory_wip', 'sklad'])
-            .order('changed_at', { ascending: false })
-            .limit(1000);
-        
-        if (auditData) {
-            auditData.forEach(l => {
-                let n = l.new_data || {};
-                let o = l.old_data || {};
-                let id1 = normalizePartCode(n['ID Детайл'] || n['Име']);
-                let id2 = normalizePartCode(o['ID Детайл'] || o['Име']);
-                if (normCodes.has(id1) || normCodes.has(id2)) {
-                    globalAllData.auditHistory.push(l);
-                }
-            });
+    let auditData = (auditRes && auditRes.data) ? auditRes.data : [];
+    auditData.forEach(l => {
+        let n = l.new_data || {};
+        let o = l.old_data || {};
+        let id1 = normalizePartCode(n['ID Детайл'] || n['Име']);
+        let id2 = normalizePartCode(o['ID Детайл'] || o['Име']);
+        if (normCodes.has(id1) || normCodes.has(id2)) {
+            globalAllData.auditHistory.push(l);
         }
-    } catch (e) {
-        console.warn('Не можа да се зареди одит история за детайла:', e);
-    }
+    });
 
-    // 7. Fetch Recent Spot-Checks / Revisions from inventory_checks
+    // 7) Скорошни физически ревизии от inventory_checks
     globalAllData.recentChecks = [];
-    try {
-        let { data: chkData } = await client
-            .from('inventory_checks')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(100);
-        
-        if (chkData) {
-            chkData.forEach(c => {
-                let pId = normalizePartCode(c.part_id);
-                let pNm = normalizePartCode(c.part_name);
-                if (normCodes.has(pId) || normCodes.has(pNm)) {
-                    globalAllData.recentChecks.push(c);
-                }
-            });
+    let chkData = (chkRes && chkRes.data) ? chkRes.data : [];
+    chkData.forEach(c => {
+        let pId = normalizePartCode(c.part_id);
+        let pNm = normalizePartCode(c.part_name);
+        if (normCodes.has(pId) || normCodes.has(pNm)) {
+            globalAllData.recentChecks.push(c);
         }
-    } catch(e) {
-        console.warn('Таблица inventory_checks все още не съществува:', e);
-    }
+    });
 }
 
 function renderTimeline() {
