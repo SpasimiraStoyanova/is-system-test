@@ -3,11 +3,57 @@
 // ========================================================
 
 let globalMaterialRequests = [];
+let globalActiveTakenTasks = [];
 let materialReqPollInterval = null;
 let lastKnownPendingCount = -1;
 let isFirstReqLoad = true;
 let currentRequestsFilter = 'Чакаща'; // 'all', 'Чакаща', 'Осигурена'
 let soundEnabled = true;
+
+function normalizeReqStr(str) {
+    if (!str) return '';
+    return String(str).replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+}
+
+function escapeReqHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function formatReqTimeBg(isoStr) {
+    if (!isoStr) return '';
+    try {
+        let p = String(isoStr).trim();
+        if (!p.endsWith('Z') && !p.includes('+')) p += 'Z';
+        return new Date(p).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) {
+        return '';
+    }
+}
+
+function findActiveWorkersForRequest(req, targetObj) {
+    if (!req || req.status !== 'Чакаща' || !Array.isArray(globalActiveTakenTasks) || globalActiveTakenTasks.length === 0) {
+        return [];
+    }
+    const tMachine = (targetObj && targetObj.target_machine) ? targetObj.target_machine : (req.target_machine || '');
+    if (tMachine === 'Склад' || tMachine === 'Склад Материали') return [];
+
+    const tPart = (targetObj && targetObj.target_part) ? targetObj.target_part : (req.target_part || req.part_name || '');
+    const tOpName = (targetObj && targetObj.target_op_name) ? targetObj.target_op_name : (req.target_op_name || '');
+    const tPartNorm = normalizeReqStr(tPart);
+    const tOpNorm = normalizeReqStr(tOpName);
+    if (!tPartNorm) return [];
+
+    return globalActiveTakenTasks.filter(t => {
+        if (t.partNorm !== tPartNorm) return false;
+        if (tOpNorm && t.opNorm && t.opNorm !== tOpNorm) return false;
+        return true;
+    });
+}
 
 document.addEventListener('DOMContentLoaded', () => {
     initMaterialRequests();
@@ -165,15 +211,62 @@ async function initMaterialRequests() {
     materialReqPollInterval = setInterval(fetchMaterialRequests, 15000);
 }
 
+async function fetchActiveTakenTasksForRequests() {
+    try {
+        const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const { data, error } = await client
+            .from('otcheti')
+            .select('"ID Детайл", "Операция", "Оператор", "Статус", "Дата", "Време Старт"')
+            .gte('Дата', sinceIso)
+            .order('Дата', { ascending: false })
+            .limit(400);
+
+        if (error || !Array.isArray(data)) return [];
+
+        const resolvedKeys = new Set();
+        const activeList = [];
+        for (const r of data) {
+            const operator = String(r['Оператор'] || '').trim();
+            const part = String(r['ID Детайл'] || '').trim();
+            const op = String(r['Операция'] || '').trim();
+            if (!operator || !part) continue;
+
+            const key = normalizeReqStr(operator) + '___' + normalizeReqStr(part) + '___' + normalizeReqStr(op);
+            if (resolvedKeys.has(key)) continue;
+            resolvedKeys.add(key);
+
+            if (String(r['Статус'] || '').trim() === 'Започната') {
+                activeList.push({
+                    operator: operator,
+                    part: part,
+                    op: op,
+                    partNorm: normalizeReqStr(part),
+                    opNorm: normalizeReqStr(op),
+                    startedAt: r['Време Старт'] || r['Дата']
+                });
+            }
+        }
+        return activeList;
+    } catch (err) {
+        console.warn('fetchActiveTakenTasksForRequests error:', err);
+        return [];
+    }
+}
+
 async function fetchMaterialRequests() {
     try {
         if (typeof client === 'undefined' || !client) return;
 
-        const { data, error } = await client
-            .from('material_requests')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(100);
+        const [reqRes, activeTasks] = await Promise.all([
+            client
+                .from('material_requests')
+                .select('*')
+                .order('created_at', { ascending: false })
+                .limit(100),
+            fetchActiveTakenTasksForRequests()
+        ]);
+
+        const { data, error } = reqRes;
 
         if (error) {
             if (error.code === '42P01' || (error.message && error.message.includes('relation'))) {
@@ -185,7 +278,13 @@ async function fetchMaterialRequests() {
         }
 
         globalMaterialRequests = data || [];
+        globalActiveTakenTasks = activeTasks || [];
         updatePlanningBadgesAndBanner();
+
+        const modalBackdrop = document.getElementById('materialRequestsModalBackdrop');
+        if (modalBackdrop && modalBackdrop.style.display === 'flex') {
+            renderMaterialRequestsList();
+        }
     } catch (err) {
         console.error('Неочаквана грешка при fetchMaterialRequests:', err);
     }
@@ -273,9 +372,16 @@ function updatePlanningBadgesAndBanner() {
                 const tPart = (tObj && tObj.target_part) ? tObj.target_part : (first.target_part || '');
                 const wantedPart = tPart || first.part_name;
                 const parentCtx = (tPart && tPart !== first.part_name) ? `, за ${first.part_name}` : '';
+                const firstActiveWorkers = findActiveWorkersForRequest(first, tObj);
+                let liveStateTxt = '';
+                if (firstActiveWorkers.length > 0) {
+                    liveStateTxt = ` &bull; <b style="color:#15803d;">👷 Работи се (${escapeReqHtml(firstActiveWorkers.map(w => w.operator).join(', '))})</b>`;
+                } else if (tObj && tObj.ack_by) {
+                    liveStateTxt = ` &bull; <b style="color:#0369a1;">👌 Видяна от ${escapeReqHtml(tObj.ack_by)}</b>`;
+                }
                 summaryText = count === 1 
-                    ? `В ${dateStr} ч. <b>${first.operator || 'Оператор'}</b> (машина ${first.machine || 'Обща'}${parentCtx}) чака за <span style="color:#0284c7; font-weight:800;">${wantedPart}</span>${targetMachineTxt}`
-                    : `<b>${count} чакащи заявки от цеха</b> (последна за <span style="color:#0284c7; font-weight:800;">${wantedPart}</span> от ${first.operator || 'Оператор'})`;
+                    ? `В ${dateStr} ч. <b>${first.operator || 'Оператор'}</b> (машина ${first.machine || 'Обща'}${parentCtx}) чака за <span style="color:#0284c7; font-weight:800;">${wantedPart}</span>${targetMachineTxt}${liveStateTxt}`
+                    : `<b>${count} чакащи заявки от цеха</b> (последна за <span style="color:#0284c7; font-weight:800;">${wantedPart}</span> от ${first.operator || 'Оператор'}${liveStateTxt})`;
             }
 
             banner.innerHTML = `
@@ -305,6 +411,7 @@ function openMaterialRequestsModal() {
     if (!backdrop) return;
     backdrop.style.display = 'flex';
     renderMaterialRequestsList();
+    fetchMaterialRequests();
 }
 
 function closeMaterialRequestsModal() {
@@ -392,6 +499,9 @@ function renderMaterialRequestsList() {
         } catch(e) {}
 
         let isDiscrepancy = (targetObj && targetObj.type === 'discrepancy');
+        const activeWorkers = isPending ? findActiveWorkersForRequest(req, targetObj) : [];
+        const ackBy = (targetObj && targetObj.ack_by) ? String(targetObj.ack_by).trim() : '';
+        const ackAt = (targetObj && targetObj.ack_at) ? formatReqTimeBg(targetObj.ack_at) : '';
 
         let statusPill = '';
         if (isDiscrepancy) {
@@ -402,9 +512,15 @@ function renderMaterialRequestsList() {
                 ? `<span style="background: #fff7ed; color: #ea580c; border: 1.5px solid #fed7aa; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">${pillText}</span>`
                 : `<span style="background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">🟢 Доотчетено / Занулено</span>`;
         } else {
-            statusPill = isPending 
-                ? `<span style="background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">🟡 Чакаща заготовка</span>`
-                : `<span style="background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">🟢 Осигурена</span>`;
+            if (!isPending) {
+                statusPill = `<span style="background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">🟢 Осигурена</span>`;
+            } else if (activeWorkers.length > 0) {
+                statusPill = `<span style="background: #dcfce7; color: #15803d; border: 1.5px solid #86efac; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">👷 Работи се по нея</span>`;
+            } else if (ackBy) {
+                statusPill = `<span style="background: #e0f2fe; color: #0369a1; border: 1.5px solid #7dd3fc; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">👌 Видяна / Приета</span>`;
+            } else {
+                statusPill = `<span style="background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; padding: 3px 10px; border-radius: 14px; font-weight: 800; font-size: 0.82em;">🟡 Чакаща заготовка</span>`;
+            }
         }
 
         const tMachine = targetObj ? targetObj.target_machine : (req.target_machine || null);
@@ -449,6 +565,29 @@ function renderMaterialRequestsList() {
 
         const machineDisplay = (req.machine && req.machine.includes(',') && req.machine.length > 40) ? 'Всички машини' : (req.machine || 'Обща');
 
+        let terminalProgressHtml = '';
+        if (isPending && (activeWorkers.length > 0 || ackBy)) {
+            const partsHtml = [];
+            if (activeWorkers.length > 0) {
+                const workersTxt = activeWorkers.map(w => {
+                    const tStr = formatReqTimeBg(w.startedAt);
+                    return `<b>${escapeReqHtml(w.operator)}</b> (${escapeReqHtml(w.op || 'Операция')}${tStr ? ', от ' + tStr + ' ч.' : ''})`;
+                }).join(', ');
+                partsHtml.push(`<div>👷 <b>Поета задача в терминала:</b> ${workersTxt}</div>`);
+            }
+            if (ackBy) {
+                partsHtml.push(`<div>👌 <b>Потвърдено от терминала:</b> <b>${escapeReqHtml(ackBy)}</b> натисна „Разбрах / Работя по него“${ackAt ? ' в ' + ackAt + ' ч.' : ''}</div>`);
+            }
+            const boxStyle = activeWorkers.length > 0
+                ? 'background: #f0fdf4; border: 1.5px solid #86efac; color: #166534;'
+                : 'background: #f0f9ff; border: 1.5px solid #bae6fd; color: #0369a1;';
+            terminalProgressHtml = `
+                <div style="${boxStyle} border-radius: 8px; padding: 8px 12px; font-size: 0.86em; display: flex; flex-direction: column; gap: 4px; line-height: 1.4;">
+                    ${partsHtml.join('')}
+                </div>
+            `;
+        }
+
         html += `
             <div style="background: ${cardBg}; border: 1px solid #e2e8f0; ${cardBorder} border-radius: 12px; padding: 14px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); display: flex; flex-direction: column; gap: 10px;">
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px;">
@@ -466,6 +605,7 @@ function renderMaterialRequestsList() {
                 </div>
 
                 ${targetDetailHtml}
+                ${terminalProgressHtml}
 
                 <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 4px; border-top: 1px solid #f1f5f9; padding-top: 10px;">
                     ${isPending ? `

@@ -2723,6 +2723,37 @@ window.acknowledgeTerminalAndon = function(reqId) {
     sessionStorage.setItem('mes_ack_reqs', JSON.stringify(ackList));
     const banner = document.getElementById('terminalAndonAlertArea');
     if (banner) banner.style.display = 'none';
+
+    if (typeof client !== 'undefined' && client && reqId) {
+        const ackOperator = (typeof currentOperator !== 'undefined' && currentOperator) ? currentOperator : 'Оператор';
+        const ackMachine = (typeof currentMachine !== 'undefined' && currentMachine) ? currentMachine : '';
+        const ackTime = new Date().toISOString();
+
+        client.from('material_requests')
+            .select('notes')
+            .eq('id', reqId)
+            .single()
+            .then(({ data }) => {
+                let notesObj = {};
+                if (data && data.notes) {
+                    try {
+                        notesObj = data.notes.startsWith('{') ? JSON.parse(data.notes) : { raw_notes: data.notes };
+                    } catch(e) {
+                        notesObj = { raw_notes: data.notes };
+                    }
+                }
+                notesObj.ack_by = ackOperator;
+                notesObj.ack_at = ackTime;
+                if (ackMachine) notesObj.ack_machine = ackMachine;
+                return client.from('material_requests')
+                    .update({ notes: JSON.stringify(notesObj) })
+                    .eq('id', reqId);
+            })
+            .then(res => {
+                if (res && res.error) console.warn('acknowledgeTerminalAndon update error:', res.error);
+            })
+            .catch(err => console.warn('acknowledgeTerminalAndon error:', err));
+    }
 };
 
 window.autoResolveAndonForTask = async function(taskData, val) {
