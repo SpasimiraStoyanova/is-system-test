@@ -692,10 +692,20 @@ function classifyTraceAuditLog(log) {
             return Math.abs(Math.abs(rawQ) - targetQty) < 0.01 && tDiff < 600000;
         });
         if (candidates.length > 0) {
+            let opRawNorm = normalizePartCode(opRaw);
+            let opIsFinished = isFinishedStockOp(opRaw);
             candidates.sort((a, b) => {
                 let signA = ((parseFloat(a['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
                 let signB = ((parseFloat(b['Количество']) || 0) >= 0) === (expectedDelta >= 0) ? 0 : 1;
                 if (signA !== signB) return signA - signB;
+                if (opRawNorm && !opIsFinished) {
+                    let aOpMatch = normalizePartCode(a['Операция']) === opRawNorm;
+                    let bOpMatch = normalizePartCode(b['Операция']) === opRawNorm;
+                    // При + бройки предпочитаме същата операция; при - бройки (преход напред) предпочитаме следващата операция
+                    let prefA = expectedDelta >= 0 ? (aOpMatch ? 0 : 1) : (aOpMatch ? 1 : 0);
+                    let prefB = expectedDelta >= 0 ? (bOpMatch ? 0 : 1) : (bOpMatch ? 1 : 0);
+                    if (prefA !== prefB) return prefA - prefB;
+                }
                 let manA = isManualAdjustmentOtchet(a) === (hasAdminPayload || log.action_type === 'MANUAL_ADJUSTMENT') ? 0 : 1;
                 let manB = isManualAdjustmentOtchet(b) === (hasAdminPayload || log.action_type === 'MANUAL_ADJUSTMENT') ? 0 : 1;
                 if (manA !== manB) return manA - manB;
@@ -720,13 +730,28 @@ function classifyTraceAuditLog(log) {
         let isPr = isProbaOtchet(matchOtchet);
         let pPlan = escapeTraceHtml(String(matchOtchet['ID План'] || '').trim());
         let workerEsc = escapeTraceHtml(opWorker || 'Оператор');
-        let opFromOtchet = formatOpDisplayLabel(matchOtchet['Операция'] || opRaw);
+        let otchetQtyVal = parseFloat(matchOtchet['Количество']) || 0;
+        let nextOpLabel = formatOpDisplayLabel(matchOtchet['Операция'] || opRaw);
+
+        // Ако в склада операцията намалява при отчитане на положително количество (преход от предходна към следваща операция)
+        if (diffQty < 0 && otchetQtyVal > 0) {
+            let sourceOpLabel = opRaw ? formatOpDisplayLabel(opRaw) : 'Предходна операция';
+            return {
+                ts: logTs, dateStr: dStr, category: 'terminal',
+                badge: '➡️ Към следваща оп.',
+                badgeBg: 'rgba(56,189,248,0.16)',
+                badgeColor: '#38bdf8',
+                opLabel: sourceOpLabel, oq, nq, diffQty,
+                detailText: `Прехвърлени към <b>${escapeTraceHtml(nextOpLabel)}</b> <span style="color:#94a3b8;">(${workerEsc}${pPlan ? ' • План ' + pPlan : ''})</span>`
+            };
+        }
+
         return {
             ts: logTs, dateStr: dStr, category: 'terminal',
             badge: isPr ? '🟣 Проба' : '🟢 Терминал',
             badgeBg: isPr ? 'rgba(168,85,247,0.2)' : 'rgba(16,185,129,0.18)',
             badgeColor: isPr ? '#c084fc' : '#10b981',
-            opLabel: opFromOtchet, oq, nq, diffQty,
+            opLabel: nextOpLabel, oq, nq, diffQty,
             detailText: isPr
                 ? `<b>${workerEsc}</b> отчете по Проба (${pPlan || 'ПРОБА'})`
                 : `<b>${workerEsc}</b> отчете работа${pPlan ? ' <span style="color:#94a3b8;">(План ' + pPlan + ')</span>' : ''}`
