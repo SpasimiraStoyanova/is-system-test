@@ -31,7 +31,7 @@ const BONUS_CONSTANTS = {
     SCRAP_DEDUCTION: 15,           // -15 т. (няма толеранс, по отметка)
     ADMIN_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
     PERFECT_MONTH_BONUS_EUR: 20,   // +20 EUR
-    PERFECT_MONTH_MIN_ATTENDANCE_RATIO: 0.80
+    PERFECT_MONTH_MIN_ATTENDANCE_RATIO: 1.00 // 100% присъствие спрямо активните дни на цеха (изключенията с отметка)
 };
 
 let currentSalaryMonthIndex = new Date().getMonth();
@@ -352,6 +352,7 @@ function recomputeWorkerFormula(calc) {
         ? Math.max(1, Math.ceil(plantActiveCount * BONUS_CONSTANTS.PERFECT_MONTH_MIN_ATTENDANCE_RATIO))
         : Math.max(1, Math.ceil(effectiveBaseDays * BONUS_CONSTANTS.PERFECT_MONTH_MIN_ATTENDANCE_RATIO));
 
+    calc.perfectMinDays = minDaysForPerfect;
     const qualifiesPerfectAuto = perfectRule.is_active &&
         workedDays >= minDaysForPerfect &&
         calc.unexcusedLateCount === 0 &&
@@ -1420,7 +1421,7 @@ window.openRewardsModal = function (idx) {
                 <div style="background:${calc.perfectMonthActive ? '#f0fdf4' : '#f8fafc'}; border:1px solid ${calc.perfectMonthActive ? '#86efac' : '#cbd5e1'}; border-radius:8px; padding:10px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                     <div>
                         <b>⭐ „Перфектен месец“ (+20.00 €)</b>
-                        <div style="font-size:0.82em; color:#475569;">0 закъснения, 0 грешки/пропуски, 0 брак по вина • ${calc.qualifiesPerfectAuto ? '<span style="color:#15803d; font-weight:700;">Отговаря автоматично</span>' : '<span style="color:#64748b;">Не отговаря автоматично</span>'}</div>
+                        <div style="font-size:0.82em; color:#475569;">100% присъствие (${calc.effectiveWorkedDays}/${calc.perfectMinDays || salaryMonthMeta.effectiveBaseDays} д.), 0 закъснения/пропуски/брак • ${calc.qualifiesPerfectAuto ? '<span style="color:#15803d; font-weight:700;">Отговаря автоматично</span>' : '<span style="color:#64748b;">Не отговаря автоматично (може да включите ръчно)</span>'}</div>
                     </div>
                     <label style="display:flex; align-items:center; gap:6px; font-weight:800; cursor:pointer;">
                         <input type="checkbox" ${calc.perfectMonthActive ? 'checked' : ''} ${isViewer ? 'disabled' : ''} onchange="toggleWorkerPerfectMonth(${idx}, this.checked)">
