@@ -3449,6 +3449,8 @@ window.forceReloadTerminals = async function () {
 window.openMaterialDossier = async function (materialCode) {
     if (!materialCode) return;
     const cleanCode = String(materialCode).trim();
+    const encodedClean = encodeURIComponent(cleanCode).replace(/'/g, '%27');
+    const safeCleanJs = cleanCode.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
 
     Swal.fire({
         title: 'Зареждане на картон...',
@@ -3458,14 +3460,18 @@ window.openMaterialDossier = async function (materialCode) {
     });
 
     try {
-        const [skRes, porRes, bomRes, nomRes] = await Promise.all([
+        const [skRes, invRes, routeRes, porRes, bomRes, nomRes] = await Promise.all([
             client.from('sklad').select('*').ilike('ID Детайл', cleanCode),
+            client.from('inventory').select('*').ilike('ID Детайл', cleanCode),
+            client.from('marshruti').select('*').ilike('Код на детайла', cleanCode),
             client.from('porachki_materiali').select('*').ilike('Материал', cleanCode).order('Дата на поръчка', { ascending: false }),
             client.from('bom').select('*').ilike('ID Компонент', cleanCode),
             client.from('Номенклатура').select('*').or(`"ID Родител".ilike.${cleanCode},"ID Детайл".ilike.${cleanCode}`)
         ]);
 
         const skItem = (skRes.data && skRes.data.length > 0) ? skRes.data[0] : null;
+        const invRows = invRes.data || [];
+        const routeRows = (routeRes.data || []).slice().sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
         const porList = porRes.data || [];
         const bomParents = bomRes.data || [];
         const nomItems = nomRes.data || [];
@@ -3476,7 +3482,13 @@ window.openMaterialDossier = async function (materialCode) {
             const p = String(b['ID Родител'] || '').trim();
             if (p && !seenWhereUsed.has(p.toUpperCase())) {
                 seenWhereUsed.add(p.toUpperCase());
-                whereUsed.push({ code: p, norm: parseFloat(b['Количество']) || 1, unit: 'бр.', source: 'BOM' });
+                whereUsed.push({
+                    code: p,
+                    norm: parseFloat(b['Количество']) || 1,
+                    opNum: b['Влага се на Оп. №'] ? parseInt(b['Влага се на Оп. №'], 10) : null,
+                    unit: 'бр.',
+                    source: 'BOM'
+                });
             }
         });
         nomItems.forEach(n => {
@@ -3485,21 +3497,207 @@ window.openMaterialDossier = async function (materialCode) {
                 const p = String(n['ID Детайл'] || '').trim();
                 if (p && !seenWhereUsed.has(p.toUpperCase())) {
                     seenWhereUsed.add(p.toUpperCase());
-                    whereUsed.push({ code: p, norm: parseFloat(n['Разходна норма']) || 1, unit: n['Единици'] || 'бр.', source: 'Номенклатура' });
+                    whereUsed.push({
+                        code: p,
+                        norm: parseFloat(n['Разходна норма']) || 1,
+                        opNum: null,
+                        unit: n['Единици'] || 'бр.',
+                        source: 'Номенклатура'
+                    });
                 }
             }
         });
 
-        const startQty = skItem ? (parseFloat(skItem['Начална наличност']) || 0) : 0;
-        const delivQty = skItem ? (parseFloat(skItem['Доставено']) || 0) : 0;
-        const usedQty = skItem ? (parseFloat(skItem['Изразходено']) || 0) : 0;
-        const stockQty = skItem ? (parseFloat(skItem['Остатък']) || 0) : 0;
-        const minQty = skItem ? (parseFloat(skItem['Минимално количество']) || 0) : 0;
-        const unit = skItem ? (skItem['Мерна единица'] || 'бр.') : 'бр.';
-        const isCritical = (minQty > 0 && stockQty <= minQty);
+        const isManufacturedPart = !skItem && (invRows.length > 0 || routeRows.length > 0);
 
-        let html = `
-            <div style="text-align:left; font-size:0.95em;">
+        let kpiHtml = '';
+        let historySectionHtml = '';
+        let modalTitle = `📜 Картон на материала: ${cleanCode}`;
+
+        if (isManufacturedPart) {
+            modalTitle = `📜 Картон на детайл / полуфабрикат: ${cleanCode}`;
+            const parentCodes = whereUsed.map(w => w.code);
+            const [selfOtchRes, parentOtchRes, parentRoutesRes] = await Promise.all([
+                client.from('otcheti').select('*').ilike('ID Детайл', cleanCode).order('Дата', { ascending: false }).limit(200),
+                parentCodes.length > 0
+                    ? client.from('otcheti').select('*').in('ID Детайл', parentCodes).order('Дата', { ascending: false }).limit(400)
+                    : Promise.resolve({ data: [] }),
+                parentCodes.length > 0
+                    ? client.from('marshruti').select('*').in('Код на детайла', parentCodes)
+                    : Promise.resolve({ data: [] })
+            ]);
+
+            const selfOtcheti = selfOtchRes.data || [];
+            const parentOtcheti = parentOtchRes.data || [];
+            const parentRoutesMap = {};
+            (parentRoutesRes.data || []).forEach(r => {
+                const k = String(r['Код на детайла'] || '').trim().toUpperCase();
+                if (!parentRoutesMap[k]) parentRoutesMap[k] = [];
+                parentRoutesMap[k].push(r);
+            });
+            Object.keys(parentRoutesMap).forEach(k => {
+                parentRoutesMap[k].sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
+            });
+
+            const isManualSys = (r) => {
+                const w = String(r['Оператор'] || '').trim().toLowerCase();
+                return w.includes('корекция наличност') || w.includes('система (корекция');
+            };
+
+            const prodByOp = {};
+            let scrapTotal = 0;
+            selfOtcheti.forEach(r => {
+                const st = String(r['Статус'] || '').trim().toLowerCase();
+                const q = parseFloat(r['Количество']) || 0;
+                const op = String(r['Операция'] || '').trim().toUpperCase();
+                if ((st === 'отчетено' || st === 'завършено') && !isManualSys(r)) {
+                    prodByOp[op] = (prodByOp[op] || 0) + q;
+                } else if (st === 'брак') {
+                    scrapTotal += Math.abs(q);
+                }
+            });
+
+            let producedTotal = 0;
+            if (routeRows.length > 0) {
+                const lastOpUpper = String(routeRows[routeRows.length - 1]['Име на операция'] || '').trim().toUpperCase();
+                producedTotal = prodByOp[lastOpUpper] || Math.max(0, ...Object.values(prodByOp));
+            } else {
+                producedTotal = Math.max(0, ...Object.values(prodByOp), 0);
+            }
+
+            let consumedInParents = 0;
+            const parentConsumedList = [];
+            whereUsed.forEach(w => {
+                const pUpper = w.code.toUpperCase();
+                const pRoutes = parentRoutesMap[pUpper] || [];
+                let targetOpUpper = '';
+                if (pRoutes.length > 0) {
+                    const matchR = w.opNum ? pRoutes.find(r => parseInt(r['№ Операция'], 10) === w.opNum) : null;
+                    targetOpUpper = String((matchR || pRoutes[0])['Име на операция'] || '').trim().toUpperCase();
+                }
+                let pDone = 0;
+                parentOtcheti.forEach(r => {
+                    if (String(r['ID Детайл'] || '').trim().toUpperCase() !== pUpper) return;
+                    if (isManualSys(r)) return;
+                    const st = String(r['Статус'] || '').trim().toLowerCase();
+                    if (st !== 'отчетено' && st !== 'завършено') return;
+                    const opUpper = String(r['Операция'] || '').trim().toUpperCase();
+                    if (!targetOpUpper || opUpper === targetOpUpper) {
+                        pDone += (parseFloat(r['Количество']) || 0);
+                    }
+                });
+                const usedForParent = pDone * w.norm;
+                consumedInParents += usedForParent;
+                if (usedForParent > 0) {
+                    parentConsumedList.push({ parent: w.code, qty: usedForParent });
+                }
+            });
+
+            const invStockTotal = invRows.reduce((s, r) => s + (parseFloat(r['Количество']) || 0), 0);
+            const invBreakdown = invRows.map(r => `${r['Операция'] || 'готов продукт'}: <b>${parseFloat(r['Количество']) || 0} бр.</b>`).join(' &bull; ');
+
+            kpiHtml = `
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-bottom:10px; text-align:center;">
+                    <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:8px;">
+                        <div style="font-size:0.75em; color:#15803d; font-weight:700;">ПРОИЗВЕДЕНО (+)</div>
+                        <div style="font-size:1.2em; font-weight:900; color:#166534;">+${producedTotal.toLocaleString('bg-BG')}</div>
+                    </div>
+                    <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:8px;">
+                        <div style="font-size:0.75em; color:#c2410c; font-weight:700;">ВЛОЖЕНО В РОДИТЕЛ (-)</div>
+                        <div style="font-size:1.2em; font-weight:900; color:#9a3412;">-${consumedInParents.toLocaleString('bg-BG')}</div>
+                    </div>
+                    <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
+                        <div style="font-size:0.75em; color:#b91c1c; font-weight:700;">БРАК (-)</div>
+                        <div style="font-size:1.2em; font-weight:900; color:#dc2626;">-${scrapTotal.toLocaleString('bg-BG')}</div>
+                    </div>
+                    <div style="background:#eff6ff; border:1.5px solid #bfdbfe; border-radius:8px; padding:8px;">
+                        <div style="font-size:0.75em; color:#1d4ed8; font-weight:800;">В СКЛАД ДЕТАЙЛИ</div>
+                        <div style="font-size:1.3em; font-weight:900; color:#1e40af;">${invStockTotal.toLocaleString('bg-BG')} бр.</div>
+                    </div>
+                </div>
+                ${invBreakdown ? `<div style="font-size:0.8em; color:#475569; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:5px 10px; margin-bottom:12px;">🏭 Разбивка в Склад Детайли: ${invBreakdown}</div>` : ''}
+            `;
+
+            const recentEvents = [];
+            selfOtcheti.forEach(r => {
+                const st = String(r['Статус'] || '').trim();
+                if (st === 'Започната' || st === 'Прекъсната' || st === 'Авто приключена' || st === 'Авто-приключена') return;
+                const q = parseFloat(r['Количество']) || 0;
+                const ts = new Date(r['Дата']).getTime() || 0;
+                const dStr = new Date(r['Дата']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+                if (st === 'Брак') {
+                    recentEvents.push({ ts, dStr, label: '🔴 Брак', who: r['Оператор'] || '—', op: r['Операция'] || '', qtyTxt: `-${Math.abs(q)} бр.`, color: '#dc2626' });
+                } else if (isManualSys(r)) {
+                    recentEvents.push({ ts, dStr, label: '✏️ Корекция', who: r['Оператор'] || 'Админ', op: r['Операция'] || '', qtyTxt: `${q > 0 ? '+' : ''}${q} бр.`, color: '#d97706' });
+                } else {
+                    recentEvents.push({ ts, dStr, label: '🟢 Произведено', who: r['Оператор'] || '—', op: r['Операция'] || '', qtyTxt: `+${q} бр.`, color: '#16a34a' });
+                }
+            });
+            parentOtcheti.forEach(r => {
+                if (isManualSys(r)) return;
+                const st = String(r['Статус'] || '').trim().toLowerCase();
+                if (st !== 'отчетено' && st !== 'завършено') return;
+                const pName = String(r['ID Детайл'] || '').trim();
+                const link = whereUsed.find(w => w.code.toUpperCase() === pName.toUpperCase());
+                if (!link) return;
+                const pRoutes = parentRoutesMap[pName.toUpperCase()] || [];
+                let targetOpUpper = '';
+                if (pRoutes.length > 0) {
+                    const matchR = link.opNum ? pRoutes.find(pr => parseInt(pr['№ Операция'], 10) === link.opNum) : null;
+                    targetOpUpper = String((matchR || pRoutes[0])['Име на операция'] || '').trim().toUpperCase();
+                }
+                const opUpper = String(r['Операция'] || '').trim().toUpperCase();
+                if (targetOpUpper && opUpper !== targetOpUpper) return;
+                const usedQ = (parseFloat(r['Количество']) || 0) * link.norm;
+                if (usedQ <= 0) return;
+                const ts = new Date(r['Дата']).getTime() || 0;
+                const dStr = new Date(r['Дата']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+                recentEvents.push({ ts, dStr, label: `🟠 Вложено в ${pName}`, who: r['Оператор'] || '—', op: r['Операция'] || '', qtyTxt: `-${usedQ} бр.`, color: '#ea580c' });
+            });
+            recentEvents.sort((a, b) => b.ts - a.ts);
+            const shownEvents = recentEvents.slice(0, 15);
+
+            historySectionHtml = `
+                <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
+                    <div style="background:#f1f5f9; padding:6px 12px; font-weight:800; font-size:0.85em; color:#334155;">
+                        🕒 Последни движения по детайла (${recentEvents.length})
+                    </div>
+                    <div style="max-height:175px; overflow-y:auto; padding:8px;">
+                        ${shownEvents.length > 0 ? `
+                            <table style="width:100%; border-collapse:collapse; font-size:0.82em;">
+                                <thead>
+                                    <tr style="color:#64748b; border-bottom:1px solid #e2e8f0; text-align:left;">
+                                        <th style="padding:4px 6px;">Дата</th>
+                                        <th style="padding:4px 6px;">Движение</th>
+                                        <th style="padding:4px 6px;">Оператор</th>
+                                        <th style="padding:4px 6px; text-align:right;">Кол-во</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${shownEvents.map(ev => `
+                                        <tr style="border-bottom:1px solid #f8fafc;">
+                                            <td style="padding:4px 6px; color:#475569; white-space:nowrap;">${ev.dStr}</td>
+                                            <td style="padding:4px 6px; font-weight:700; color:#1e293b;">${ev.label} <span style="font-weight:500; color:#64748b;">(${ev.op})</span></td>
+                                            <td style="padding:4px 6px; color:#475569;">${ev.who}</td>
+                                            <td style="padding:4px 6px; text-align:right; font-weight:800; color:${ev.color}; white-space:nowrap;">${ev.qtyTxt}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        ` : '<div style="color:#94a3b8; font-size:0.85em; text-align:center; padding:8px;">Няма отчетени движения за този детайл.</div>'}
+                    </div>
+                </div>
+            `;
+        } else {
+            const startQty = skItem ? (parseFloat(skItem['Начална наличност']) || 0) : 0;
+            const delivQty = skItem ? (parseFloat(skItem['Доставено']) || 0) : 0;
+            const usedQty = skItem ? (parseFloat(skItem['Изразходено']) || 0) : 0;
+            const stockQty = skItem ? (parseFloat(skItem['Остатък']) || 0) : 0;
+            const minQty = skItem ? (parseFloat(skItem['Минимално количество']) || 0) : 0;
+            const unit = skItem ? (skItem['Мерна единица'] || 'бр.') : 'бр.';
+            const isCritical = (minQty > 0 && stockQty <= minQty);
+
+            kpiHtml = `
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-bottom:14px; text-align:center;">
                     <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#64748b; font-weight:700;">НАЧАЛНА</div>
@@ -3519,11 +3717,57 @@ window.openMaterialDossier = async function (materialCode) {
                         ${isCritical ? '<div style="font-size:0.7em; color:#b91c1c; font-weight:bold;">⚠️ Под минимум!</div>' : ''}
                     </div>
                 </div>
+            `;
+
+            historySectionHtml = `
+                <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
+                    <div style="background:#f1f5f9; padding:6px 12px; font-weight:800; font-size:0.85em; color:#334155;">
+                        🛒 История на заявките & доставките (${porList.length})
+                    </div>
+                    <div style="max-height:160px; overflow-y:auto; padding:8px;">
+                        ${porList.length > 0 ? `
+                            <table style="width:100%; border-collapse:collapse; font-size:0.82em;">
+                                <thead>
+                                    <tr style="color:#64748b; border-bottom:1px solid #e2e8f0; text-align:left;">
+                                        <th style="padding:4px 6px;">Дата</th>
+                                        <th style="padding:4px 6px;">Доставчик</th>
+                                        <th style="padding:4px 6px; text-align:center;">Кол-во</th>
+                                        <th style="padding:4px 6px; text-align:center;">Статус</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${porList.map(p => {
+                                        const isReceived = (p['Статус'] === 'Прието');
+                                        const dateStr = p['Дата на приемане'] || p['Дата на поръчка'] || '—';
+                                        return `
+                                            <tr style="border-bottom:1px solid #f8fafc;">
+                                                <td style="padding:4px 6px; color:#475569;">${dateStr}</td>
+                                                <td style="padding:4px 6px; font-weight:600; color:#1e293b;">${p['Доставчик'] || '—'}</td>
+                                                <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#15803d;">${p['Количество']} бр.</td>
+                                                <td style="padding:4px 6px; text-align:center;">
+                                                    <span style="background:${isReceived ? '#dcfce7' : '#fef3c7'}; color:${isReceived ? '#15803d' : '#b45309'}; padding:2px 6px; border-radius:10px; font-size:0.85em; font-weight:800;">
+                                                        ${isReceived ? '🟢 Прието' : '⏳ Поръчано'}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        `;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                        ` : '<div style="color:#94a3b8; font-size:0.85em; text-align:center; padding:8px;">Няма регистрирани поръчки в таб Поръчки материали.</div>'}
+                    </div>
+                </div>
+            `;
+        }
+
+        let html = `
+            <div style="text-align:left; font-size:0.95em;">
+                ${kpiHtml}
 
                 <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
                     <div style="background:#f1f5f9; padding:6px 12px; font-weight:800; font-size:0.85em; color:#334155; display:flex; justify-content:space-between; align-items:center;">
                         <span>🧩 Къде се влага в производството (${whereUsed.length} детайла)</span>
-                        <button type="button" onclick="Swal.close(); openResolverTree('${cleanCode}');" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.8em; cursor:pointer; text-decoration:underline;">Виж в Резолвер ➔</button>
+                        <button type="button" onclick="Swal.close(); openResolverTree('${safeCleanJs}');" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.8em; cursor:pointer; text-decoration:underline;">Виж в Резолвер ➔</button>
                     </div>
                     <div style="max-height:140px; overflow-y:auto; padding:8px;">
                         ${whereUsed.length > 0 ? `
@@ -3545,53 +3789,17 @@ window.openMaterialDossier = async function (materialCode) {
                                     `).join('')}
                                 </tbody>
                             </table>
-                        ` : '<div style="color:#94a3b8; font-size:0.85em; text-align:center; padding:8px;">Няма намерени рецепти къде се влага този материал.</div>'}
+                        ` : '<div style="color:#94a3b8; font-size:0.85em; text-align:center; padding:8px;">Няма намерени рецепти къде се влага този артикул.</div>'}
                     </div>
                 </div>
 
-                <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
-                    <div style="background:#f1f5f9; padding:6px 12px; font-weight:800; font-size:0.85em; color:#334155;">
-                        🛒 История на заявките & доставките (${porList.length})
-                    </div>
-                    <div style="max-height:160px; overflow-y:auto; padding:8px;">
-                        ${porList.length > 0 ? `
-                            <table style="width:100%; border-collapse:collapse; font-size:0.82em;">
-                                <thead>
-                                    <tr style="color:#64748b; border-bottom:1px solid #e2e8f0; text-align:left;">
-                                        <th style="padding:4px 6px;">Дата</th>
-                                        <th style="padding:4px 6px;">Доставчик</th>
-                                        <th style="padding:4px 6px; text-align:center;">Кол-во</th>
-                                        <th style="padding:4px 6px; text-align:center;">Статус</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${porList.map(p => {
-            const isReceived = (p['Статус'] === 'Прието');
-            const dateStr = p['Дата на приемане'] || p['Дата на поръчка'] || '—';
-            return `
-                                            <tr style="border-bottom:1px solid #f8fafc;">
-                                                <td style="padding:4px 6px; color:#475569;">${dateStr}</td>
-                                                <td style="padding:4px 6px; font-weight:600; color:#1e293b;">${p['Доставчик'] || '—'}</td>
-                                                <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#15803d;">${p['Количество']} бр.</td>
-                                                <td style="padding:4px 6px; text-align:center;">
-                                                    <span style="background:${isReceived ? '#dcfce7' : '#fef3c7'}; color:${isReceived ? '#15803d' : '#b45309'}; padding:2px 6px; border-radius:10px; font-size:0.85em; font-weight:800;">
-                                                        ${isReceived ? '🟢 Прието' : '⏳ Поръчано'}
-                                                    </span>
-                                                </td>
-                                            </tr>
-                                        `;
-        }).join('')}
-                                </tbody>
-                            </table>
-                        ` : '<div style="color:#94a3b8; font-size:0.85em; text-align:center; padding:8px;">Няма регистрирани поръчки в таб Поръчки материали.</div>'}
-                    </div>
-                </div>
+                ${historySectionHtml}
 
                 <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:10px;">
-                    <button type="button" class="btn-primary" onclick="Swal.close(); window.open('traceability.html?search=' + encodeURIComponent('${cleanCode}'), '_blank');" style="background:#0f172a; font-size:0.85em; padding:6px 12px;">
+                    <button type="button" class="btn-primary" onclick="Swal.close(); window.open('traceability.html?search=${encodedClean}', '_blank');" style="background:#0f172a; font-size:0.85em; padding:6px 12px;">
                         🕵️ Инвентарен Детектив (Timeline) ➔
                     </button>
-                    <button type="button" class="btn-primary" onclick="Swal.close(); if(typeof openSpotlightPartDossier==='function'){openSpotlightPartDossier('${cleanCode}');}" style="background:#4338ca; font-size:0.85em; padding:6px 12px;">
+                    <button type="button" class="btn-primary" onclick="Swal.close(); if(typeof openSpotlightPartDossier==='function'){openSpotlightPartDossier('${safeCleanJs}');}" style="background:#4338ca; font-size:0.85em; padding:6px 12px;">
                         🔍 Единно Досие (Spotlight) ➔
                     </button>
                 </div>
@@ -3599,7 +3807,7 @@ window.openMaterialDossier = async function (materialCode) {
         `;
 
         Swal.fire({
-            title: `📜 Картон на материала: ${cleanCode}`,
+            title: modalTitle,
             html: html,
             width: 680,
             showCloseButton: true,
