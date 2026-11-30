@@ -1193,13 +1193,22 @@ window.openToolCalibrationHistoryModal = async function(toolCode, toolName) {
 window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null) {
     Swal.fire({ title: 'Зареждане на служителите...', didOpen: () => Swal.showLoading() });
     
+    const curYear = new Date().getFullYear();
+    const yearPrefix = `ППП-${curYear}-`;
     let workers = [];
+    let existingProtos = [];
     try {
-        const { data, error } = await client.from('personal').select('Име, Имейл').eq('Статус', 'Активен').order('Име');
-        if (error) throw error;
-        workers = data || [];
+        const [workersRes, protosRes] = await Promise.all([
+            client.from('personal').select('Име, Имейл').eq('Статус', 'Активен').order('Име'),
+            client.from('equipment_protocols').select('protocol_number').ilike('protocol_number', `${yearPrefix}%`)
+        ]);
+        if (workersRes.error) throw workersRes.error;
+        workers = workersRes.data || [];
+        if (!protosRes.error && Array.isArray(protosRes.data)) {
+            existingProtos = protosRes.data;
+        }
     } catch(e) {
-        console.warn('Error loading workers:', e);
+        console.warn('Error loading workers/protocols:', e);
     }
 
     if (workers.length === 0) {
@@ -1214,7 +1223,16 @@ window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null
     }).join('');
     const today = new Date().toISOString().split('T')[0];
     const defaultHandedBy = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администрация');
-    const protoNum = `ППП-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
+    let maxSeq = 0;
+    const seqRegex = new RegExp(`^ППП-${curYear}-(\\d+)$`);
+    existingProtos.forEach(p => {
+        const m = String(p.protocol_number || '').trim().match(seqRegex);
+        if (m) {
+            const num = parseInt(m[1], 10);
+            if (!isNaN(num) && num > maxSeq) maxSeq = num;
+        }
+    });
+    const protoNum = `${yearPrefix}${String(maxSeq + 1).padStart(3, '0')}`;
 
     Swal.fire({
         title: '🦺 Нов Приемо-Предавателен Протокол',
