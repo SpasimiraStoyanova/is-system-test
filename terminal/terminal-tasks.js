@@ -3031,6 +3031,14 @@ async function checkTerminalAndonAlerts() {
         const reqMachine = alertItem.machine || 'работно място';
         const reqOp = alertItem.op_name || '';
 
+        const partAttr = escapeUnblockHtml(targetPart || '');
+        const opNumAttr = escapeUnblockHtml(targetOpNum || '');
+        const opNameAttr = escapeUnblockHtml(targetOpName || '');
+        const jumpToTaskBtnHtml = targetPart ? `
+                        <button type="button" class="andon-ack-btn" data-part="${partAttr}" data-op-num="${opNumAttr}" data-op-name="${opNameAttr}" onclick="openAndonTaskInTerminal(this.dataset.part, this.dataset.opNum, this.dataset.opName)" style="background: #2563eb; color: #ffffff; font-weight: 900; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);">
+                            📌 Покажи в задачи
+                        </button>` : '';
+
         if (tObj && tObj.type === 'discrepancy') {
             let bodyText = '';
             if (tObj.phase === 'reconciliation_cascade') {
@@ -3074,7 +3082,7 @@ async function checkTerminalAndonAlerts() {
                     <div class="andon-actions" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                         <button type="button" class="andon-ack-btn" onclick="openDirectReconcileModal(${alertItem.id})" style="background: #16a34a; font-weight: 900; font-size: 0.95em; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
                             📝 ДООТЧЕТИ ${tObj.missing_qty || 10} бр. ТУК
-                        </button>
+                        </button>${jumpToTaskBtnHtml}
                         <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${alertItem.id})" style="background: #64748b; font-size: 0.85em;">
                             👌 Скрий сигнала
                         </button>
@@ -3098,7 +3106,7 @@ async function checkTerminalAndonAlerts() {
                         <br><br>
                         👉 <b>Към вас:</b> Моля, ако имате изработени бройки на <b>Оп. ${targetOpNum} (${targetOpName})</b>, отчетете ги на терминала, за да отпушите веригата!
                     </div>
-                    <div class="andon-actions">
+                    <div class="andon-actions" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">${jumpToTaskBtnHtml}
                         <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${alertItem.id})">
                             👌 Разбрах / Работя по него
                         </button>
@@ -3298,11 +3306,7 @@ function dismissUnblockedAlerts() {
     renderUnblockedTasksBanner([]);
 }
 
-function openUnblockedTaskInReady(cardTaskId) {
-    if (typeof setTaskFilter === 'function') {
-        setTaskFilter('ready');
-    }
-    dismissUnblockedAlerts();
+function highlightAndScrollToTaskCard(cardTaskId, outlineColor = '#10b981', glowColor = 'rgba(16, 185, 129, 0.28)') {
     if (!cardTaskId) return;
     setTimeout(() => {
         const el = document.getElementById('card_' + cardTaskId);
@@ -3310,14 +3314,79 @@ function openUnblockedTaskInReady(cardTaskId) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
             const prevOutline = el.style.outline;
             const prevShadow = el.style.boxShadow;
-            el.style.outline = '4px solid #10b981';
-            el.style.boxShadow = '0 0 0 6px rgba(16, 185, 129, 0.28)';
+            el.style.outline = `4px solid ${outlineColor}`;
+            el.style.boxShadow = `0 0 0 6px ${glowColor}`;
             setTimeout(() => {
                 el.style.outline = prevOutline;
                 el.style.boxShadow = prevShadow;
             }, 2600);
         }
     }, 80);
+}
+
+window.openAndonTaskInTerminal = function(targetPart, targetOpNum, targetOpName) {
+    const tasks = (typeof globalTasks !== 'undefined' && Array.isArray(globalTasks)) ? globalTasks : [];
+    const partNorm = normalizeStr(targetPart);
+    const opNorm = normalizeStr(targetOpName);
+    const opNumClean = String(targetOpNum || '').trim();
+
+    let candidates = tasks.filter(t => {
+        if (!t || !partNorm) return false;
+        return normalizeStr(t.name) === partNorm || normalizeStr(t.internalName) === partNorm;
+    });
+    if (candidates.length === 0 && partNorm) {
+        candidates = tasks.filter(t => {
+            if (!t) return false;
+            const tName = normalizeStr(t.name);
+            const tInt = normalizeStr(t.internalName);
+            return (tName && (tName.includes(partNorm) || partNorm.includes(tName))) ||
+                   (tInt && (tInt.includes(partNorm) || partNorm.includes(tInt)));
+        });
+    }
+
+    if (candidates.length === 0) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({
+                icon: 'info',
+                title: 'Задачата не е открита тук',
+                text: `Няма активна задача за „${targetPart || ''}“ на текущото работно място (може би вече е отчетена или не е в текущия план).`,
+                timer: 3200,
+                showConfirmButton: false
+            });
+        }
+        return;
+    }
+
+    function scoreCandidate(t) {
+        const tOpNorm = normalizeStr(t.op);
+        const tOpNum = String(t.opNum || '').trim();
+        let opScore = 2;
+        if ((opNumClean && tOpNum === opNumClean) || (opNorm && tOpNorm === opNorm)) opScore = 0;
+        else if (opNorm && tOpNorm && (tOpNorm.includes(opNorm) || opNorm.includes(tOpNorm))) opScore = 1;
+        const blockScore = t.isBlocked ? 10 : 0;
+        const typeScore = t.isTaken ? 0 : (!t.isGreenCard ? 1 : 2);
+        return opScore * 100 + blockScore + typeScore;
+    }
+
+    candidates.sort((a, b) => scoreCandidate(a) - scoreCandidate(b));
+    const bestTask = candidates[0];
+    const targetFilter = bestTask.isBlocked ? 'all' : 'ready';
+    if (typeof setTaskFilter === 'function') {
+        setTaskFilter(targetFilter);
+    }
+    highlightAndScrollToTaskCard(
+        bestTask.id,
+        bestTask.isBlocked ? '#ea580c' : '#2563eb',
+        bestTask.isBlocked ? 'rgba(234, 88, 12, 0.30)' : 'rgba(37, 99, 235, 0.30)'
+    );
+};
+
+function openUnblockedTaskInReady(cardTaskId) {
+    if (typeof setTaskFilter === 'function') {
+        setTaskFilter('ready');
+    }
+    dismissUnblockedAlerts();
+    highlightAndScrollToTaskCard(cardTaskId, '#10b981', 'rgba(16, 185, 129, 0.28)');
 }
 
 function trackBlockedToReadyTransitions(tasks) {
