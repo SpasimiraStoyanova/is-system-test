@@ -180,6 +180,7 @@ async function startSearch() {
   try {
       await fetchDataForPeriod(input, dateFrom, dateTo);
       currentSelectedDateKey = 'ALL';
+      currentTraceLedgerFilter = 'all';
       renderTimeline();
       renderVSM('ALL');
   } catch (e) {
@@ -624,16 +625,18 @@ function dedupeAuditLogs(logs) {
     return kept;
 }
 
+function formatOpDisplayLabel(opStr) {
+    let raw = String(opStr || '').trim();
+    if (!raw || raw.toLowerCase() === 'готов продукт') return 'Готов склад';
+    return raw;
+}
+
 function classifyTraceAuditLog(log) {
-    let dStr = parseSafeDate(log.changed_at).toLocaleString('bg-BG');
+    let dStr = parseSafeDate(log.changed_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     let logTs = parseSafeTs(log.changed_at);
     let { o, n, oq, nq, diffQty, opRaw } = extractAuditQtyInfo(log);
-    let diffSign = diffQty > 0 ? '+' : '';
+    let opDisplay = formatOpDisplayLabel(opRaw);
     let hasAdminPayload = (n['Ново Количество'] !== undefined || n['Разлика'] !== undefined);
-
-    let balanceHint = (oq !== null && nq !== null && oq !== nq)
-        ? `от ${oq} на <b>${nq} бр.</b>`
-        : `<b>${nq !== null ? nq : (oq || 0)} бр.</b>`;
 
     // 1. Проверка за Ревизия
     let matchRev = null;
@@ -650,18 +653,13 @@ function classifyTraceAuditLog(log) {
     }
 
     if (matchRev) {
-        let checker = escapeTraceHtml(matchRev.checked_by || 'Администратор');
-        let noteText = matchRev.notes ? ` ("${escapeTraceHtml(matchRev.notes)}")` : '';
-        let changeText = (oq !== null && nq !== null && oq !== nq)
-            ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
-            : `засечено на <span style="color:#10b981; font-weight:bold;">${nq || 0} бр.</span>`;
+        let checker = escapeTraceHtml(matchRev.checked_by || 'Админ');
+        let noteText = matchRev.notes ? ` („${escapeTraceHtml(matchRev.notes)}“)` : '';
         return {
             ts: logTs, dateStr: dStr, category: 'revision',
             badge: '📋 Ревизия', badgeBg: 'rgba(56,189,248,0.18)', badgeColor: '#38bdf8',
-            opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
-            detailText: `Физическо засичане${noteText}`,
-            actorText: checker,
-            cardHtml: `📋 <b style="color:#38bdf8;">Ревизия (Засичане)</b>: ${changeText} [Проверил: <b>${checker}</b>]${noteText ? `<span style="color:#94a3b8; font-style:italic;">${noteText}</span>` : ''}`
+            opLabel: opDisplay, oq, nq, diffQty,
+            detailText: `<b>${checker}</b> засече физически склада${noteText}`
         };
     }
 
@@ -698,30 +696,23 @@ function classifyTraceAuditLog(log) {
             return {
                 ts: logTs, dateStr: dStr, category: 'manual',
                 badge: '♻️ Спасен при брак', badgeBg: 'rgba(16,185,129,0.18)', badgeColor: '#10b981',
-                opLabel: opRaw || String(matchOtchet['Операция'] || ''), oq, nq, diffQty,
-                detailText: 'Възстановен компонент при бракуване на сглобка',
-                actorText: 'Система',
-                cardHtml: `♻️ <b style="color:#10b981;">Спасен при брак</b>: <span style="color:#10b981; font-weight:bold;">${diffSign}${diffQty} бр.</span> (${balanceHint})`
+                opLabel: formatOpDisplayLabel(opRaw || matchOtchet['Операция']), oq, nq, diffQty,
+                detailText: 'Върнат здрав компонент след бракуване на сглобка'
             };
         }
         let isPr = isProbaOtchet(matchOtchet);
         let pPlan = escapeTraceHtml(String(matchOtchet['ID План'] || '').trim());
         let workerEsc = escapeTraceHtml(opWorker || 'Оператор');
-        let opFromOtchet = String(matchOtchet['Операция'] || opRaw || '').trim();
-        let badgeTitle = isPr ? `🟣 <b style="color:#c084fc;">Отчетено по ЛИЛАВА КАРТА (🧪 ${pPlan || 'ПРОБА'})</b>` : `🟢 <b style="color:#10b981;">Отчетено през карта / терминал</b>`;
-        let valColor = isPr ? `color:#c084fc; font-weight:bold;` : `color:#10b981; font-weight:bold;`;
-        let cardStr = log.action_type === 'INSERT'
-            ? `${badgeTitle}: добавени първоначални <b>${nq || 0} бр.</b> [Оператор: <b>${workerEsc}</b>]`
-            : `${badgeTitle}: <span style="${valColor}">${diffSign}${diffQty} бр.</span> (${balanceHint}) [Оператор: <b>${workerEsc}</b>]`;
+        let opFromOtchet = formatOpDisplayLabel(matchOtchet['Операция'] || opRaw);
         return {
             ts: logTs, dateStr: dStr, category: 'terminal',
-            badge: isPr ? '🟣 Проба (Терминал)' : '🟢 Терминал',
+            badge: isPr ? '🟣 Проба' : '🟢 Терминал',
             badgeBg: isPr ? 'rgba(168,85,247,0.2)' : 'rgba(16,185,129,0.18)',
             badgeColor: isPr ? '#c084fc' : '#10b981',
-            opLabel: opFromOtchet || 'готов продукт', oq, nq, diffQty,
-            detailText: isPr ? `Отчетено по Лилава карта (${pPlan || 'ПРОБА'})` : `Отчетено от терминал${pPlan ? ' • План ' + pPlan : ''}`,
-            actorText: workerEsc,
-            cardHtml: cardStr
+            opLabel: opFromOtchet, oq, nq, diffQty,
+            detailText: isPr
+                ? `<b>${workerEsc}</b> отчете по Проба (${pPlan || 'ПРОБА'})`
+                : `<b>${workerEsc}</b> отчете работа${pPlan ? ' <span style="color:#94a3b8;">(План ' + pPlan + ')</span>' : ''}`
         };
     }
 
@@ -757,73 +748,38 @@ function classifyTraceAuditLog(log) {
             return {
                 ts: logTs, dateStr: dStr, category: 'consumed',
                 badge: '🟠 Вложено в друг детайл', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#f59e0b',
-                opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
-                detailText: `Вложено в ${pName}${pOp ? ' (Оп. ' + pOp + ')' : ''}`,
-                actorText: pWorker,
-                cardHtml: `🟠 <b style="color:#f59e0b;">Вложено в ${pName}</b>: <span style="color:#f59e0b; font-weight:bold;">${diffQty} бр.</span> (${balanceHint}) [${pOp ? pOp + ' • ' : ''}Оператор: <b>${pWorker}</b>]`
+                opLabel: opDisplay, oq, nq, diffQty,
+                detailText: `Отидоха в <b>${pName}</b> <span style="color:#94a3b8;">(${pOp ? pOp + ' • ' : ''}${pWorker})</span>`
             };
         }
     }
 
-    // 4. Ръчна корекция (Админ панел)
+    // 4. Ръчна промяна в Админ
     const adminActorRaw = log.changed_by || n['Извършил'] || log.changed_by_email || (opWorker.includes('—') ? opWorker.split('—').slice(1).join('—').trim() : '');
-    const adminActor = escapeTraceHtml(adminActorRaw || 'Администратор');
-    const actorBadge = adminActorRaw ? ` [Админ: <b>${adminActor}</b>]` : '';
-
-    if (log.action_type === 'MANUAL_ADJUSTMENT' || isSysManual || hasAdminPayload) {
-        let changeText = (oq !== null && nq !== null && oq !== nq)
-            ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
-            : `променено на <span style="color:#10b981; font-weight:bold;">${nq || 0} бр.</span>`;
-        return {
-            ts: logTs, dateStr: dStr, category: 'manual',
-            badge: '✏️ Ръчна корекция', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#fbbf24',
-            opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
-            detailText: 'Ръчна промяна на наличност в Админ',
-            actorText: adminActor,
-            cardHtml: `✏️ <b style="color:#f59e0b;">Ръчна корекция (Админ)</b>: ${changeText}${actorBadge}`
-        };
-    }
+    const adminActor = adminActorRaw ? escapeTraceHtml(adminActorRaw) : '';
+    const whoText = adminActor ? ` от <b>${adminActor}</b>` : ' в Админ';
 
     if (log.action_type === 'INSERT') {
         return {
             ts: logTs, dateStr: dStr, category: 'manual',
-            badge: '📦 Начален / Ръчен запис', badgeBg: 'rgba(16,185,129,0.18)', badgeColor: '#10b981',
-            opLabel: opRaw || 'готов продукт', oq: 0, nq: nq || 0, diffQty: nq || 0,
-            detailText: 'Добавен запис в склад',
-            actorText: adminActor,
-            cardHtml: `📦 <b style="color:#10b981;">Добавен в склад</b> с <b>${nq || 0} бр.</b>${actorBadge}`
-        };
-    }
-    if (log.action_type === 'UPDATE') {
-        let changeText = (oq !== null && nq !== null && oq !== nq)
-            ? `променено от <span style="color:#ef4444;">${oq}</span> на <span style="color:#10b981; font-weight:bold;">${nq} бр.</span> (${diffSign}${diffQty} бр.)`
-            : `редакция на запис в склад`;
-        return {
-            ts: logTs, dateStr: dStr, category: 'manual',
-            badge: '✏️ Ръчна корекция', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#fbbf24',
-            opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
-            detailText: 'Ръчна редакция в таблица Склад',
-            actorText: adminActor,
-            cardHtml: `✏️ <b style="color:#f59e0b;">Ръчна корекция в склад</b>: ${changeText}${actorBadge}`
+            badge: '📦 Начален запис', badgeBg: 'rgba(16,185,129,0.18)', badgeColor: '#10b981',
+            opLabel: opDisplay, oq: 0, nq: nq || 0, diffQty: nq || 0,
+            detailText: `Записана наличност в Склад${whoText}`
         };
     }
     if (log.action_type === 'DELETE') {
         return {
             ts: logTs, dateStr: dStr, category: 'manual',
             badge: '🗑️ Изтрит запис', badgeBg: 'rgba(239,68,68,0.18)', badgeColor: '#ef4444',
-            opLabel: opRaw || 'готов продукт', oq, nq: 0, diffQty: -(oq || 0),
-            detailText: `Изтрит от склад (беше ${oq || 0} бр.)`,
-            actorText: adminActor,
-            cardHtml: `<b style="color:#ef4444;">Изтрит от склад</b> (беше ${oq || 0} бр.)${actorBadge}`
+            opLabel: opDisplay, oq, nq: 0, diffQty: -(oq || 0),
+            detailText: `Изтрит ред от Склад${whoText}`
         };
     }
     return {
         ts: logTs, dateStr: dStr, category: 'manual',
-        badge: escapeTraceHtml(log.action_type || 'Действие'), badgeBg: 'rgba(148,163,184,0.18)', badgeColor: '#94a3b8',
-        opLabel: opRaw || 'готов продукт', oq, nq, diffQty,
-        detailText: `Действие ${escapeTraceHtml(log.action_type || '')}`,
-        actorText: adminActor,
-        cardHtml: `Действие ${escapeTraceHtml(log.action_type || '')}`
+        badge: '✏️ Ръчна промяна', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#fbbf24',
+        opLabel: opDisplay, oq, nq, diffQty,
+        detailText: `Променено ръчно в Склад${whoText}`
     };
 }
 
@@ -842,19 +798,19 @@ function buildTraceLedgerRows(curFromTs, curToTs) {
         if (t < curFromTs || t >= curToTs) return;
         if (String(r['Статус'] || '').trim().toLowerCase() === 'брак') {
             let q = Math.abs(parseFloat(r['Количество']) || 0);
+            let w = escapeTraceHtml(String(r['Оператор'] || 'Оператор').trim());
             rows.push({
                 ts: t,
-                dateStr: parseSafeDate(r['Дата']).toLocaleString('bg-BG'),
+                dateStr: parseSafeDate(r['Дата']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
                 category: 'scrap',
                 badge: '🔴 Брак',
                 badgeBg: 'rgba(239,68,68,0.18)',
                 badgeColor: '#ef4444',
-                opLabel: String(r['Операция'] || 'Операция').trim(),
+                opLabel: formatOpDisplayLabel(r['Операция']),
                 oq: null,
                 nq: null,
                 diffQty: -q,
-                detailText: 'Отчетен брак в производството',
-                actorText: escapeTraceHtml(String(r['Оператор'] || 'Оператор').trim())
+                detailText: `<b>${w}</b> бракува детайли`
             });
         }
     });
@@ -866,7 +822,7 @@ function buildTraceLedgerRows(curFromTs, curToTs) {
 function renderTraceLedgerRowsHtml(rows, filterCat) {
     let filtered = filterCat === 'all' ? rows : rows.filter(r => r.category === filterCat);
     if (!filtered || filtered.length === 0) {
-        return `<tr><td colspan="6" style="text-align:center; padding:24px; color:#94a3b8;">Няма движения в тази категория за избрания период.</td></tr>`;
+        return `<tr><td colspan="5" style="text-align:center; padding:24px; color:#94a3b8;">Няма движения в тази категория за избрания период.</td></tr>`;
     }
     return filtered.map(r => {
         let diffVal = parseFloat(r.diffQty) || 0;
@@ -878,14 +834,11 @@ function renderTraceLedgerRowsHtml(rows, filterCat) {
         return `
             <tr style="border-bottom:1px solid #1e293b;">
                 <td style="padding:10px 12px; white-space:nowrap; color:#cbd5e1; font-size:0.88rem;">${r.dateStr}</td>
-                <td style="padding:10px 12px; white-space:nowrap;">
-                    <span style="background:${r.badgeBg}; color:${r.badgeColor}; border:1px solid ${r.badgeColor}44; padding:3px 9px; border-radius:12px; font-weight:700; font-size:0.82rem;">${r.badge}</span>
+                <td style="padding:10px 12px; color:#f1f5f9; font-size:0.92rem;">
+                    <span style="background:${r.badgeBg}; color:${r.badgeColor}; border:1px solid ${r.badgeColor}44; padding:2px 9px; border-radius:12px; font-weight:700; font-size:0.8rem; margin-right:8px; display:inline-block;">${r.badge}</span>
+                    <span>${r.detailText}</span>
                 </td>
-                <td style="padding:10px 12px; color:#f1f5f9; font-size:0.9rem;">
-                    <div>${r.detailText}</div>
-                    <div style="font-size:0.8rem; color:#94a3b8;">Отговорник: <b style="color:#cbd5e1;">${r.actorText || '—'}</b></div>
-                </td>
-                <td style="padding:10px 12px; color:#93c5fd; font-size:0.86rem; font-weight:600;">${escapeTraceHtml(r.opLabel || '—')}</td>
+                <td style="padding:10px 12px; color:#93c5fd; font-size:0.86rem; font-weight:600; white-space:nowrap;">${escapeTraceHtml(r.opLabel || '—')}</td>
                 <td style="padding:10px 12px; text-align:right; font-weight:900; font-size:0.98rem; color:${diffColor}; white-space:nowrap;">${diffSign}${diffVal} бр.</td>
                 <td style="padding:10px 12px; text-align:right; white-space:nowrap; font-size:0.92rem;">${stockTransition}</td>
             </tr>
@@ -901,7 +854,7 @@ function renderTraceLedgerSectionHtml(rows) {
         { key: 'all', label: `Всички (${counts.all})` },
         { key: 'terminal', label: `🟢 От терминал (${counts.terminal})` },
         { key: 'consumed', label: `🟠 Вложени в други (${counts.consumed})` },
-        { key: 'manual', label: `✏️ Ръчни корекции (${counts.manual})` },
+        { key: 'manual', label: `✏️ Ръчни промени (${counts.manual})` },
         { key: 'scrap', label: `🔴 Брак (${counts.scrap})` },
         { key: 'revision', label: `📋 Ревизии (${counts.revision})` }
     ];
@@ -915,11 +868,11 @@ function renderTraceLedgerSectionHtml(rows) {
     }).join('');
 
     return `
-        <div id="traceLedgerSection" style="width:100%; max-width:1280px; margin:28px auto 0 auto; background:rgba(15,23,42,0.92); border:1px solid #334155; border-radius:10px; padding:18px 20px; box-sizing:border-box; box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+        <div id="traceLedgerSection" style="width:100%; max-width:1280px; margin:20px auto 0 auto; flex-shrink:0; background:rgba(15,23,42,0.92); border:1px solid #334155; border-radius:10px; padding:18px 20px; box-sizing:border-box; box-shadow:0 8px 24px rgba(0,0,0,0.35);">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
                 <div>
-                    <div style="font-size:1.15rem; font-weight:900; color:#f8fafc;">📜 Пълен дневник на движенията в склада (Картон)</div>
-                    <div style="font-size:0.84rem; color:#94a3b8; margin-top:2px;">Всяка единична промяна на бройките — от терминал, влагане в друг детайл, ръчна корекция, брак или ревизия</div>
+                    <div style="font-size:1.15rem; font-weight:900; color:#f8fafc;">📜 Дневник на движенията в склада</div>
+                    <div style="font-size:0.84rem; color:#94a3b8; margin-top:2px;">Всяка промяна на бройките — от терминал, влагане в друг детайл, ръчна промяна, брак или ревизия</div>
                 </div>
                 <div id="traceLedgerFilters" style="display:flex; flex-wrap:wrap; gap:6px;">
                     ${buttonsHtml}
@@ -929,12 +882,11 @@ function renderTraceLedgerSectionHtml(rows) {
                 <table style="width:100%; border-collapse:collapse; text-align:left;">
                     <thead>
                         <tr style="background:#020617; color:#94a3b8; font-size:0.8rem; text-transform:uppercase; border-bottom:2px solid #334155;">
-                            <th style="padding:10px 12px;">Дата и час</th>
-                            <th style="padding:10px 12px;">Тип движение</th>
-                            <th style="padding:10px 12px;">Детайли / Отговорник</th>
+                            <th style="padding:10px 12px;">Кога</th>
+                            <th style="padding:10px 12px;">Какво се случи</th>
                             <th style="padding:10px 12px;">Операция</th>
-                            <th style="padding:10px 12px; text-align:right;">Промяна</th>
-                            <th style="padding:10px 12px; text-align:right;">Склад (Преди ➔ След)</th>
+                            <th style="padding:10px 12px; text-align:right;">Бройки</th>
+                            <th style="padding:10px 12px; text-align:right;">В склада (Преди ➔ След)</th>
                         </tr>
                     </thead>
                     <tbody id="traceLedgerTableBody">
@@ -1294,90 +1246,12 @@ async function renderVSM(dateKey) {
             }
         }
 
-        // История на събития за тази конкретна операция
-        let auditLinesHtml = '';
-        let allTimelineEvents = [];
-
-        // 1. Складови промени (audit_logs) - с дедупликация на тригер + ръчен лог
-        let dedupedAuditsForOp = dedupeAuditLogs((globalAllData.auditHistory || []).filter(l => {
-            let lTs = parseSafeTs(l.changed_at);
-            if (lTs < curFromTs || lTs >= curToTs) return false;
-            let n = l.new_data || {};
-            let o = l.old_data || {};
-            let lOp = String(n['Операция'] || o['Операция'] || '').trim().toUpperCase();
-            return !lOp || lOp.includes(opName) || opName.includes(lOp) || (isLastOp && (lOp === 'ГОТОВ ПРОДУКТ' || lOp.includes('ГОТОВ')));
-        }));
-        dedupedAuditsForOp.forEach(l => {
-            allTimelineEvents.push({ type: 'audit', ts: parseSafeTs(l.changed_at), data: l });
-        });
-
-        // 2. Отчети (otcheti) за тази операция (бракове и проби)
-        (globalAllData.rawOtcheti || []).forEach(r => {
-            let st = String(r['Статус'] || '').trim().toLowerCase();
-            let rTs = parseSafeTs(r['Дата']);
-            let rOp = String(r['Операция'] || '').trim().toUpperCase();
-            let matchesOp = rOp.includes(opName) || opName.includes(rOp);
-
-            if (matchesOp && rTs >= curFromTs && rTs < curToTs) {
-                if (st === 'брак') {
-                    allTimelineEvents.push({ type: 'scrap', ts: rTs, data: r });
-                } else if (isProbaOtchet(r)) {
-                    allTimelineEvents.push({ type: 'proba', ts: rTs, data: r });
-                }
-            }
-        });
-
-        allTimelineEvents.sort((a,b) => b.ts - a.ts);
-
-        let logsToShow = allTimelineEvents.slice(0, 6);
-        if (logsToShow.length > 0) {
-            let items = logsToShow.map(ev => {
-                if (ev.type === 'scrap') {
-                    let r = ev.data;
-                    let dStr = parseSafeDate(r['Дата']).toLocaleString('bg-BG');
-                    let q = parseFloat(r['Количество']) || 1;
-                    let opText = r['Операция'] ? ` (${escapeTraceHtml(r['Операция'])})` : '';
-                    let opWorker = escapeTraceHtml(r['Оператор'] || 'Неизвестен');
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: 🔴 <b style="color:#ef4444;">Отчетен БРАК</b>: <b>${q} бр.</b>${opText} [Оператор: <b>${opWorker}</b>]</li>`;
-                }
-
-                if (ev.type === 'proba') {
-                    let r = ev.data;
-                    let dStr = parseSafeDate(r['Дата']).toLocaleString('bg-BG');
-                    let q = parseFloat(r['Количество']) || 0;
-                    let pPlan = escapeTraceHtml(String(r['ID План'] || '').trim());
-                    let opWorker = escapeTraceHtml(r['Оператор'] || 'Неизвестен');
-                    return `<li style="margin-bottom:4px;">🕒 ${dStr}: 🟣 <b style="color:#c084fc;">Отчетено по ЛИЛАВА КАРТА (🧪 ${pPlan || 'ПРОБА'})</b>: <b style="color:#e9d5ff;">+${q} бр.</b> [Оператор: <b>${opWorker}</b>]</li>`;
-                }
-
-                let cls = classifyTraceAuditLog(ev.data);
-                return `<li style="margin-bottom:4px;">🕒 ${cls.dateStr}: ${cls.cardHtml}</li>`;
-            });
-            let extraHint = allTimelineEvents.length > 6 ? `<div style="margin-top:4px; font-size:0.75rem; color:#94a3b8;">Показани последните 6 от ${allTimelineEvents.length} (виж пълния дневник отдолу ↓)</div>` : '';
-            auditLinesHtml = `
-                <div style="margin-top:10px; text-align:left; font-size:0.8rem; background:rgba(15,23,42,0.8); padding:8px 12px; border-radius:6px; border:1px solid #334155;">
-                    <div style="color:#38bdf8; font-weight:bold; margin-bottom:5px; font-size:0.85rem;">🔍 История на движения и отчети:</div>
-                    <ul style="margin:0; padding-left:16px; color:#cbd5e1; list-style-type:disc; line-height:1.4;">
-                        ${items.join('')}
-                    </ul>
-                    ${extraHint}
-                </div>
-            `;
-        }
-
+        // Историята на движенията вече се показва в изчистения дневник под схемата
         let physicalStockHtml = '';
         if (isLastOp) {
             let diff = stockHere - cBalance;
             let diffSign = diff > 0 ? '+' : '';
             let diffColor = diff === 0 ? '#94a3b8' : (diff > 0 ? '#10b981' : '#ef4444');
-            
-            if (!auditLinesHtml && diff !== 0) {
-                auditLinesHtml = `
-                    <div style="margin-top:8px; font-size:0.75rem; color:#94a3b8; text-align:center; background:rgba(0,0,0,0.2); padding:6px; border-radius:4px;">
-                        ℹ️ Разликата от ${diffSign}${diff} бр. идва от заварено начално салдо в склада, доставка като суровина или ръчна корекция.
-                    </div>
-                `;
-            }
 
             physicalStockHtml = `
                <div style="margin-top:15px; font-size: 0.95rem; text-align:center; color:var(--text-muted); background: rgba(0,0,0,0.3); padding: 10px; border-radius: 6px; border:1px solid #334155;">
@@ -1394,7 +1268,6 @@ async function renderVSM(dateKey) {
                      <span style="color:#94a3b8;">Разлика готов склад спрямо WIP:</span>
                      <b style="color:${diffColor}; font-weight:bold;">${diffSign}${diff} бр.</b>
                  </div>` : ''}
-                 ${auditLinesHtml}
                </div>`;
         } else {
             let diff = stockHere - cBalance;
@@ -1412,7 +1285,6 @@ async function renderVSM(dateKey) {
                      <span style="color:#94a3b8;">Склад спрямо натрупани (WIP):</span>
                      <b style="color:${diffColor}; font-weight:bold;">${diffSign}${diff} бр.</b>
                  </div>` : ''}
-                 ${auditLinesHtml}
                </div>`;
         }
         

@@ -78,7 +78,7 @@
 
     .workspace {
       flex: 1;
-      padding: 32px 28px;
+      padding: 24px 28px 36px 28px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -91,10 +91,29 @@
 
     .vsm-flow-wrap {
       width: 100%;
+      flex-shrink: 0;
       overflow-x: auto;
+      overflow-y: visible;
       display: flex;
       justify-content: flex-start;
-      padding-bottom: 10px;
+      padding: 4px 0 12px 0;
+    }
+
+    .vsm-flow-wrap::-webkit-scrollbar,
+    .workspace::-webkit-scrollbar {
+      height: 8px;
+      width: 8px;
+    }
+
+    .vsm-flow-wrap::-webkit-scrollbar-track,
+    .workspace::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+
+    .vsm-flow-wrap::-webkit-scrollbar-thumb,
+    .workspace::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 4px;
     }
 
     /* VSM Styles */
@@ -246,7 +265,7 @@
   <div id="filter_all" style="display:none"></div>
 
   <script src="admin/admin-config.js?v=13"></script>
-  <script src="traceability.js?v=30"></script>
+  <script src="traceability.js?v=31"></script>
 </body>
 
 </html>
