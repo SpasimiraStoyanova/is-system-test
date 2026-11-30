@@ -597,6 +597,11 @@ function getAuditPriority(log) {
     return 1;
 }
 
+function isFinishedStockOp(opStr) {
+    let s = String(opStr || '').toLowerCase();
+    return s.includes('готов') || s.includes('склад');
+}
+
 function dedupeAuditLogs(logs) {
     if (!Array.isArray(logs) || logs.length <= 1) return logs || [];
     let sorted = logs.slice().sort((a, b) => {
@@ -613,14 +618,20 @@ function dedupeAuditLogs(logs) {
         let ts = parseSafeTs(log.changed_at);
         let info = extractAuditQtyInfo(log);
         let opNorm = normalizePartCode(info.opRaw);
-        let isDup = kept.some(k => {
+        let dupTarget = kept.find(k => {
             if (Math.abs(parseSafeTs(k.changed_at) - ts) >= 5000) return false;
             let kInfo = extractAuditQtyInfo(k);
             let kOpNorm = normalizePartCode(kInfo.opRaw);
             let sameOp = (!opNorm || !kOpNorm || opNorm === kOpNorm);
-            return sameOp && info.oq === kInfo.oq && info.nq === kInfo.nq;
+            if (sameOp && info.oq === kInfo.oq && info.nq === kInfo.nq) return true;
+            // Сливане на REVISION (последна операция) с тригерния запис върху 'готов продукт' / 'склад'
+            if (k.action_type === 'REVISION' && getAuditPriority(log) === 1 && info.nq === kInfo.nq && isFinishedStockOp(info.opRaw)) {
+                k._mergedFinishedStock = true;
+                return true;
+            }
+            return false;
         });
-        if (!isDup) kept.push(log);
+        if (!dupTarget) kept.push({ ...log });
     });
     return kept;
 }
@@ -655,10 +666,13 @@ function classifyTraceAuditLog(log) {
     if (matchRev) {
         let checker = escapeTraceHtml(matchRev.checked_by || 'Админ');
         let noteText = matchRev.notes ? ` („${escapeTraceHtml(matchRev.notes)}“)` : '';
+        let revOpLabel = (log._mergedFinishedStock || n['Готов склад'] === true) && opDisplay !== 'Готов склад'
+            ? `${opDisplay} (Готов склад)`
+            : opDisplay;
         return {
             ts: logTs, dateStr: dStr, category: 'revision',
             badge: '📋 Ревизия', badgeBg: 'rgba(56,189,248,0.18)', badgeColor: '#38bdf8',
-            opLabel: opDisplay, oq, nq, diffQty,
+            opLabel: revOpLabel, oq, nq, diffQty,
             detailText: `<b>${checker}</b> засече физически склада${noteText}`
         };
     }
@@ -1366,7 +1380,7 @@ async function renderVSM(dateKey) {
 
         let checkButtonHtml = `
             ${lastCheckHtml}
-            <button type="button" onclick="openRevisionModal('${opName.replace(/'/g, "\\'")}', ${cBalance}, ${stockHere})" style="margin-top: 10px; width: 100%; background: #1e293b; border: 1px dashed #38bdf8; color: #38bdf8; padding: 7px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 700; cursor: pointer; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 6px;" onmouseover="this.style.background='#0284c7'; this.style.color='#ffffff';" onmouseout="this.style.background='#1e293b'; this.style.color='#38bdf8';">
+            <button type="button" onclick="openRevisionModal('${opName.replace(/'/g, "\\'")}', ${cBalance}, ${stockHere}, ${isLastOp})" style="margin-top: 10px; width: 100%; background: #1e293b; border: 1px dashed #38bdf8; color: #38bdf8; padding: 7px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 700; cursor: pointer; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 6px;" onmouseover="this.style.background='#0284c7'; this.style.color='#ffffff';" onmouseout="this.style.background='#1e293b'; this.style.color='#38bdf8';">
                <span>📋</span> <span>Засечи наличност (Ревизия)</span>
             </button>
         `;
@@ -1494,12 +1508,14 @@ async function renderVSM(dateKey) {
     `;
 }
 
-window.openRevisionModal = async function(opName, cBalance, currentStock) {
+window.openRevisionModal = async function(opName, cBalance, currentStock, isLastOp = true) {
     let targetId = globalAllData.targetId;
     let targetName = globalAllData.targetName;
     let baseQty = (currentStock !== null && currentStock !== undefined) ? currentStock : (cBalance || 0);
     let savedChecker = localStorage.getItem('last_checker_name') || 'Спасимира';
-    let todayStr = new Date().toLocaleDateString('bg-BG');
+    let opScopeHint = isLastOp
+        ? '<span style="color:#64748b; font-size:0.85em;">(Готов склад)</span>'
+        : '<span style="color:#0284c7; font-size:0.85em;">(Полуфабрикат / WIP)</span>';
 
     let html = `
       <div style="text-align:left; font-size:0.95rem; color:#334155;">
@@ -1507,7 +1523,7 @@ window.openRevisionModal = async function(opName, cBalance, currentStock) {
           <div style="font-size:1.05rem; font-weight:bold; color:#0f172a; margin-bottom:2px;">${targetName}</div>
           <div style="font-size:0.85rem; color:#64748b; margin-bottom:4px;">Код: <b>${targetId}</b></div>
           <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed #cbd5e1; padding-top:6px; margin-top:4px;">
-             <span>Операция: <b style="color:#2563eb;">${opName}</b></span>
+             <span>Операция: <b style="color:#2563eb;">${opName}</b> ${opScopeHint}</span>
              <span>По система (WIP): <b>${cBalance} бр.</b></span>
           </div>
           ${currentStock !== null ? `<div style="font-size:0.85rem; color:#475569; text-align:right;">Склад (текущо): <b>${currentStock} бр.</b></div>` : ''}
@@ -1623,16 +1639,20 @@ window.openRevisionModal = async function(opName, cBalance, currentStock) {
                     ]);
                     normCodes.delete('');
 
-                    // Търсим първо запис за конкретната операция
+                    // Търсим първо запис за конкретната операция (първо точно съвпадение, после частично)
+                    let curOp = normalizePartCode(opName);
                     let matchedInv = (allInv || []).find(i => {
                         let dbId = normalizePartCode(i['ID Детайл']);
                         let dbOp = normalizePartCode(i['Операция']);
-                        let curOp = normalizePartCode(opName);
-                        return normCodes.has(dbId) && (dbOp === curOp || dbOp.includes(curOp) || curOp.includes(dbOp));
+                        return normCodes.has(dbId) && dbOp && dbOp === curOp;
+                    }) || (allInv || []).find(i => {
+                        let dbId = normalizePartCode(i['ID Детайл']);
+                        let dbOp = normalizePartCode(i['Операция']);
+                        return normCodes.has(dbId) && dbOp && (dbOp.includes(curOp) || curOp.includes(dbOp));
                     });
 
-                    // Ако няма за операцията, търсим записа за готов продукт / склад
-                    if (!matchedInv) {
+                    // Ако е последна операция и няма ред с нейното име, търсим 'готов продукт' / 'склад'
+                    if (!matchedInv && isLastOp) {
                         matchedInv = (allInv || []).find(i => {
                             let dbId = normalizePartCode(i['ID Детайл']);
                             let dbOp = String(i['Операция'] || '').toLowerCase();
@@ -1640,13 +1660,17 @@ window.openRevisionModal = async function(opName, cBalance, currentStock) {
                         });
                     }
 
-                    // Ако няма, търсим какъвто и да е запис за този детайл
-                    if (!matchedInv) {
+                    // Резервен вариант само при последна операция за стар запис без попълнена операция
+                    if (!matchedInv && isLastOp) {
                         matchedInv = (allInv || []).find(i => {
                             let dbId = normalizePartCode(i['ID Детайл']);
-                            return normCodes.has(dbId);
+                            return normCodes.has(dbId) && !String(i['Операция'] || '').trim();
                         });
                     }
+
+                    let matchedIsFinished = matchedInv
+                        ? isFinishedStockOp(matchedInv['Операция'])
+                        : Boolean(isLastOp);
 
                     if (matchedInv) {
                         const { error: updErr } = await client.from('inventory')
@@ -1656,7 +1680,7 @@ window.openRevisionModal = async function(opName, cBalance, currentStock) {
                     } else {
                         const { error: insErr } = await client.from('inventory').insert([{
                             'ID Детайл': targetId,
-                            'Операция': 'готов продукт',
+                            'Операция': isLastOp ? 'готов продукт' : opName,
                             'Количество': actualQty
                         }]);
                         if (insErr) throw insErr;
@@ -1668,7 +1692,7 @@ window.openRevisionModal = async function(opName, cBalance, currentStock) {
                             table_name: 'inventory',
                             action_type: 'REVISION',
                             old_data: { 'ID Детайл': targetId, 'Операция': opName, 'Количество': baseQty },
-                            new_data: { 'ID Детайл': targetId, 'Операция': opName, 'Количество': actualQty, 'Разлика': diff, 'Проверил': user, 'Бележка': notes },
+                            new_data: { 'ID Детайл': targetId, 'Операция': opName, 'Количество': actualQty, 'Разлика': diff, 'Проверил': user, 'Бележка': notes, 'Готов склад': matchedIsFinished },
                             changed_at: now,
                             changed_by: user
                         };
