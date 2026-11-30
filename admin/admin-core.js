@@ -3566,6 +3566,8 @@ window.openMaterialDossier = async function (materialCode) {
             }
 
             let consumedInParents = 0;
+            let consumedGoodInParents = 0;
+            let consumedScrapInParents = 0;
             const parentConsumedList = [];
             whereUsed.forEach(w => {
                 const pUpper = w.code.toUpperCase();
@@ -3575,21 +3577,28 @@ window.openMaterialDossier = async function (materialCode) {
                     const matchR = w.opNum ? pRoutes.find(r => parseInt(r['№ Операция'], 10) === w.opNum) : null;
                     targetOpUpper = String((matchR || pRoutes[0])['Име на операция'] || '').trim().toUpperCase();
                 }
-                let pDone = 0;
+                let pDoneGood = 0;
+                let pDoneScrap = 0;
                 parentOtcheti.forEach(r => {
                     if (String(r['ID Детайл'] || '').trim().toUpperCase() !== pUpper) return;
                     if (isManualSys(r)) return;
                     const st = String(r['Статус'] || '').trim().toLowerCase();
-                    if (st !== 'отчетено' && st !== 'завършено') return;
+                    if (st !== 'отчетено' && st !== 'завършено' && st !== 'брак') return;
                     const opUpper = String(r['Операция'] || '').trim().toUpperCase();
                     if (!targetOpUpper || opUpper === targetOpUpper) {
-                        pDone += (parseFloat(r['Количество']) || 0);
+                        const qtyAbs = Math.abs(parseFloat(r['Количество']) || 0);
+                        if (st === 'брак') pDoneScrap += qtyAbs;
+                        else pDoneGood += qtyAbs;
                     }
                 });
-                const usedForParent = pDone * w.norm;
+                const usedGood = pDoneGood * w.norm;
+                const usedScrap = pDoneScrap * w.norm;
+                const usedForParent = usedGood + usedScrap;
+                consumedGoodInParents += usedGood;
+                consumedScrapInParents += usedScrap;
                 consumedInParents += usedForParent;
                 if (usedForParent > 0) {
-                    parentConsumedList.push({ parent: w.code, qty: usedForParent });
+                    parentConsumedList.push({ parent: w.code, qty: usedForParent, scrapQty: usedScrap });
                 }
             });
 
@@ -3605,6 +3614,7 @@ window.openMaterialDossier = async function (materialCode) {
                     <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#c2410c; font-weight:700;">ВЛОЖЕНО В РОДИТЕЛ (-)</div>
                         <div style="font-size:1.2em; font-weight:900; color:#9a3412;">-${consumedInParents.toLocaleString('bg-BG')}</div>
+                        ${consumedScrapInParents > 0 ? `<div style="font-size:0.68em; color:#b91c1c; font-weight:700;">(${consumedGoodInParents} годни + ${consumedScrapInParents} брак в родител)</div>` : ''}
                     </div>
                     <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#b91c1c; font-weight:700;">БРАК (-)</div>
@@ -3636,7 +3646,7 @@ window.openMaterialDossier = async function (materialCode) {
             parentOtcheti.forEach(r => {
                 if (isManualSys(r)) return;
                 const st = String(r['Статус'] || '').trim().toLowerCase();
-                if (st !== 'отчетено' && st !== 'завършено') return;
+                if (st !== 'отчетено' && st !== 'завършено' && st !== 'брак') return;
                 const pName = String(r['ID Детайл'] || '').trim();
                 const link = whereUsed.find(w => w.code.toUpperCase() === pName.toUpperCase());
                 if (!link) return;
@@ -3648,11 +3658,20 @@ window.openMaterialDossier = async function (materialCode) {
                 }
                 const opUpper = String(r['Операция'] || '').trim().toUpperCase();
                 if (targetOpUpper && opUpper !== targetOpUpper) return;
-                const usedQ = (parseFloat(r['Количество']) || 0) * link.norm;
+                const usedQ = Math.abs(parseFloat(r['Количество']) || 0) * link.norm;
                 if (usedQ <= 0) return;
                 const ts = new Date(r['Дата']).getTime() || 0;
                 const dStr = new Date(r['Дата']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-                recentEvents.push({ ts, dStr, label: `🟠 Вложено в ${pName}`, who: r['Оператор'] || '—', op: r['Операция'] || '', qtyTxt: `-${usedQ} бр.`, color: '#ea580c' });
+                const isParentScrap = (st === 'брак');
+                recentEvents.push({
+                    ts,
+                    dStr,
+                    label: isParentScrap ? `🔴 Вложено при брак на ${pName}` : `🟠 Вложено в ${pName}`,
+                    who: r['Оператор'] || '—',
+                    op: r['Операция'] || '',
+                    qtyTxt: `-${usedQ} бр.`,
+                    color: isParentScrap ? '#dc2626' : '#ea580c'
+                });
             });
             recentEvents.sort((a, b) => b.ts - a.ts);
             const shownEvents = recentEvents.slice(0, 15);

@@ -745,11 +745,16 @@ function classifyTraceAuditLog(log) {
             let pName = escapeTraceHtml(String(matchedParent['ID Детайл'] || '').trim());
             let pOp = escapeTraceHtml(String(matchedParent['Операция'] || '').trim());
             let pWorker = escapeTraceHtml(String(matchedParent['Оператор'] || 'Оператор').trim());
+            let isParentScrap = String(matchedParent['Статус'] || '').trim().toLowerCase() === 'брак';
             return {
                 ts: logTs, dateStr: dStr, category: 'consumed',
-                badge: '🟠 Вложено в друг детайл', badgeBg: 'rgba(245,158,11,0.18)', badgeColor: '#f59e0b',
+                badge: isParentScrap ? '🔴 Вложено (брак на родител)' : '🟠 Вложено в друг детайл',
+                badgeBg: isParentScrap ? 'rgba(239,68,68,0.18)' : 'rgba(245,158,11,0.18)',
+                badgeColor: isParentScrap ? '#f87171' : '#f59e0b',
                 opLabel: opDisplay, oq, nq, diffQty,
-                detailText: `Отидоха в <b>${pName}</b> <span style="color:#94a3b8;">(${pOp ? pOp + ' • ' : ''}${pWorker})</span>`
+                detailText: isParentScrap
+                    ? `Бракувано при работа по <b>${pName}</b> <span style="color:#94a3b8;">(${pOp ? pOp + ' • ' : ''}${pWorker})</span>`
+                    : `Отидоха в <b>${pName}</b> <span style="color:#94a3b8;">(${pOp ? pOp + ' • ' : ''}${pWorker})</span>`
             };
         }
     }
@@ -1071,6 +1076,7 @@ async function renderVSM(dateKey) {
     if (globalAllData.parentsBOM.length > 0) {
         let parentOpStats = {}; 
         let cumParentOpStats = {};
+        let parentOpScrap = {};
         let parentOpProba = {};
         let cumParentOpProba = {};
         let parentProbaPlans = {}; // pName -> Set
@@ -1079,10 +1085,10 @@ async function renderVSM(dateKey) {
             if (isManualAdjustmentOtchet(r)) return;
             let dTs = parseSafeTs(r['Дата']);
             let st = String(r['Статус'] || '').trim().toLowerCase();
-            if (st === 'отчетено' || st === 'завършено') {
+            if (st === 'отчетено' || st === 'завършено' || st === 'брак') {
                 let pName = normalizePartCode(r['ID Детайл']);
                 let op = String(r['Операция'] || 'Без оп.').trim().toUpperCase();
-                let q = parseFloat(r['Количество']) || 0;
+                let q = Math.abs(parseFloat(r['Количество']) || 0);
                 let isPr = isProbaOtchet(r);
                 let pPlan = String(r['ID План'] || '').trim();
 
@@ -1090,7 +1096,12 @@ async function renderVSM(dateKey) {
                     if (!parentOpStats[pName]) parentOpStats[pName] = {};
                     parentOpStats[pName][op] = (parentOpStats[pName][op] || 0) + q;
 
-                    if (isPr) {
+                    if (st === 'брак') {
+                        if (!parentOpScrap[pName]) parentOpScrap[pName] = {};
+                        parentOpScrap[pName][op] = (parentOpScrap[pName][op] || 0) + q;
+                    }
+
+                    if (isPr && st !== 'брак') {
                         if (!parentOpProba[pName]) parentOpProba[pName] = {};
                         parentOpProba[pName][op] = (parentOpProba[pName][op] || 0) + q;
                         if (!parentProbaPlans[pName]) parentProbaPlans[pName] = new Set();
@@ -1101,7 +1112,7 @@ async function renderVSM(dateKey) {
                     if (!cumParentOpStats[pName]) cumParentOpStats[pName] = {};
                     cumParentOpStats[pName][op] = (cumParentOpStats[pName][op] || 0) + q;
 
-                    if (isPr) {
+                    if (isPr && st !== 'брак') {
                         if (!cumParentOpProba[pName]) cumParentOpProba[pName] = {};
                         cumParentOpProba[pName][op] = (cumParentOpProba[pName][op] || 0) + q;
                     }
@@ -1118,6 +1129,7 @@ async function renderVSM(dateKey) {
             
             let targetOpName = b.targetOpNameCache;
             let pProduced = 0;
+            let pScrap = 0;
             let cumPProduced = 0;
             let pProba = 0;
             
@@ -1125,6 +1137,12 @@ async function renderVSM(dateKey) {
                 pProduced = parentOpStats[pName][targetOpName];
             } else if (!targetOpName && parentOpStats[pName]) {
                 pProduced = Math.max(0, ...Object.values(parentOpStats[pName]));
+            }
+
+            if (targetOpName && parentOpScrap[pName] && parentOpScrap[pName][targetOpName]) {
+                pScrap = parentOpScrap[pName][targetOpName];
+            } else if (!targetOpName && parentOpScrap[pName]) {
+                pScrap = Math.max(0, ...Object.values(parentOpScrap[pName]));
             }
 
             if (targetOpName && parentOpProba[pName] && parentOpProba[pName][targetOpName]) {
@@ -1140,6 +1158,7 @@ async function renderVSM(dateKey) {
             }
             
             let consumedHere = pProduced * norm;
+            let consumedScrapHere = pScrap * norm;
             let cumConsumedHere = cumPProduced * norm;
             let consumedProbaHere = pProba * norm;
             totalConsumed += consumedHere;
@@ -1160,6 +1179,9 @@ async function renderVSM(dateKey) {
                         parentProbaBadge = `<span style="background:rgba(124, 58, 237, 0.25); color:#c084fc; border:1px solid #a855f7; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px; box-shadow:0 0 8px rgba(168,85,247,0.3);">🧪 Проба: ${consumedProbaHere} бр.</span>`;
                     }
                 }
+                let parentScrapBadge = consumedScrapHere > 0
+                    ? `<span style="background:rgba(239,68,68,0.2); color:#f87171; border:1px solid #ef444466; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:800;">🔴 вкл. ${consumedScrapHere} брак</span>`
+                    : '';
 
                 pNodes.push(`
                   <div class="vsm-node vsm-node-clickable" style="display:flex; flex-direction:column; align-items:flex-start; ${isProbaParent ? 'border-color: #8b5cf6; background: rgba(124, 58, 237, 0.08);' : ''}" onclick="jumpToPart('${safePName}')" title="Кликнете за анализ на ${safePName}">
@@ -1167,6 +1189,7 @@ async function renderVSM(dateKey) {
                         <span class="vsm-name">🔍 ${originalName}</span>
                         <span class="vsm-divider">|</span>
                         <span class="vsm-stat consumed">Вложени: ${consumedHere} бр.</span>
+                        ${parentScrapBadge}
                         ${parentProbaBadge}
                     </div>
                     ${targetOpName ? `<div style="font-size:0.85rem; color:#94a3b8; margin-top: -3px;">(на оп. ${targetOpName})</div>` : ''}
