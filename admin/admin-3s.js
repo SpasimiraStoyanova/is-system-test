@@ -657,6 +657,7 @@ function render3sLogsSubTab() {
                         let badgeColor = pct >= 85 ? '#15803d' : (pct >= 65 ? '#b45309' : '#dc2626');
                         let isWorker = log.target_type === 'worker';
                         let dateStr = log.audit_date || (log.created_at ? log.created_at.split('T')[0] : '--');
+                        let hasViolation = Boolean(log.answers && log.answers._unfulfilled_prev_rec && log.answers._unfulfilled_prev_rec.violated);
 
                         return `
                             <tr style="border-bottom:1px solid #f1f5f9;">
@@ -665,6 +666,7 @@ function render3sLogsSubTab() {
                                 <td style="padding:10px 12px; color:#64748b;">${escapeHtml(log.auditor_name)}</td>
                                 <td style="padding:10px 12px; font-weight:800; color:#1e293b;">
                                     ${isWorker ? '👤 ' : '🏢 '} ${escapeHtml(log.target_name)}
+                                    ${hasViolation ? '<div style="margin-top:3px;"><span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:1px 6px; border-radius:4px; font-size:0.74em; font-weight:800;">🚫 Нарушение (-15 т.)</span></div>' : ''}
                                 </td>
                                 <td style="padding:10px 12px; text-align:center; font-weight:800; color:#334155;">
                                     ${log.total_points} / ${log.max_points}
@@ -713,7 +715,14 @@ function view3sLogDetails(logId) {
     if (!log) return;
 
     let answers = log.answers || {};
-    let answersHtml = Object.keys(answers).map(qId => {
+    let unfulfilledRec = answers._unfulfilled_prev_rec || null;
+    let violationBannerHtml = (unfulfilledRec && unfulfilledRec.violated) ? `
+        <div style="background:#fef2f2; border:1.5px solid #fecaca; border-left:5px solid #dc2626; border-radius:8px; padding:10px 12px; margin-bottom:12px; text-align:left; color:#991b1b; font-size:0.9em;">
+            <b>🚫 Нарушение (-15 т. Дисциплина):</b> Неизпълнена препоръка от предходен одит${unfulfilledRec.prev_date ? ' (' + escapeHtml(unfulfilledRec.prev_date) + ')' : ''}
+            ${unfulfilledRec.prev_note ? `<div style="margin-top:4px; color:#7f1d1d;"><em>"${escapeHtml(unfulfilledRec.prev_note)}"</em></div>` : ''}
+        </div>
+    ` : '';
+    let answersHtml = Object.keys(answers).filter(qId => !String(qId).startsWith('_')).map(qId => {
         let ans = answers[qId];
         return `
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:8px; text-align:left;">
@@ -735,6 +744,7 @@ function view3sLogDetails(logId) {
                 ⭐ <strong>Резултат:</strong> ${log.total_points} / ${log.max_points} т. (${log.percentage}%)<br>
                 ${log.notes ? `📝 <strong>Забележка:</strong> <em>"${escapeHtml(log.notes)}"</em><br>` : ''}
             </div>
+            ${violationBannerHtml}
             <div style="max-height:300px; overflow-y:auto; border-top:1px solid #e2e8f0; padding-top:10px;">
                 ${answersHtml || '<p style="color:#94a3b8;">Няма детайлни отговори.</p>'}
             </div>
@@ -760,6 +770,7 @@ function export3sLogsToExcel() {
         'Получени точки': l.total_points || 0,
         'Максимални точки': l.max_points || 0,
         'Успеваемост (%)': l.percentage || 0,
+        'Нарушение (неизп. препоръка)': (l.answers && l.answers._unfulfilled_prev_rec && l.answers._unfulfilled_prev_rec.violated) ? 'ДА (-15 т.)' : 'Не',
         'Забележка': l.notes || '',
         'Линк към снимка': l.photo_url || ''
     }));

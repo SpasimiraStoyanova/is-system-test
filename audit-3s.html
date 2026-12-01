@@ -571,6 +571,7 @@
       areas: [],
       questions: [],
       answers: {}, // questionId -> { points: number, text: string }
+      prevAuditRec: null,
       photoFile: null
     };
 
@@ -810,6 +811,7 @@
 
       const prevBox = document.getElementById('prevAuditRecommendationBox');
       if (prevBox) { prevBox.style.display = 'none'; prevBox.innerHTML = ''; }
+      state.prevAuditRec = null;
 
       const questionsContainer = document.getElementById('questionsContainer');
       if (questionsContainer) {
@@ -978,6 +980,7 @@
 
     async function loadPreviousAuditRecommendation() {
       const box = document.getElementById('prevAuditRecommendationBox');
+      state.prevAuditRec = null;
       if (!box) return;
 
       if (!state.isAuthenticatedAuditor || !state.selectedAuditor) {
@@ -1031,6 +1034,12 @@
             dateLabel = dt.toLocaleDateString('bg-BG');
           }
         }
+        state.prevAuditRec = {
+          id: prevAudit.id,
+          dateLabel: dateLabel,
+          note: prevNote
+        };
+
         const pctTxt = (prevAudit.percentage !== undefined && prevAudit.percentage !== null) ? `${prevAudit.percentage}%` : '';
         const ptsTxt = (prevAudit.total_points !== undefined && prevAudit.max_points)
           ? `${prevAudit.total_points}/${prevAudit.max_points} т.`
@@ -1039,6 +1048,12 @@
         const safePhotoUrl = (prevAudit.photo_url && /^https?:\/\//i.test(String(prevAudit.photo_url).trim()))
           ? String(prevAudit.photo_url).trim()
           : '';
+        const violationChkHtml = state.targetType === 'worker' ? `
+          <label style="display: flex; align-items: center; gap: 9px; margin-top: 9px; padding: 9px 11px; background: rgba(220, 38, 38, 0.16); border: 1.5px solid #ef4444; border-radius: 8px; cursor: pointer; font-size: 0.86em; font-weight: 800; color: #fecaca;">
+            <input type="checkbox" id="chkUnfulfilledPrevRec" style="width: 18px; height: 18px; accent-color: #ef4444; cursor: pointer; flex-shrink: 0;">
+            <span>🚫 Препоръката НЕ е изпълнена — отчети нарушение (-15 т. Дисциплина)</span>
+          </label>
+        ` : '';
 
         box.innerHTML = `
           <div style="background: rgba(245, 158, 11, 0.14); border: 1.5px solid #f59e0b; border-left: 5px solid #f59e0b; border-radius: 10px; padding: 12px 14px; color: #fef3c7;">
@@ -1051,6 +1066,7 @@
               <span style="font-size: 0.8em; color: #fcd34d; font-weight: 600;">Проверете дали забележката е отстранена при днешния одит.</span>
               ${safePhotoUrl ? `<a href="${escapeHtml(safePhotoUrl)}" target="_blank" rel="noopener noreferrer" style="font-size: 0.8em; color: #38bdf8; font-weight: 800; text-decoration: none;">📷 Снимка от предния одит ➔</a>` : ''}
             </div>
+            ${violationChkHtml}
           </div>
         `;
         box.style.display = 'block';
@@ -1344,6 +1360,19 @@
       let pct = maxPts > 0 ? Math.round((totalPts / maxPts) * 100) : 0;
       let notes = document.getElementById('auditNotesInput').value.trim();
 
+      const unfulfilledChk = document.getElementById('chkUnfulfilledPrevRec');
+      const isUnfulfilledViolation = Boolean(
+        state.targetType === 'worker' && state.prevAuditRec && unfulfilledChk && unfulfilledChk.checked
+      );
+      if (isUnfulfilledViolation) {
+        activeAnswers._unfulfilled_prev_rec = {
+          violated: true,
+          prev_audit_id: state.prevAuditRec.id,
+          prev_date: state.prevAuditRec.dateLabel || '',
+          prev_note: state.prevAuditRec.note || ''
+        };
+      }
+
       Swal.fire({
         title: 'Запис на 3S одит...',
         html: 'Моля, изчакайте качването на данните.',
@@ -1399,6 +1428,7 @@
             <div style="font-size:1.1em; margin-top:10px; text-align:center;">
               <strong>Обект:</strong> ${escapeHtml(targetName)}<br>
               <strong>Резултат:</strong> ${totalPts} / ${maxPts} т. (${pct}%)<br>
+              ${isUnfulfilledViolation ? `<div style="margin-top:8px; padding:6px 10px; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; color:#b91c1c; font-size:0.86em; font-weight:800;">🚫 Отчетено нарушение (-15 т. Дисциплина) за неизпълнена препоръка</div>` : ''}
               ${notes ? `<p style="font-size:0.9em; color:#64748b; margin-top:8px;"><em>"${escapeHtml(notes)}"</em></p>` : ''}
             </div>`,
           confirmButtonText: 'Нов Одит'

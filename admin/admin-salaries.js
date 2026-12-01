@@ -317,7 +317,9 @@ function recomputeWorkerFormula(calc) {
     calc.operatorScrapCount = faultOtchetScraps.length + manualScraps.length;
     calc.scrapPointsDeducted = scrapRule.is_active ? (calc.operatorScrapCount * scrapRule.penalty) : 0;
 
-    calc.adminViolationCount = (calc.adminViolations || []).length;
+    const active3sViolations = (calc.audit3sViolations || []).filter(v => !v.isExcused);
+    calc.audit3sViolationCount = active3sViolations.length;
+    calc.adminViolationCount = (calc.adminViolations || []).length + calc.audit3sViolationCount;
     calc.adminPointsDeducted = adminRule.is_active ? (calc.adminViolationCount * adminRule.penalty) : 0;
 
     calc.totalDisciplineDeducted = Math.round((
@@ -694,6 +696,25 @@ window.calculateMonthlySalaries = async function () {
                 }
             });
 
+            const excused3sViolationIds = new Set((Array.isArray(savedDetails.excused3sViolationIds) ? savedDetails.excused3sViolationIds : []).map(String));
+            const audit3sViolations = workerIndAudits
+                .filter(a => a.answers && a.answers._unfulfilled_prev_rec && a.answers._unfulfilled_prev_rec.violated)
+                .map(a => {
+                    const rec = a.answers._unfulfilled_prev_rec;
+                    const isoDate = a.audit_date || toLocalIsoDate(a.created_at);
+                    const isExcused = excused3sViolationIds.has(String(a.id));
+                    return {
+                        auditId: a.id,
+                        isoDate: isoDate,
+                        dateStr: formatBgDateFromIso(isoDate),
+                        note: rec.prev_note
+                            ? `Неизпълнена 3S препоръка${rec.prev_date ? ' от ' + rec.prev_date : ''}: ${rec.prev_note}`
+                            : 'Неизпълнена препоръка от предходен 3S одит',
+                        isExcused: isExcused,
+                        excuseNote: isExcused ? 'Оправдано' : ''
+                    };
+                });
+
             // Звена на служителя (от audit_3s_workers + звената на личните му 3S одити)
             const workerSectors = [];
             const addWorkerSector = (sec) => {
@@ -755,6 +776,7 @@ window.calculateMonthlySalaries = async function () {
                 otchetiScraps: otchetiScraps,
                 manualScrapEvents: Array.isArray(savedDetails.manualScrapEvents) ? savedDetails.manualScrapEvents : [],
                 adminViolations: Array.isArray(savedDetails.adminViolations) ? savedDetails.adminViolations : [],
+                audit3sViolations: audit3sViolations,
 
                 // Оценка ръководител (10%)
                 managerScorePct: (savedDetails.managerScorePct !== undefined && savedDetails.managerScorePct !== null) ? Number(savedDetails.managerScorePct) : 100,
@@ -1114,6 +1136,16 @@ window.showDisciplineModal = function (idx) {
         </tr>
     `).join('');
 
+    const audit3sViolationRows = (calc.audit3sViolations || []).map((v, i) => `
+        <tr style="border-bottom:1px solid #f1f5f9; background:${v.isExcused ? '#f0fdf4' : '#fef2f2'};">
+            <td style="padding:6px 8px;"><b>${salEsc(v.dateStr || '')}</b> • 🚫 ${salEsc(v.note || '')}</td>
+            <td style="padding:6px 8px;">${v.isExcused ? '🕊️ Оправдано (0 т.)' : '🔴 Нарушение (-15 т.)'}</td>
+            <td style="padding:6px 8px; text-align:right;">
+                ${isViewer ? '' : `<button type="button" onclick="toggle3sViolationExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${v.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${v.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
+            </td>
+        </tr>
+    `).join('');
+
     const customEvents = [
         ...(calc.wrongReports || []).map((e, i) => ({ ...e, kind: 'wrong', idx: i, label: '📝 Грешен отчет (-5 т.)' })),
         ...(calc.manualScrapEvents || []).map((e, i) => ({ ...e, kind: 'scrap', idx: i, label: '🗑️ Акт за брак ОТК (-15 т.)' })),
@@ -1185,6 +1217,11 @@ window.showDisciplineModal = function (idx) {
                     <tbody>${scrapOtchetRows || '<tr><td style="padding:8px; color:#64748b;">Няма отчетен брак в терминалите</td></tr>'}</tbody>
                 </table>
 
+                <div style="font-weight:800; color:#334155; margin:8px 0 4px;">🧹 Неизпълнени 3S препоръки от одити (${(calc.audit3sViolations || []).length}):</div>
+                <table style="width:100%; border-collapse:collapse; margin-bottom:10px; border:1px solid #e2e8f0;">
+                    <tbody>${audit3sViolationRows || '<tr><td style="padding:8px; color:#15803d;">Няма отчетени нарушения от 3S одити</td></tr>'}</tbody>
+                </table>
+
                 <div style="font-weight:800; color:#334155; margin:8px 0 4px;">📌 Ръчно добавени отклонения (${customEvents.length}):</div>
                 <table style="width:100%; border-collapse:collapse; border:1px solid #e2e8f0;">
                     <tbody>${customRows || '<tr><td style="padding:8px; color:#64748b;">Няма въведени отклонения</td></tr>'}</tbody>
@@ -1218,6 +1255,15 @@ window.toggleOtchetScrapFault = function (workerIdx, scrapIdx, isFault) {
     const s = salaryCalculations[workerIdx]?.otchetiScraps?.[scrapIdx];
     if (!s) return;
     s.isOperatorFault = Boolean(isFault);
+    recomputeWorkerCalculations(workerIdx);
+    showDisciplineModal(workerIdx);
+};
+
+window.toggle3sViolationExcused = function (workerIdx, vIdx) {
+    const v = salaryCalculations[workerIdx]?.audit3sViolations?.[vIdx];
+    if (!v) return;
+    v.isExcused = !v.isExcused;
+    v.excuseNote = v.isExcused ? 'Оправдано' : '';
     recomputeWorkerCalculations(workerIdx);
     showDisciplineModal(workerIdx);
 };
@@ -1812,6 +1858,7 @@ window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова'
                     scrapFaultMap: scrapFaultMap,
                     manualScrapEvents: c.manualScrapEvents || [],
                     adminViolations: c.adminViolations || [],
+                    excused3sViolationIds: (c.audit3sViolations || []).filter(v => v.isExcused).map(v => v.auditId),
                     managerScorePct: c.managerScorePct,
                     managerNote: c.managerNote || '',
                     eurManager: c.eurManager,

@@ -759,17 +759,6 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     const manualScraps = Array.isArray(draftDetails.manualScrapEvents) ? draftDetails.manualScrapEvents : [];
     const adminViolations = Array.isArray(draftDetails.adminViolations) ? draftDetails.adminViolations : [];
 
-    const unexcusedLatesCount = lates.filter(l => !l.isExcused).length;
-    const unexcusedMissingCount = missingReports.filter(m => !m.isExcused).length;
-    const totalScrapFaultCount = myScrapFaults.length + manualScraps.length;
-
-    const lateDed = Math.max(0, unexcusedLatesCount - 3) * 10;
-    const missDed = Math.max(0, unexcusedMissingCount - 2) * 8;
-    const wrongDed = wrongReports.length * 5;
-    const scrapDed = totalScrapFaultCount * 15;
-    const adminDed = adminViolations.length * 15;
-    const disciplinePts = Math.max(0, 100 - (lateDed + missDed + wrongDed + scrapDed + adminDed));
-
     // 3S Одити + Звена (поддържа 1 или повече звена в audit_3s_workers)
     const worker3sRows = (workers3sRes.data || []).filter(w => dossierNorm(w.worker_name) === displayNameNorm || dossierNorm(w.worker_name) === targetNameNorm);
     const savedIndState = Array.isArray(draftDetails.indAuditsState) ? draftDetails.indAuditsState : [];
@@ -779,6 +768,23 @@ async function buildLiveDigitalCardHtml(email, workerName) {
             const st = savedIndState.find(s => s.id === a.id);
             return { ...a, isExcused: !!(st && st.isExcused) };
         });
+
+    const excused3sViolationIds = new Set((Array.isArray(draftDetails.excused3sViolationIds) ? draftDetails.excused3sViolationIds : []).map(String));
+    const audit3sViolations = myIndAudits.filter(a =>
+        a.answers && a.answers._unfulfilled_prev_rec && a.answers._unfulfilled_prev_rec.violated && !excused3sViolationIds.has(String(a.id))
+    );
+
+    const unexcusedLatesCount = lates.filter(l => !l.isExcused).length;
+    const unexcusedMissingCount = missingReports.filter(m => !m.isExcused).length;
+    const totalScrapFaultCount = myScrapFaults.length + manualScraps.length;
+
+    const lateDed = Math.max(0, unexcusedLatesCount - 3) * 10;
+    const missDed = Math.max(0, unexcusedMissingCount - 2) * 8;
+    const wrongDed = wrongReports.length * 5;
+    const scrapDed = totalScrapFaultCount * 15;
+    const totalAdminViolationCount = adminViolations.length + audit3sViolations.length;
+    const adminDed = totalAdminViolationCount * 15;
+    const disciplinePts = Math.max(0, 100 - (lateDed + missDed + wrongDed + scrapDed + adminDed));
 
     const mySectors = [];
     const addSector = (s) => {
@@ -834,6 +840,7 @@ async function buildLiveDigitalCardHtml(email, workerName) {
                     <span style="font-weight:900; color:${(a.percentage || 0) >= 80 ? '#15803d' : '#dc2626'}; font-size:0.86em;">${a.percentage}% (${a.total_points}/${a.max_points} т.)</span>
                 </div>
                 ${a.notes ? `<div style="font-size:0.8em; color:#475569; margin-top:3px;">💬 ${dossierEsc(a.notes)}</div>` : ''}
+                ${(a.answers && a.answers._unfulfilled_prev_rec && a.answers._unfulfilled_prev_rec.violated) ? `<div style="font-size:0.78em; color:#b91c1c; font-weight:800; margin-top:3px;">🚫 Нарушение (-15 т. Дисциплина): неизпълнена предходна препоръка${excused3sViolationIds.has(String(a.id)) ? ' [Оправдано]' : ''}</div>` : ''}
                 ${a.photo_url ? `<div style="margin-top:5px;"><a href="${dossierEsc(a.photo_url)}" target="_blank" style="display:inline-flex; align-items:center; gap:4px; background:#eff6ff; color:#1d4ed8; padding:3px 8px; border-radius:5px; font-size:0.78em; font-weight:800; text-decoration:none; border:1px solid #bfdbfe;">🖼️ Отвори снимка от одита</a></div>` : ''}
                 ${checklistHtml}
             </div>
@@ -886,7 +893,7 @@ async function buildLiveDigitalCardHtml(email, workerName) {
                 ${missingReports.length > 0 ? `<div>• Дни без отчет: ${missingReports.map(m => `${m.dateStr}${m.isExcused ? ' [опр.]' : ''}`).join(', ')}</div>` : '<div>• Пропуснати дневни отчети: 0</div>'}
                 ${wrongReports.length > 0 ? `<div>• Грешни отчети: ${wrongReports.length} бр. (-${wrongDed} т.)</div>` : ''}
                 ${totalScrapFaultCount > 0 ? `<div>• Брак по вина на оператора: ${totalScrapFaultCount} бр. (-${scrapDed} т.)</div>` : ''}
-                ${adminViolations.length > 0 ? `<div>• Адм. нарушения: ${adminViolations.length} бр. (-${adminDed} т.)</div>` : ''}
+                ${totalAdminViolationCount > 0 ? `<div>• Адм. / 3S нарушения: ${totalAdminViolationCount} бр. (-${adminDed} т.)</div>` : ''}
             </div>
 
             <div>
