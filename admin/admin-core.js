@@ -625,7 +625,7 @@ function exportCurrentTableToExcel() {
     const exportData = rowsToExport.map(row => {
         const item = {};
         config.fields.forEach(f => {
-            if (f.hideOnAdd && f.name === 'id') return;
+            if ((f.hideOnAdd && f.name === 'id') || f.hideInTable) return;
             let header = f.label || f.name;
             let val = row[f.name];
             if ((f.name === 'Време' || f.name === 'Дата' || f.name === 'Време Старт') && val) {
@@ -1228,7 +1228,7 @@ function renderDynamicTable(itemsToRender = null) {
         }
 
         config.fields.forEach(f => {
-            if (f.hideOnAdd) return;
+            if (f.hideOnAdd || f.hideInTable) return;
             const th = document.createElement('th');
 
             const labelDiv = document.createElement('div');
@@ -1280,7 +1280,7 @@ let adminTableRenderedCount = 0;
 let adminRowIndexMap = new Map();
 
 function getVisibleAdminColSpan(config) {
-    const visibleFields = config.fields.filter(f => !f.hideOnAdd).length;
+    const visibleFields = config.fields.filter(f => !f.hideOnAdd && !f.hideInTable).length;
     return visibleFields + (config.readOnlyTab ? 0 : 2);
 }
 
@@ -1362,11 +1362,23 @@ function buildDynamicTableRow(item, trueIndex, config) {
         }
 
         config.fields.forEach(f => {
-            if (f.hideOnAdd) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
+            if (f.hideOnAdd || f.hideInTable) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
 
             if (currentTab === 'personal' && f.name === 'Статус') {
                 if (val === 'Активен') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
                 else td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🛑 ${val}</span>`;
+                row.appendChild(td); return;
+            }
+
+            if (currentTab === 'personal' && f.name === 'Ниво') {
+                if (val) {
+                    const lvlBadge = document.createElement('span');
+                    lvlBadge.style.cssText = 'background:#f5f3ff; color:#5b21b6; border:1px solid #ddd6fe; padding:3px 9px; border-radius:10px; font-weight:700; font-size:0.86em; display:inline-block;';
+                    lvlBadge.textContent = val;
+                    td.appendChild(lvlBadge);
+                } else {
+                    td.innerHTML = '<span style="color:#94a3b8; font-size:0.86em;">—</span>';
+                }
                 row.appendChild(td); return;
             }
 
@@ -1914,6 +1926,43 @@ function buildForm(data = null) {
             } else {
                 input.value = '';
             }
+        } else if (currentTab === 'personal' && f.name === 'Длъжност') {
+            input = document.createElement('select');
+            input.id = 'inp_' + f.name;
+            input.className = 'form-input';
+
+            const defOpt = document.createElement('option');
+            defOpt.value = '';
+            defOpt.innerText = '-- Изберете длъжност --';
+            input.appendChild(defOpt);
+
+            const matrix = Array.isArray(window.POSITION_LEVEL_MATRIX) ? window.POSITION_LEVEL_MATRIX : [];
+            matrix.forEach(m => {
+                const opt = document.createElement('option');
+                opt.value = m.position;
+                opt.innerText = m.position;
+                input.appendChild(opt);
+            });
+
+            const currPos = (data && data['Длъжност'] !== undefined && data['Длъжност'] !== null) ? String(data['Длъжност']).trim() : '';
+            if (currPos && !matrix.some(m => m.position === currPos)) {
+                const customOpt = document.createElement('option');
+                customOpt.value = currPos;
+                customOpt.innerText = `${currPos} (Текущо)`;
+                input.appendChild(customOpt);
+            }
+            input.value = currPos;
+        } else if (currentTab === 'personal' && f.name === 'Ниво') {
+            input = document.createElement('select');
+            input.id = 'inp_' + f.name;
+            input.className = 'form-input';
+        } else if (currentTab === 'personal' && f.name === 'password') {
+            input = document.createElement('input');
+            input.type = 'text';
+            input.id = 'inp_' + f.name;
+            input.autocomplete = 'off';
+            input.placeholder = 'напр. 1234 (празно = без ПИН защита)';
+            input.value = (data && data.password !== undefined && data.password !== null) ? String(data.password) : '';
         } else if (f.type === 'select') {
             input = document.createElement('select');
             input.id = 'inp_' + f.name;
@@ -1954,8 +2003,77 @@ function buildForm(data = null) {
             if (input.tagName.toLowerCase() === 'select') input.disabled = true;
         }
         group.appendChild(input);
+        if (currentTab === 'personal' && f.name === 'Ниво') {
+            const hintBox = document.createElement('div');
+            hintBox.id = 'personalLevelCriteriaHint';
+            hintBox.style.cssText = 'margin-top:6px; padding:7px 10px; background:#f5f3ff; border:1px solid #ddd6fe; border-radius:6px; font-size:0.8em; color:#5b21b6; line-height:1.4;';
+            group.appendChild(hintBox);
+        }
         area.appendChild(group);
     });
+
+    if (currentTab === 'personal') {
+        const selPos = document.getElementById('inp_Длъжност');
+        const selLvl = document.getElementById('inp_Ниво');
+        const bonusInp = document.getElementById('inp_Базов бонус');
+        const hintEl = document.getElementById('personalLevelCriteriaHint');
+        const matrix = Array.isArray(window.POSITION_LEVEL_MATRIX) ? window.POSITION_LEVEL_MATRIX : [];
+        const savedLevel = (data && data['Ниво'] !== undefined && data['Ниво'] !== null) ? String(data['Ниво']).trim() : '';
+
+        const syncLevelDetails = (applyCeiling) => {
+            if (!selPos || !selLvl) return;
+            const entry = matrix.find(m => m.position === selPos.value);
+            const lvlObj = entry ? entry.levels.find(l => l.level === selLvl.value) : null;
+            if (lvlObj) {
+                if (applyCeiling && bonusInp) bonusInp.value = lvlObj.ceiling;
+                if (hintEl) {
+                    hintEl.innerHTML = `🔒 <b>Само за Админ:</b> Таван ${lvlObj.ceiling} € • ${lvlObj.criteria}`;
+                }
+            } else if (hintEl) {
+                hintEl.textContent = '🔒 Нивото е видимо само за Админ. Изборът на ниво попълва Базов бонус (€) автоматично (може да се коригира ръчно).';
+            }
+        };
+
+        const populateLevels = (keepExisting, applyCeiling) => {
+            if (!selPos || !selLvl) return;
+            const entry = matrix.find(m => m.position === selPos.value);
+            selLvl.innerHTML = '';
+
+            const emptyOpt = document.createElement('option');
+            emptyOpt.value = '';
+            emptyOpt.innerText = '-- Без избрано ниво --';
+            selLvl.appendChild(emptyOpt);
+
+            if (entry) {
+                entry.levels.forEach(l => {
+                    const opt = document.createElement('option');
+                    opt.value = l.level;
+                    opt.innerText = `${l.level} (Таван ${l.ceiling} €)`;
+                    selLvl.appendChild(opt);
+                });
+            }
+
+            if (keepExisting && savedLevel && !Array.from(selLvl.options).some(o => o.value === savedLevel)) {
+                const customOpt = document.createElement('option');
+                customOpt.value = savedLevel;
+                customOpt.innerText = savedLevel;
+                selLvl.appendChild(customOpt);
+            }
+
+            if (keepExisting && savedLevel) {
+                selLvl.value = savedLevel;
+            } else if (!keepExisting && entry && entry.levels.length > 0) {
+                selLvl.value = entry.levels[0].level;
+            } else {
+                selLvl.value = '';
+            }
+            syncLevelDetails(applyCeiling);
+        };
+
+        if (selPos) selPos.addEventListener('change', () => populateLevels(false, true));
+        if (selLvl) selLvl.addEventListener('change', () => syncLevelDetails(true));
+        populateLevels(true, false);
+    }
 
     if (currentTab === 'sklad') {
         const roundQty = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
@@ -2491,6 +2609,33 @@ async function saveForm(e) {
             }
         }
     }
+    if (currentTab === 'personal') {
+        payload['Имейл'] = String(payload['Имейл'] || '').trim().toLowerCase();
+        payload['Име'] = String(payload['Име'] || '').trim();
+        payload['Длъжност'] = String(payload['Длъжност'] || '').trim();
+        payload['Ниво'] = String(payload['Ниво'] || '').trim() || null;
+        payload['Базов бонус'] = Math.max(0, parseFloat(payload['Базов бонус']) || 0);
+        payload['password'] = String(payload['password'] || '').trim() || null;
+
+        if (!payload['Имейл']) {
+            btn.innerText = 'Запази запис';
+            btn.disabled = false;
+            Swal.fire('Внимание', 'Моля, въведете имейл на служителя.', 'warning');
+            return;
+        }
+
+        const currentEditId = (isEditMode && globalRows[editingIndex]) ? globalRows[editingIndex][config.key] : null;
+        const dupEmailRow = (globalRows || []).find(r =>
+            String(r['Имейл'] || '').trim().toLowerCase() === payload['Имейл'] &&
+            (!isEditMode || r[config.key] !== currentEditId)
+        );
+        if (dupEmailRow) {
+            btn.innerText = 'Запази запис';
+            btn.disabled = false;
+            Swal.fire('Дублиран имейл', `В Персонал вече има запис за ${payload['Имейл']} (${dupEmailRow['Име'] || 'без име'}).`, 'warning');
+            return;
+        }
+    }
     try {
         if (currentTab === 'plan' && payload['Статус'] === '🚚 Изпратен') {
             let oldStatus = isEditMode ? globalRows[editingIndex]['Статус'] : null;
@@ -2658,6 +2803,7 @@ async function saveForm(e) {
         }
         if (window.invalidateAdminCache) window.invalidateAdminCache();
         closeModal(); loadCurrentTableData(true);
+        if (currentTab === 'personal' && typeof loadPersonnelSidebar === 'function') loadPersonnelSidebar();
     } catch (err) { Swal.fire('Грешка', err.message, 'error'); } finally { btn.innerText = 'Запази запис'; btn.disabled = false; }
 }
 
@@ -2706,6 +2852,7 @@ async function deleteItem(index) {
             if (window.invalidateAdminCache) window.invalidateAdminCache();
             Swal.fire({ icon: 'success', title: 'Изтрито!', timer: 1000, showConfirmButton: false });
             loadCurrentTableData(true);
+            if (currentTab === 'personal' && typeof loadPersonnelSidebar === 'function') loadPersonnelSidebar();
         } catch (err) { Swal.fire('Грешка', err.message, 'error'); }
     }
 }

@@ -217,6 +217,7 @@ const POSITION_LEVEL_MATRIX = [
         ]
     }
 ];
+window.POSITION_LEVEL_MATRIX = POSITION_LEVEL_MATRIX;
 
 function salEsc(str) {
     return String(str == null ? '' : str)
