@@ -4,20 +4,18 @@
 let currentAdminUser = null;
 let isAppInitialized = false;
 window.isAdminViewer = false;
-window.isFinanceAllowed = false;
 window.isFinancePinUnlocked = false;
 window.isPersonnelFinanceVisible = false;
 window.adminNamesByEmail = window.adminNamesByEmail || {};
 
 const FINANCE_ACCESS_PIN = '141516';
-const FINANCE_FALLBACK_EMAILS = ['sstoyanova.amci@gmail.com', 'ivaylo.avr@gmail.com'];
 
 window.isViewerMode = function () {
     return window.isAdminViewer === true;
 };
 
 window.canViewFinance = function () {
-    return window.isFinanceAllowed === true && !window.isViewerMode();
+    return !window.isViewerMode();
 };
 
 window.isFinanceUnlocked = function () {
@@ -238,44 +236,19 @@ function installViewerSupabaseGuard() {
 
 async function detectAdminViewerRole(user) {
     let isViewer = false;
-    let canFinance = false;
     try {
         const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
         if (appRole === 'viewer') {
             isViewer = true;
         } else if (user && user.email) {
             const cleanEmail = String(user.email).trim().toLowerCase();
-            let roleRows = null;
-            let hasFinanceCol = true;
-
             const { data, error } = await client
                 .from('admin_roles')
-                .select('role, can_view_finance')
+                .select('role')
                 .ilike('email', cleanEmail)
                 .limit(1);
-
-            if (error && (error.code === '42703' || String(error.message || '').includes('can_view_finance'))) {
-                hasFinanceCol = false;
-                const { data: fallbackData, error: fallbackErr } = await client
-                    .from('admin_roles')
-                    .select('role')
-                    .ilike('email', cleanEmail)
-                    .limit(1);
-                if (!fallbackErr) roleRows = fallbackData;
-            } else if (!error) {
-                roleRows = data;
-            }
-
-            if (roleRows && roleRows.length > 0) {
-                const dbRole = String(roleRows[0].role || '').trim().toLowerCase();
-                if (dbRole === 'viewer') isViewer = true;
-                if (!isViewer) {
-                    canFinance = hasFinanceCol
-                        ? Boolean(roleRows[0].can_view_finance)
-                        : FINANCE_FALLBACK_EMAILS.includes(cleanEmail);
-                }
-            } else {
-                canFinance = FINANCE_FALLBACK_EMAILS.includes(cleanEmail);
+            if (!error && data && data.length > 0 && String(data[0].role || '').trim().toLowerCase() === 'viewer') {
+                isViewer = true;
             }
         }
     } catch (e) {
@@ -283,7 +256,6 @@ async function detectAdminViewerRole(user) {
     }
 
     window.isAdminViewer = isViewer;
-    window.isFinanceAllowed = canFinance && !isViewer;
     window.isFinancePinUnlocked = false;
     window.isPersonnelFinanceVisible = false;
     if (document.body) {
