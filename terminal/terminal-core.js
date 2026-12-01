@@ -89,6 +89,9 @@ async function initTerminal() {
     if (typeof initSilentLocationPingListener === 'function') {
         initSilentLocationPingListener();
     }
+    if (typeof initDossierNotifications === 'function') {
+        initDossierNotifications();
+    }
 
     setInterval(() => { 
         if (!activeTaskId && isUserCheckedIn) loadTasks(true); 
@@ -279,6 +282,9 @@ function openWorkerDossierFromProfile() {
 }
 
 async function setupProfile() {
+    const unreadBadgeHtml = (typeof window.latestDossierUnreadCount === 'number' && window.latestDossierUnreadCount > 0)
+        ? ' <span style="background:#ef4444; color:#fff; border-radius:9999px; min-width:18px; height:18px; padding:0 5px; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:900;">' + window.latestDossierUnreadCount + '</span>'
+        : '';
     const { value: formValues } = await Swal.fire({
         title: 'Профил Работник',
         html:
@@ -287,7 +293,7 @@ async function setupProfile() {
             '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-top:15px; margin-bottom:5px; color:#475569;">Личен Имейл</label><input id="swal-email" class="swal2-input" type="email" style="margin-top:0;" value="' + (currentEmail || '') + '">' +
             '<div style="margin-top: 25px; border-top: 1px solid #e2e8f0; padding-top: 15px; display: flex; justify-content: center; gap: 10px;">' +
             '<button type="button" onclick="window.location.href=\'admin.html\'" style="background: transparent; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">🔒 Админ</button>' +
-            '<button type="button" onclick="openWorkerDossierFromProfile()" style="background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: inline-flex; align-items: center; gap: 5px;">📁 Досие</button></div>',
+            '<button type="button" onclick="openWorkerDossierFromProfile()" style="background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: inline-flex; align-items: center; gap: 5px;">📁 Досие' + unreadBadgeHtml + '</button></div>',
         focusConfirm: false, allowOutsideClick: !!currentOperator, confirmButtonText: 'Запази профила', confirmButtonColor: '#2563eb',
         preConfirm: () => { return [ document.getElementById('swal-email').value.trim() ] }
     });
@@ -306,6 +312,7 @@ async function setupProfile() {
         currentOperator = access.name || "Неизвестен"; currentEmail = enteredEmail;
         localStorage.setItem('mes_operator', currentOperator); localStorage.setItem('mes_email', currentEmail);
         document.getElementById('uiOperatorName').innerText = currentOperator;
+        if (typeof initDossierNotifications === 'function') initDossierNotifications();
         OneSignalDeferred.push(async function(OneSignal) { 
             try {
                 await OneSignal.login(currentEmail);

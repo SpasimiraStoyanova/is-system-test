@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="icon" type="image/png" href="icon.png">
-    <link rel="stylesheet" href="terminal/terminal.css?v=26">
+    <link rel="stylesheet" href="terminal/terminal.css?v=27">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
@@ -38,7 +38,10 @@
         <img src="icon.png" style="height: 38px; width: 38px; border-radius: 8px; object-fit: cover; box-shadow: 0 2px 5px rgba(0,0,0,0.15); margin-right: 5px;" onerror="this.style.display='none'">
         <div style="min-width: 0;">
           <div class="app-brand-title">AMCI (ТЕСТ)</div>
-          <div class="operator-name" id="uiOperatorName">ОПЕРАТОР</div>
+          <div style="display: flex; align-items: center; gap: 6px; margin-top: 2px;">
+            <div class="operator-name" id="uiOperatorName" style="margin-top: 0;">ОПЕРАТОР</div>
+            <span id="dossierNotifBadge" class="dossier-notif-badge" style="display: none;" onclick="onDossierBadgeClick(event)" title="Нова информация в личното досие">0</span>
+          </div>
         </div>
       </div>
       <div class="action-buttons" style="flex-shrink: 0;">
@@ -122,13 +125,13 @@
         <!-- Главни табове -->
         <div style="display: flex; border-bottom: 1px solid #e2e8f0; background: #f8fafc; overflow-x: auto;" id="termDossierMainTabs">
           <button class="term-dossier-tab-btn active" id="tabBtn_docs" onclick="switchTermDossierTab('docs')">
-            📁 Документи
+            📁 Документи <span id="tabBadge_docs" class="dossier-tab-badge" style="display: none;">0</span>
           </button>
           <button class="term-dossier-tab-btn" id="tabBtn_salary" onclick="switchTermDossierTab('salary')">
-            💰 Бонуси &amp; Фиш
+            💰 Бонуси &amp; Фиш <span id="tabBadge_salary" class="dossier-tab-badge" style="display: none;">0</span>
           </button>
           <button class="term-dossier-tab-btn" id="tabBtn_protocols" onclick="switchTermDossierTab('protocols')">
-            🦺 Зачислено Оборудване
+            🦺 Зачислено Оборудване <span id="tabBadge_protocols" class="dossier-tab-badge" style="display: none;">0</span>
           </button>
           <button class="term-dossier-tab-btn" id="tabBtn_work" onclick="switchTermDossierTab('work')">
             🛠️ Свършена работа
@@ -207,14 +210,14 @@
     </div>
 
 
-    <script src="terminal/terminal-core.js?v=21"></script>
+    <script src="terminal/terminal-core.js?v=22"></script>
     <script src="terminal/terminal-tasks.js?v=4.75"></script>
     <script src="terminal/terminal-actions.js?v=41"></script>
     <script src="terminal/terminal-calendar.js?v=4" defer></script>
-    <script src="terminal/terminal-dossier.js?v=14"></script>
+    <script src="terminal/terminal-dossier.js?v=15"></script>
     <script src="terminal/terminal-spot-audit.js?v=11"></script>
     <script src="terminal/terminal-idle-reminder.js?v=4"></script>
-    <script src="terminal/terminal-tooling.js?v=8"></script>
+    <script src="terminal/terminal-tooling.js?v=9"></script>
   </body>
 </html>
 

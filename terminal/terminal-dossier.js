@@ -285,6 +285,10 @@ async function loadTermDocs(email) {
         currentTermDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
         currentTermDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
+        if (typeof markDossierTabSeen === 'function') {
+            markDossierTabSeen(email, 'docs', currentTermDocs.map(f => 'doc:' + f.name));
+        }
+
         renderTermDocsList(email);
     } catch (err) {
         console.error('loadTermDocs error:', err);
@@ -929,6 +933,10 @@ window.loadTermSalary = async function (email) {
         if (salaryRes.error) throw salaryRes.error;
         currentWorkerSalaryLogs = salaryRes.data || [];
 
+        if (typeof markDossierTabSeen === 'function') {
+            markDossierTabSeen(targetEmail, 'salary', currentWorkerSalaryLogs.map(l => `payslip:${l.year}_${l.month}`));
+        }
+
         if (currentWorkerSalaryLogs.length === 0) {
             if (filterWrap) filterWrap.innerHTML = '';
             contentDiv.innerHTML = `
@@ -1060,4 +1068,261 @@ window.renderSelectedWorkerPayslip = function (index) {
             </div>
         </div>
     `;
+};
+
+// ========================================================
+// 🔴 ТИХО ИЗВЕСТИЕ (ЧЕРВЕНО КРЪГЧЕ) ЗА НОВИ ДАННИ В ДОСИЕТО
+// ========================================================
+const DOSSIER_SEEN_STORAGE_PREFIX = 'mes_dossier_seen_v1_';
+let latestDossierItemsByTab = { docs: [], salary: [], protocols: [] };
+let latestDossierUnreadByTab = { docs: [], salary: [], protocols: [] };
+window.latestDossierUnreadCount = 0;
+let isCheckingDossierUpdates = false;
+let lastDossierCheckAt = 0;
+let dossierNotifRealtimeChannel = null;
+let dossierNotifTimer = null;
+let dossierNotifIntervalStarted = false;
+
+function getDossierSeenStorageKey(email) {
+    return DOSSIER_SEEN_STORAGE_PREFIX + dossierNorm(email);
+}
+
+function readDossierSeenSet(email) {
+    try {
+        const raw = localStorage.getItem(getDossierSeenStorageKey(email));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.seenKeys)) {
+            return new Set(parsed.seenKeys.map(String));
+        }
+    } catch (e) {}
+    return null;
+}
+
+function writeDossierSeenSet(email, seenSet) {
+    try {
+        const arr = Array.from(seenSet).slice(-600);
+        localStorage.setItem(getDossierSeenStorageKey(email), JSON.stringify({
+            updatedAt: new Date().toISOString(),
+            seenKeys: arr
+        }));
+    } catch (e) {}
+}
+
+window.onDossierBadgeClick = function (e) {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (typeof openTerminalDossier === 'function') {
+        openTerminalDossier();
+    }
+};
+
+function renderDossierNotifBadges() {
+    const cDocs = (latestDossierUnreadByTab.docs || []).length;
+    const cSalary = (latestDossierUnreadByTab.salary || []).length;
+    const cProto = (latestDossierUnreadByTab.protocols || []).length;
+    const total = cDocs + cSalary + cProto;
+    window.latestDossierUnreadCount = total;
+
+    const headerBadge = document.getElementById('dossierNotifBadge');
+    if (headerBadge) {
+        if (total > 0) {
+            headerBadge.innerText = String(total);
+            headerBadge.style.display = 'inline-flex';
+        } else {
+            headerBadge.style.display = 'none';
+        }
+    }
+
+    const tabCounts = { docs: cDocs, salary: cSalary, protocols: cProto };
+    Object.keys(tabCounts).forEach(tabKey => {
+        const el = document.getElementById('tabBadge_' + tabKey);
+        if (!el) return;
+        const cnt = tabCounts[tabKey];
+        if (cnt > 0) {
+            el.innerText = String(cnt);
+            el.style.display = 'inline-flex';
+        } else {
+            el.style.display = 'none';
+        }
+    });
+}
+
+window.markDossierTabSeen = function (email, tabKey, explicitKeys) {
+    const cleanEmail = dossierNorm(email);
+    if (!cleanEmail || !tabKey) return;
+
+    let seenSet = readDossierSeenSet(cleanEmail);
+    if (!seenSet) seenSet = new Set();
+
+    const knownKeys = latestDossierItemsByTab[tabKey] || [];
+    knownKeys.forEach(k => seenSet.add(String(k)));
+    if (Array.isArray(explicitKeys)) {
+        explicitKeys.forEach(k => seenSet.add(String(k)));
+    }
+    writeDossierSeenSet(cleanEmail, seenSet);
+
+    latestDossierUnreadByTab[tabKey] = [];
+    renderDossierNotifBadges();
+};
+
+function extractWorkerSalaryDraftKeys(salaryLogs, curMonthName, curYear) {
+    const keys = [];
+    (salaryLogs || []).forEach(log => {
+        if (String(log.status || '').trim() === 'Одобрено') {
+            keys.push(`payslip:${log.year}_${log.month}`);
+        }
+        if (String(log.month || '') === curMonthName && Number(log.year) === curYear) {
+            const det = log.details_json || {};
+            (Array.isArray(det.rewards) ? det.rewards : []).forEach((r, idx) => {
+                keys.push(`reward:${curYear}_${curMonthName}:${idx}:${r.title || r.label || r.amount || ''}`);
+            });
+            (Array.isArray(det.adminViolations) ? det.adminViolations : []).forEach((ev, idx) => {
+                keys.push(`disc:${curYear}_${curMonthName}:admin:${idx}:${ev.isoDate || ''}:${ev.note || ''}`);
+            });
+            (Array.isArray(det.wrongReports) ? det.wrongReports : []).forEach((ev, idx) => {
+                keys.push(`disc:${curYear}_${curMonthName}:wrong:${idx}:${ev.isoDate || ''}:${ev.note || ''}`);
+            });
+            (Array.isArray(det.manualScrapEvents) ? det.manualScrapEvents : []).forEach((ev, idx) => {
+                keys.push(`disc:${curYear}_${curMonthName}:scrap:${idx}:${ev.isoDate || ''}:${ev.note || ''}`);
+            });
+            if (det.managerScorePct !== undefined && det.managerScorePct !== null && Number(det.managerScorePct) < 100) {
+                keys.push(`mgr:${curYear}_${curMonthName}:${det.managerScorePct}`);
+            }
+            const adj = parseFloat(log.manual_adjustment) || 0;
+            if (adj !== 0) {
+                keys.push(`adj:${curYear}_${curMonthName}:${adj}`);
+            }
+        }
+    });
+    return keys;
+}
+
+window.checkDossierNotifications = async function (force = false) {
+    const emailRaw = (typeof currentEmail !== 'undefined' && currentEmail) ? currentEmail : (localStorage.getItem('mes_email') || '');
+    const emailNorm = dossierNorm(emailRaw);
+    if (!emailNorm || isCheckingDossierUpdates) return;
+
+    const nowMs = Date.now();
+    if (!force && nowMs - lastDossierCheckAt < 4000) return;
+    lastDossierCheckAt = nowMs;
+    isCheckingDossierUpdates = true;
+
+    try {
+        const workerNameRaw = (typeof currentOperator !== 'undefined' && currentOperator) ? currentOperator : (localStorage.getItem('mes_operator') || '');
+        const now = new Date();
+        const curYear = now.getFullYear();
+        const curMonthName = DOSSIER_MONTHS_BG[now.getMonth()];
+
+        const [docsRes, persRes, auditsRes, workers3sRes, salaryRes, protoRes] = await Promise.all([
+            termDosietaClient.storage.from('dosieta').list(emailNorm),
+            termDosietaClient.from('personal').select('Име').ilike('Имейл', emailNorm).limit(1),
+            termDosietaClient.from('audit_3s_logs').select('id, sector, target_type, target_name').order('created_at', { ascending: false }).limit(300),
+            termDosietaClient.from('audit_3s_workers').select('sector, worker_name').eq('is_active', true),
+            termDosietaClient.from('salary_monthly_logs').select('id, month, year, status, details_json, manual_adjustment').ilike('worker_email', emailNorm),
+            client.from('equipment_protocols').select('id').ilike('worker_email', emailNorm)
+        ]);
+
+        const displayName = String((persRes.data && persRes.data[0] && persRes.data[0]['Име']) || workerNameRaw || emailNorm).trim();
+        const displayNameNorm = dossierNorm(displayName);
+        const workerNameNorm = dossierNorm(workerNameRaw);
+
+        const docKeys = (!docsRes.error && Array.isArray(docsRes.data))
+            ? docsRes.data.filter(f => f.name && f.name !== '.emptyFolderPlaceholder').map(f => 'doc:' + f.name)
+            : [];
+
+        const allAudits = (!auditsRes.error && Array.isArray(auditsRes.data)) ? auditsRes.data : [];
+        const myIndAudits = allAudits.filter(a =>
+            a.target_type !== 'area' && (dossierNorm(a.target_name) === emailNorm || dossierNorm(a.target_name) === displayNameNorm)
+        );
+        const mySectorKeys = new Set();
+        ((workers3sRes.data) || []).forEach(w => {
+            const wn = dossierNorm(w.worker_name);
+            if (wn === displayNameNorm || (workerNameNorm && wn === workerNameNorm)) {
+                if (w.sector) mySectorKeys.add(dossierNorm(w.sector));
+            }
+        });
+        myIndAudits.forEach(a => {
+            if (a.sector) mySectorKeys.add(dossierNorm(a.sector));
+        });
+        const myAreaAudits = mySectorKeys.size > 0
+            ? allAudits.filter(a => a.target_type === 'area' && mySectorKeys.has(dossierNorm(a.sector)))
+            : [];
+        const auditKeys = [...myIndAudits, ...myAreaAudits].map(a => 'audit3s:' + a.id);
+
+        const salaryDraftAndPayslipKeys = (!salaryRes.error && Array.isArray(salaryRes.data))
+            ? extractWorkerSalaryDraftKeys(salaryRes.data, curMonthName, curYear)
+            : [];
+
+        const protoKeys = (!protoRes.error && Array.isArray(protoRes.data))
+            ? protoRes.data.map(p => 'proto:' + p.id)
+            : [];
+
+        latestDossierItemsByTab = {
+            docs: Array.from(new Set(docKeys)),
+            salary: Array.from(new Set([...auditKeys, ...salaryDraftAndPayslipKeys])),
+            protocols: Array.from(new Set(protoKeys))
+        };
+
+        let seenSet = readDossierSeenSet(emailNorm);
+        if (!seenSet) {
+            // Първоначална база при първо зареждане: маркираме текущата история като видяна, за да се отчита само новопостъпилата информация
+            seenSet = new Set([
+                ...latestDossierItemsByTab.docs,
+                ...latestDossierItemsByTab.salary,
+                ...latestDossierItemsByTab.protocols
+            ]);
+            writeDossierSeenSet(emailNorm, seenSet);
+            latestDossierUnreadByTab = { docs: [], salary: [], protocols: [] };
+        } else {
+            latestDossierUnreadByTab = {
+                docs: latestDossierItemsByTab.docs.filter(k => !seenSet.has(k)),
+                salary: latestDossierItemsByTab.salary.filter(k => !seenSet.has(k)),
+                protocols: latestDossierItemsByTab.protocols.filter(k => !seenSet.has(k))
+            };
+        }
+
+        renderDossierNotifBadges();
+    } catch (err) {
+        console.warn('checkDossierNotifications error:', err);
+    } finally {
+        isCheckingDossierUpdates = false;
+    }
+};
+
+function scheduleDossierNotifCheck() {
+    if (dossierNotifTimer) clearTimeout(dossierNotifTimer);
+    dossierNotifTimer = setTimeout(() => {
+        checkDossierNotifications(true);
+    }, 600);
+}
+
+window.initDossierNotifications = function () {
+    const emailRaw = (typeof currentEmail !== 'undefined' && currentEmail) ? currentEmail : (localStorage.getItem('mes_email') || '');
+    if (!emailRaw) return;
+
+    checkDossierNotifications(true);
+
+    if (!dossierNotifIntervalStarted) {
+        dossierNotifIntervalStarted = true;
+        setInterval(() => checkDossierNotifications(false), 30000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) checkDossierNotifications(false);
+        });
+        window.addEventListener('focus', () => {
+            checkDossierNotifications(false);
+        });
+    }
+
+    try {
+        if (dossierNotifRealtimeChannel) {
+            termDosietaClient.removeChannel(dossierNotifRealtimeChannel);
+        }
+        dossierNotifRealtimeChannel = termDosietaClient.channel('dossier-notif-' + dossierNorm(emailRaw))
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_3s_logs' }, scheduleDossierNotifCheck)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'salary_monthly_logs' }, scheduleDossierNotifCheck)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'equipment_protocols' }, scheduleDossierNotifCheck)
+            .subscribe();
+    } catch (e) {
+        console.warn('Dossier realtime subscribe skipped:', e);
+    }
 };

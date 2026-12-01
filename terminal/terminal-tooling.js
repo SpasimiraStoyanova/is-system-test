@@ -808,6 +808,10 @@ window.loadTermEquipmentProtocols = async function(email) {
         if (error) throw error;
         const protocols = data || [];
 
+        if (typeof markDossierTabSeen === 'function' && currentDossierEmail) {
+            markDossierTabSeen(currentDossierEmail, 'protocols', protocols.map(p => 'proto:' + p.id));
+        }
+
         if (badge) {
             badge.innerText = `${protocols.length} протокола`;
         }
