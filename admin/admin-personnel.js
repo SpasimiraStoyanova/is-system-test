@@ -128,6 +128,10 @@ async function loadPersonnelSidebar() {
 async function openWorkerFolder(email) { 
     currentFolderEmail = email; 
     document.getElementById('currentWorkerName').innerText = email; 
+    const bonusesTabBtn = document.getElementById('tabBonusesBtn');
+    if (bonusesTabBtn) {
+        bonusesTabBtn.style.display = (typeof window.canViewFinance === 'function' && window.canViewFinance()) ? '' : 'none';
+    }
     const pwInput = document.getElementById('workerPasswordInput');
     if (pwInput) {
         pwInput.value = '';
@@ -198,7 +202,19 @@ function closeFolderModal() {
     document.getElementById('folderModalBackdrop').style.display = 'none'; 
 }
 
-function switchFolderTab(tabId) { 
+async function switchFolderTab(tabId) { 
+    if (tabId === 'bonuses') {
+        if (typeof window.canViewFinance === 'function' && !window.canViewFinance()) {
+            if (typeof Swal !== 'undefined') Swal.fire('🔒 Ограничен достъп', 'Вашият акаунт няма права за преглед на бонуси и заплати.', 'warning');
+            return;
+        }
+        if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) {
+            const ok = (typeof window.promptUnlockFinancePin === 'function')
+                ? await window.promptUnlockFinancePin('Преглед на „Бонуси & Заплата“ в досието')
+                : false;
+            if (!ok) return;
+        }
+    }
     ['att', 'work', 'docs', '3s', 'bonuses', 'equipment'].forEach(id => { 
         const btn = document.getElementById('tab' + id.charAt(0).toUpperCase() + id.slice(1) + 'Btn');
         const cont = document.getElementById('f-' + id);
@@ -386,6 +402,10 @@ async function loadWorker3sAudits() {
 async function loadWorkerBonuses() {
     const list = document.getElementById('workerBonusesList');
     if (!list) return;
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) {
+        list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b; font-weight:700;">🔒 Информацията за бонуси и заплати е заключена с ПИН.</div>';
+        return;
+    }
     list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b;">Изчисляване на показатели за бонуси & заплата... 💰</div>';
 
     try {

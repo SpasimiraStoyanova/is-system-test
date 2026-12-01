@@ -347,6 +347,23 @@ window.renderSalariesTab = async function (forceRefresh = false) {
     }
     container.style.display = 'block';
 
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) {
+        const hasPerm = typeof window.canViewFinance === 'function' && window.canViewFinance();
+        container.innerHTML = `
+            <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:14px; padding:40px 20px; text-align:center; max-width:520px; margin:24px auto; box-shadow:0 4px 12px rgba(0,0,0,0.04);">
+                <div style="font-size:2.4em; margin-bottom:10px;">🔒</div>
+                <div style="font-size:1.15em; font-weight:900; color:#1e293b; margin-bottom:6px;">
+                    ${hasPerm ? 'Модул „Заплати & Бонуси“ е заключен' : 'Ограничен достъп'}
+                </div>
+                <div style="font-size:0.9em; color:#64748b; margin-bottom:18px;">
+                    ${hasPerm ? 'Необходим е финансовият ПИН код, за да преглеждате нива, бонуси и ведомости.' : 'Вашият акаунт няма права за финансова и премиална информация.'}
+                </div>
+                ${hasPerm ? `<button type="button" class="btn-primary" onclick="(async () => { if (await window.promptUnlockFinancePin('Отваряне на Заплати & Бонуси')) renderSalariesTab(true); })()" style="padding:10px 20px; background:#4338ca; font-weight:800; border-radius:8px;">🔓 Отключи с ПИН</button>` : ''}
+            </div>
+        `;
+        return;
+    }
+
     if (forceRefresh || salaryRulesCache.length === 0) {
         container.innerHTML = '<div style="padding:40px; text-align:center; color:#64748b; font-size:1.1em;">Зареждане на Мотивационната система... 💰</div>';
         await loadSalaryRules();
@@ -542,6 +559,7 @@ window.recomputeWorkerCalculations = function (workerIdx) {
 // 3. Събиране на данни за месеца
 // ==============================================================================
 window.calculateMonthlySalaries = async function () {
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) return;
     const container = document.getElementById('salariesContainer');
     if (container && salaryCalculations.length === 0) {
         container.innerHTML = '<div style="padding:40px; text-align:center; color:#64748b; font-size:1.1em;"><div style="font-size:2em; margin-bottom:10px;">⚙️</div>Анализиране на чекирания, отчети, 3S одити и дисциплина...</div>';
@@ -1029,6 +1047,7 @@ function renderSalariesLayout() {
                     <button type="button" class="btn-primary" onclick="openBonusRulesModal()" style="padding:7px 13px; font-size:0.86em; background:#4f46e5;">⚙️ Правила</button>
                     <button type="button" class="btn-primary" onclick="openPositionLevelMatrixModal()" style="padding:7px 13px; font-size:0.86em; background:#7c3aed;">📋 Матрица Нива</button>
                     <button type="button" class="btn-primary" onclick="exportSalariesToExcel()" style="padding:7px 13px; font-size:0.86em; background:#059669;">📥 Excel</button>
+                    <button type="button" class="btn-primary" onclick="if(window.lockFinanceAccess) window.lockFinanceAccess()" style="padding:7px 13px; font-size:0.86em; background:#dc2626;" title="Заключи финансовата информация с ПИН">🔒 Заключи</button>
                     ${isViewer ? '' : `
                     <button type="button" class="btn-primary" onclick="saveMonthlySalariesToDb('Чернова')" style="padding:7px 13px; font-size:0.86em; background:#475569;">💾 Чернова</button>
                     ${currentSalaryMonthStatus === 'Одобрено'
@@ -1995,6 +2014,10 @@ window.unpublishMonthlySalaries = async function () {
 };
 
 window.openPositionLevelMatrixModal = function () {
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) {
+        if (typeof window.promptUnlockFinancePin === 'function') window.promptUnlockFinancePin('Преглед на Матрица Нива');
+        return;
+    }
     const rowsHtml = POSITION_LEVEL_MATRIX.map(group => {
         return group.levels.map((lvl, idx) => `
             <tr style="border-bottom:1px solid #e2e8f0;">

@@ -19,11 +19,11 @@
   <script src="admin/admin-config.js?v=20" defer></script>
   <script src="admin/admin-pdf.js?v=2" defer></script>
   <script src="admin/admin-notif.js?v=6" defer></script>
-  <script src="admin/admin-personnel.js?v=14" defer></script>
+  <script src="admin/admin-personnel.js?v=15" defer></script>
   <script src="admin/admin-archives.js?v=4" defer></script>
-  <script src="admin/admin-core.js?v=61" defer></script>
+  <script src="admin/admin-core.js?v=62" defer></script>
   <script src="admin/admin-resolver.js?v=9" defer></script>
-  <script src="admin/admin-salaries.js?v=14" defer></script>
+  <script src="admin/admin-salaries.js?v=15" defer></script>
   <script src="admin/admin-transform.js?v=4" defer></script>
   <script src="admin/admin-calendar.js?v=13" defer></script>
   <script src="admin/admin-report.js?v=5" defer></script>
@@ -139,8 +139,8 @@
               <span>📊 Справки &amp; Финанси</span> <span class="dropdown-caret">▼</span>
             </button>
             <div class="admin-dropdown-menu">
-              <button type="button" class="admin-dropdown-item" onclick="switchTab('salaries')"
-                style="font-weight: 800; color: #15803d;">💰 Заплати &amp; Бонуси</button>
+              <button type="button" class="admin-dropdown-item" id="navSalariesBtn" onclick="switchTab('salaries')"
+                style="display: none; font-weight: 800; color: #15803d;">💰 Заплати &amp; Бонуси</button>
               <button type="button" class="admin-dropdown-item" onclick="window.open('traceability.html', '_blank')"
                 style="font-weight: 800; color: #1e3a8a;">🕵️ Инвентарен Детектив (Хронология на бройки)</button>
               <button type="button" class="admin-dropdown-item" onclick="window.open('accounting.html', '_blank')">💼
@@ -236,6 +236,9 @@
             title="Дневник на всички изненадващи проверки на локация">📜 Дневник Проверки</button>
 
           <!-- Универсални постоянни действия: Експорт и Добавяне -->
+          <button type="button" class="btn-primary" id="togglePersonnelFinanceBtn" onclick="togglePersonnelFinanceColumns()"
+            style="display: none; background: #4338ca; box-shadow: 0 2px 4px rgba(67, 56, 202, 0.25); font-weight: 800;"
+            title="Покажи или скрий Ниво и Базов бонус (€) с ПИН защита">🔒 Покажи Нива &amp; Бонуси</button>
           <button type="button" class="btn-primary btn-excel" id="exportExcelBtn" onclick="exportCurrentTableToExcel()"
             title="Изтегли текущите данни в Excel файл">📥 Свали в Excel</button>
           <button class="btn-primary" id="addNewBtn" onclick="openAddModal()">➕ Добави Нов Запис</button>
@@ -325,7 +328,7 @@
           <button class="f-tab" id="tabWorkBtn" onclick="switchFolderTab('work')">🛠️ Свършена Работа</button>
           <button class="f-tab" id="tabDocsBtn" onclick="switchFolderTab('docs')">📑 Документи</button>
           <button class="f-tab" id="tab3sBtn" onclick="switchFolderTab('3s')">🧹 3S Одити</button>
-          <button class="f-tab" id="tabBonusesBtn" onclick="switchFolderTab('bonuses')">💰 Бонуси &amp; Заплата</button>
+          <button class="f-tab" id="tabBonusesBtn" onclick="switchFolderTab('bonuses')" style="display: none;">💰 Бонуси &amp; Заплата</button>
           <button class="f-tab" id="tabEquipmentBtn" onclick="switchFolderTab('equipment')">🦺 Зачислено
             Оборудване</button>
         </div>
@@ -490,7 +493,7 @@
             <option value="porachki_materiali">Поръчки материали</option>
             <option value="tooling_inventory">Инструментална екипировка</option>
             <option value="factory_machines">Работни места &amp; Машини</option>
-            <option value="salary_monthly_logs">Заплати &amp; Бонуси</option>
+            <option value="salary_monthly_logs" id="auditFilterSalaryOpt" style="display: none;">Заплати &amp; Бонуси</option>
           </select>
           <div style="flex: 1; min-width: 250px; position: relative;">
             <input type="text" id="auditSearchFilter" placeholder="🔍 Търси детайл за проследимост (напр. 'вар. 11')..."

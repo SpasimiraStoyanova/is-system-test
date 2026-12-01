@@ -4,10 +4,167 @@
 let currentAdminUser = null;
 let isAppInitialized = false;
 window.isAdminViewer = false;
+window.isFinanceAllowed = false;
+window.isFinancePinUnlocked = false;
+window.isPersonnelFinanceVisible = false;
 window.adminNamesByEmail = window.adminNamesByEmail || {};
+
+const FINANCE_ACCESS_PIN = '141516';
+const FINANCE_FALLBACK_EMAILS = ['sstoyanova.amci@gmail.com', 'ivaylo.avr@gmail.com'];
 
 window.isViewerMode = function () {
     return window.isAdminViewer === true;
+};
+
+window.canViewFinance = function () {
+    return window.isFinanceAllowed === true && !window.isViewerMode();
+};
+
+window.isFinanceUnlocked = function () {
+    return window.canViewFinance() && window.isFinancePinUnlocked === true;
+};
+
+window.isPersonnelFinanceColumnsShown = function () {
+    return window.isFinanceUnlocked() && window.isPersonnelFinanceVisible === true;
+};
+
+function isPersonalFinanceFieldHidden(f) {
+    return currentTab === 'personal' && (f.name === 'Ниво' || f.name === 'Базов бонус') && !window.isPersonnelFinanceColumnsShown();
+}
+
+window.updatePersonnelFinanceToolbarBtn = function () {
+    const btn = document.getElementById('togglePersonnelFinanceBtn');
+    if (!btn) return;
+    const showBtn = (currentTab === 'personal') && window.canViewFinance();
+    btn.style.display = showBtn ? 'flex' : 'none';
+    if (!showBtn) return;
+    if (window.isPersonnelFinanceColumnsShown()) {
+        btn.innerText = '🙈 Скрий Нива & Бонуси';
+        btn.style.background = '#dc2626';
+        btn.title = 'Скрий Ниво и Базов бонус (€) и заключи с ПИН';
+    } else {
+        btn.innerText = '🔒 Покажи Нива & Бонуси';
+        btn.style.background = '#4338ca';
+        btn.title = 'Въведи ПИН, за да видиш и редактираш Ниво и Базов бонус (€)';
+    }
+};
+
+window.applyFinanceVisibilityGuards = function () {
+    const allowed = window.canViewFinance();
+    const unlocked = window.isFinanceUnlocked();
+
+    const navSalariesBtn = document.getElementById('navSalariesBtn');
+    if (navSalariesBtn) {
+        navSalariesBtn.style.display = allowed ? '' : 'none';
+    }
+
+    const bonusesTabBtn = document.getElementById('tabBonusesBtn');
+    if (bonusesTabBtn) {
+        bonusesTabBtn.style.display = allowed ? '' : 'none';
+    }
+
+    const auditSalaryOpt = document.getElementById('auditFilterSalaryOpt');
+    if (auditSalaryOpt) {
+        auditSalaryOpt.style.display = unlocked ? '' : 'none';
+        const auditSel = document.getElementById('auditTableFilter');
+        if (!unlocked && auditSel && auditSel.value === 'salary_monthly_logs') {
+            auditSel.value = 'all';
+        }
+    }
+
+    window.updatePersonnelFinanceToolbarBtn();
+};
+
+window.lockFinanceAccess = function (silent = false) {
+    window.isFinancePinUnlocked = false;
+    window.isPersonnelFinanceVisible = false;
+    window.applyFinanceVisibilityGuards();
+
+    if (currentTab === 'personal') {
+        const thead = document.getElementById('tableHead');
+        if (thead) thead.innerHTML = '';
+        if (typeof filterTable === 'function') filterTable();
+    } else if (currentTab === 'salaries') {
+        if (typeof renderSalariesTab === 'function') renderSalariesTab(false);
+    }
+
+    if (!silent && typeof Swal !== 'undefined') {
+        Swal.fire({
+            icon: 'success',
+            title: '🔒 Финансите са заключени',
+            text: 'Нивата, бонусите и ведомостта отново изискват ПИН.',
+            timer: 1400,
+            showConfirmButton: false
+        });
+    }
+};
+
+window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до нива, бонуси и ведомост') {
+    if (!window.canViewFinance()) {
+        if (typeof Swal !== 'undefined') {
+            await Swal.fire({
+                icon: 'warning',
+                title: '🔒 Ограничен достъп',
+                text: 'Вашият акаунт няма права за нива, бонуси и заплати.',
+                confirmButtonColor: '#4338ca'
+            });
+        }
+        return false;
+    }
+    if (window.isFinanceUnlocked()) return true;
+
+    const { value: pin } = await Swal.fire({
+        title: '🔐 Финансов ПИН достъп',
+        html: `
+            <div style="font-size:0.9em; color:#475569; margin-bottom:10px;">
+                ${actionLabel}
+            </div>
+            <input id="swalFinancePinInp" type="password" inputmode="numeric" autocomplete="off" placeholder="Въведете ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800;">
+        `,
+        showCancelButton: true,
+        confirmButtonText: '🔓 Отключи',
+        cancelButtonText: 'Отказ',
+        confirmButtonColor: '#4338ca',
+        didOpen: () => {
+            const inp = document.getElementById('swalFinancePinInp');
+            if (inp) inp.focus();
+        },
+        preConfirm: () => {
+            const val = String(document.getElementById('swalFinancePinInp')?.value || '').trim();
+            if (val !== FINANCE_ACCESS_PIN) {
+                Swal.showValidationMessage('❌ Грешен ПИН код!');
+                return false;
+            }
+            return val;
+        }
+    });
+
+    if (pin === FINANCE_ACCESS_PIN) {
+        window.isFinancePinUnlocked = true;
+        window.applyFinanceVisibilityGuards();
+        return true;
+    }
+    return false;
+};
+
+window.togglePersonnelFinanceColumns = async function () {
+    if (!window.canViewFinance()) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('🔒 Ограничен достъп', 'Вашият акаунт няма права за нива и бонуси.', 'warning');
+        }
+        return;
+    }
+    if (window.isPersonnelFinanceColumnsShown()) {
+        window.lockFinanceAccess(true);
+        return;
+    }
+    const ok = await window.promptUnlockFinancePin('Показване на колони „Ниво“ и „Базов бонус (€)“');
+    if (!ok) return;
+    window.isPersonnelFinanceVisible = true;
+    window.applyFinanceVisibilityGuards();
+    const thead = document.getElementById('tableHead');
+    if (thead) thead.innerHTML = '';
+    if (typeof filterTable === 'function') filterTable();
 };
 
 window.showViewerReadOnlyAlert = function () {
@@ -81,19 +238,44 @@ function installViewerSupabaseGuard() {
 
 async function detectAdminViewerRole(user) {
     let isViewer = false;
+    let canFinance = false;
     try {
         const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
         if (appRole === 'viewer') {
             isViewer = true;
         } else if (user && user.email) {
             const cleanEmail = String(user.email).trim().toLowerCase();
+            let roleRows = null;
+            let hasFinanceCol = true;
+
             const { data, error } = await client
                 .from('admin_roles')
-                .select('role')
+                .select('role, can_view_finance')
                 .ilike('email', cleanEmail)
                 .limit(1);
-            if (!error && data && data.length > 0 && String(data[0].role || '').trim().toLowerCase() === 'viewer') {
-                isViewer = true;
+
+            if (error && (error.code === '42703' || String(error.message || '').includes('can_view_finance'))) {
+                hasFinanceCol = false;
+                const { data: fallbackData, error: fallbackErr } = await client
+                    .from('admin_roles')
+                    .select('role')
+                    .ilike('email', cleanEmail)
+                    .limit(1);
+                if (!fallbackErr) roleRows = fallbackData;
+            } else if (!error) {
+                roleRows = data;
+            }
+
+            if (roleRows && roleRows.length > 0) {
+                const dbRole = String(roleRows[0].role || '').trim().toLowerCase();
+                if (dbRole === 'viewer') isViewer = true;
+                if (!isViewer) {
+                    canFinance = hasFinanceCol
+                        ? Boolean(roleRows[0].can_view_finance)
+                        : FINANCE_FALLBACK_EMAILS.includes(cleanEmail);
+                }
+            } else {
+                canFinance = FINANCE_FALLBACK_EMAILS.includes(cleanEmail);
             }
         }
     } catch (e) {
@@ -101,11 +283,17 @@ async function detectAdminViewerRole(user) {
     }
 
     window.isAdminViewer = isViewer;
+    window.isFinanceAllowed = canFinance && !isViewer;
+    window.isFinancePinUnlocked = false;
+    window.isPersonnelFinanceVisible = false;
     if (document.body) {
         document.body.classList.toggle('admin-viewer-mode', isViewer);
     }
     if (isViewer) {
         installViewerSupabaseGuard();
+    }
+    if (typeof window.applyFinanceVisibilityGuards === 'function') {
+        window.applyFinanceVisibilityGuards();
     }
     return isViewer;
 }
@@ -261,6 +449,9 @@ function renderNavAuthArea(user) {
             <span>🚪</span> <span>Изход</span>
         </button>
     `;
+    if (typeof window.applyFinanceVisibilityGuards === 'function') {
+        window.applyFinanceVisibilityGuards();
+    }
 }
 
 async function promptChangeAdminPassword() {
@@ -625,7 +816,7 @@ function exportCurrentTableToExcel() {
     const exportData = rowsToExport.map(row => {
         const item = {};
         config.fields.forEach(f => {
-            if ((f.hideOnAdd && f.name === 'id') || f.hideInTable) return;
+            if ((f.hideOnAdd && f.name === 'id') || f.hideInTable || isPersonalFinanceFieldHidden(f)) return;
             let header = f.label || f.name;
             let val = row[f.name];
             if ((f.name === 'Време' || f.name === 'Дата' || f.name === 'Време Старт') && val) {
@@ -698,7 +889,24 @@ function buildNavbar() {
     });
 }
 
-function switchTab(tabKey, force = false) {
+async function switchTab(tabKey, force = false) {
+    if (tabKey === 'salaries') {
+        if (!window.canViewFinance()) {
+            if (typeof Swal !== 'undefined') {
+                Swal.fire('🔒 Ограничен достъп', 'Вашият акаунт няма права за модул „Заплати & Бонуси“.', 'warning');
+            }
+            return;
+        }
+        if (!window.isFinanceUnlocked()) {
+            const ok = await window.promptUnlockFinancePin('Отваряне на модул „Заплати & Бонуси“');
+            if (!ok) return;
+        }
+    }
+
+    if (tabKey !== 'personal') {
+        window.isPersonnelFinanceVisible = false;
+    }
+
     const isSameTab = (currentTab === tabKey);
     currentTab = tabKey; buildNavbar(); document.getElementById('searchInput').value = '';
     selectedIndices.clear(); updateMassActionBar();
@@ -746,6 +954,9 @@ function switchTab(tabKey, force = false) {
         addBtn.onclick = () => { if (typeof openCreateEquipmentProtocolModal === 'function') openCreateEquipmentProtocolModal(); };
     } else {
         addBtn.onclick = () => openAddModal();
+    }
+    if (typeof window.updatePersonnelFinanceToolbarBtn === 'function') {
+        window.updatePersonnelFinanceToolbarBtn();
     }
     loadCurrentTableData(force || isSameTab);
 }
@@ -1228,7 +1439,7 @@ function renderDynamicTable(itemsToRender = null) {
         }
 
         config.fields.forEach(f => {
-            if (f.hideOnAdd || f.hideInTable) return;
+            if (f.hideOnAdd || f.hideInTable || isPersonalFinanceFieldHidden(f)) return;
             const th = document.createElement('th');
 
             const labelDiv = document.createElement('div');
@@ -1280,7 +1491,7 @@ let adminTableRenderedCount = 0;
 let adminRowIndexMap = new Map();
 
 function getVisibleAdminColSpan(config) {
-    const visibleFields = config.fields.filter(f => !f.hideOnAdd && !f.hideInTable).length;
+    const visibleFields = config.fields.filter(f => !f.hideOnAdd && !f.hideInTable && !isPersonalFinanceFieldHidden(f)).length;
     return visibleFields + (config.readOnlyTab ? 0 : 2);
 }
 
@@ -1362,7 +1573,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
         }
 
         config.fields.forEach(f => {
-            if (f.hideOnAdd || f.hideInTable) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
+            if (f.hideOnAdd || f.hideInTable || isPersonalFinanceFieldHidden(f)) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
 
             if (currentTab === 'personal' && f.name === 'Статус') {
                 if (val === 'Активен') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
@@ -1657,8 +1868,20 @@ function filterTable() {
     const q = normalizeStr(document.getElementById('searchInput').value);
     let f = globalRows;
 
+    if (currentTab === 'personal' && !window.isPersonnelFinanceColumnsShown()) {
+        delete globalColumnFilters['Ниво'];
+        delete globalColumnFilters['Базов бонус'];
+    }
+
     if (q) {
-        f = f.filter(r => Object.values(r).some(v => normalizeStr(v).includes(q)));
+        if (currentTab === 'personal') {
+            const searchablePersonalKeys = window.isPersonnelFinanceColumnsShown()
+                ? ['Имейл', 'Име', 'Длъжност', 'Ниво', 'Базов бонус', 'Статус']
+                : ['Имейл', 'Име', 'Длъжност', 'Статус'];
+            f = f.filter(r => searchablePersonalKeys.some(k => normalizeStr(r[k]).includes(q)));
+        } else {
+            f = f.filter(r => Object.values(r).some(v => normalizeStr(v).includes(q)));
+        }
     }
 
     Object.keys(globalColumnFilters).forEach(col => {
@@ -1758,6 +1981,7 @@ function buildForm(data = null) {
 
     fields.forEach(f => {
         if (f.hideInForm || (f.hideOnAdd && !isEditMode)) return;
+        if (currentTab === 'personal' && (f.name === 'Ниво' || f.name === 'Базов бонус') && !window.isFinanceUnlocked()) return;
         const group = document.createElement('div');
         group.className = 'form-group';
         const label = document.createElement('label');
@@ -2017,62 +2241,69 @@ function buildForm(data = null) {
         const selLvl = document.getElementById('inp_Ниво');
         const bonusInp = document.getElementById('inp_Базов бонус');
         const hintEl = document.getElementById('personalLevelCriteriaHint');
-        const matrix = Array.isArray(window.POSITION_LEVEL_MATRIX) ? window.POSITION_LEVEL_MATRIX : [];
-        const savedLevel = (data && data['Ниво'] !== undefined && data['Ниво'] !== null) ? String(data['Ниво']).trim() : '';
+        if (selLvl) {
+            const matrix = Array.isArray(window.POSITION_LEVEL_MATRIX) ? window.POSITION_LEVEL_MATRIX : [];
+            const savedLevel = (data && data['Ниво'] !== undefined && data['Ниво'] !== null) ? String(data['Ниво']).trim() : '';
 
-        const syncLevelDetails = (applyCeiling) => {
-            if (!selPos || !selLvl) return;
-            const entry = matrix.find(m => m.position === selPos.value);
-            const lvlObj = entry ? entry.levels.find(l => l.level === selLvl.value) : null;
-            if (lvlObj) {
-                if (applyCeiling && bonusInp) bonusInp.value = lvlObj.ceiling;
-                if (hintEl) {
-                    hintEl.innerHTML = `🔒 <b>Само за Админ:</b> Таван ${lvlObj.ceiling} € • ${lvlObj.criteria}`;
+            const syncLevelDetails = (applyCeiling) => {
+                if (!selPos || !selLvl) return;
+                const entry = matrix.find(m => m.position === selPos.value);
+                const lvlObj = entry ? entry.levels.find(l => l.level === selLvl.value) : null;
+                if (lvlObj) {
+                    if (applyCeiling && bonusInp) bonusInp.value = lvlObj.ceiling;
+                    if (hintEl) {
+                        hintEl.innerHTML = `🔒 <b>Само за Админ:</b> Таван ${lvlObj.ceiling} € • ${lvlObj.criteria}`;
+                    }
+                } else if (hintEl) {
+                    hintEl.textContent = '🔒 Нивото е видимо само за Админ. Изборът на ниво попълва Базов бонус (€) автоматично (може да се коригира ръчно).';
                 }
-            } else if (hintEl) {
-                hintEl.textContent = '🔒 Нивото е видимо само за Админ. Изборът на ниво попълва Базов бонус (€) автоматично (може да се коригира ръчно).';
-            }
-        };
+            };
 
-        const populateLevels = (keepExisting, applyCeiling) => {
-            if (!selPos || !selLvl) return;
-            const entry = matrix.find(m => m.position === selPos.value);
-            selLvl.innerHTML = '';
+            const populateLevels = (keepExisting, applyCeiling) => {
+                if (!selPos || !selLvl) return;
+                const entry = matrix.find(m => m.position === selPos.value);
+                selLvl.innerHTML = '';
 
-            const emptyOpt = document.createElement('option');
-            emptyOpt.value = '';
-            emptyOpt.innerText = '-- Без избрано ниво --';
-            selLvl.appendChild(emptyOpt);
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.innerText = '-- Без избрано ниво --';
+                selLvl.appendChild(emptyOpt);
 
-            if (entry) {
-                entry.levels.forEach(l => {
-                    const opt = document.createElement('option');
-                    opt.value = l.level;
-                    opt.innerText = `${l.level} (Таван ${l.ceiling} €)`;
-                    selLvl.appendChild(opt);
-                });
-            }
+                if (entry) {
+                    entry.levels.forEach(l => {
+                        const opt = document.createElement('option');
+                        opt.value = l.level;
+                        opt.innerText = `${l.level} (Таван ${l.ceiling} €)`;
+                        selLvl.appendChild(opt);
+                    });
+                }
 
-            if (keepExisting && savedLevel && !Array.from(selLvl.options).some(o => o.value === savedLevel)) {
-                const customOpt = document.createElement('option');
-                customOpt.value = savedLevel;
-                customOpt.innerText = savedLevel;
-                selLvl.appendChild(customOpt);
-            }
+                if (keepExisting && savedLevel && !Array.from(selLvl.options).some(o => o.value === savedLevel)) {
+                    const customOpt = document.createElement('option');
+                    customOpt.value = savedLevel;
+                    customOpt.innerText = savedLevel;
+                    selLvl.appendChild(customOpt);
+                }
 
-            if (keepExisting && savedLevel) {
-                selLvl.value = savedLevel;
-            } else if (!keepExisting && entry && entry.levels.length > 0) {
-                selLvl.value = entry.levels[0].level;
-            } else {
-                selLvl.value = '';
-            }
-            syncLevelDetails(applyCeiling);
-        };
+                if (keepExisting && savedLevel) {
+                    selLvl.value = savedLevel;
+                } else if (!keepExisting && entry && entry.levels.length > 0) {
+                    selLvl.value = entry.levels[0].level;
+                } else {
+                    selLvl.value = '';
+                }
+                syncLevelDetails(applyCeiling);
+            };
 
-        if (selPos) selPos.addEventListener('change', () => populateLevels(false, true));
-        if (selLvl) selLvl.addEventListener('change', () => syncLevelDetails(true));
-        populateLevels(true, false);
+            if (selPos) selPos.addEventListener('change', () => populateLevels(false, true));
+            if (selLvl) selLvl.addEventListener('change', () => syncLevelDetails(true));
+            populateLevels(true, false);
+        } else if (window.canViewFinance()) {
+            const lockNote = document.createElement('div');
+            lockNote.style.cssText = 'margin-top:8px; padding:9px 12px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; font-size:0.82em; color:#475569; line-height:1.4;';
+            lockNote.innerHTML = '🔒 Полетата <b>„Ниво (Админ)“</b> и <b>„Базов бонус (€)“</b> са скрити. Отключете ги с ПИН от бутона <b>„🔒 Покажи Нива &amp; Бонуси“</b>, за да ги видите или промените.';
+            area.appendChild(lockNote);
+        }
     }
 
     if (currentTab === 'sklad') {
@@ -2613,9 +2844,18 @@ async function saveForm(e) {
         payload['Имейл'] = String(payload['Имейл'] || '').trim().toLowerCase();
         payload['Име'] = String(payload['Име'] || '').trim();
         payload['Длъжност'] = String(payload['Длъжност'] || '').trim();
-        payload['Ниво'] = String(payload['Ниво'] || '').trim() || null;
-        payload['Базов бонус'] = Math.max(0, parseFloat(payload['Базов бонус']) || 0);
         payload['password'] = String(payload['password'] || '').trim() || null;
+
+        if (window.isFinanceUnlocked()) {
+            payload['Ниво'] = String(payload['Ниво'] || '').trim() || null;
+            payload['Базов бонус'] = Math.max(0, parseFloat(payload['Базов бонус']) || 0);
+        } else if (isEditMode) {
+            delete payload['Ниво'];
+            delete payload['Базов бонус'];
+        } else {
+            payload['Ниво'] = null;
+            payload['Базов бонус'] = 0;
+        }
 
         if (!payload['Имейл']) {
             btn.innerText = 'Запази запис';
@@ -3206,6 +3446,9 @@ window.createOrderForDeficit = function (item, recommendedQty) {
 };
 
 function openAuditModal() {
+    if (typeof window.applyFinanceVisibilityGuards === 'function') {
+        window.applyFinanceVisibilityGuards();
+    }
     document.getElementById('auditModalBackdrop').style.display = 'flex';
     fetchAuditLogs();
 }
@@ -3342,7 +3585,12 @@ function formatAuditLogDetails(log) {
         return `${header}<br><div style="margin-top:4px; font-size:0.9em; color:#334155;">${changes.join(' | ')}</div>`;
     }
 
-    // 5. Персонал (маскираме паролата в историята)
+    // 5. Персонал (маскираме паролата и финансовите полета, ако не са отключени)
+    if (tName === 'salary_monthly_logs' || tName === 'salary_bonus_rules') {
+        if (!window.isFinanceUnlocked()) {
+            return `<span style="color:#64748b; font-weight:700;">🔒 Финансова информация (скрита)</span>`;
+        }
+    }
     if (tName === 'personal') {
         let workerTitle = newData['Име'] || oldData['Име'] || newData['Имейл'] || oldData['Имейл'] || 'Служител';
         let workerEmail = newData['Имейл'] || oldData['Имейл'] || '';
@@ -3361,6 +3609,8 @@ function formatAuditLogDetails(log) {
             if (ov !== nv) {
                 if (k === 'password') {
                     changes.push(nv ? `<b>Парола / ПИН:</b> <span style="color:#4338ca; font-weight:bold;">•••• (зададена / променена)</span>` : `<b>Парола / ПИН:</b> <span style="color:#dc2626; font-weight:bold;">премахната</span>`);
+                } else if ((k === 'Ниво' || k === 'Базов бонус' || k === 'Основна заплата') && !window.isFinanceUnlocked()) {
+                    changes.push(`<b>${k}:</b> <span style="color:#64748b; font-weight:bold;">🔒 Скрито</span>`);
                 } else {
                     changes.push(`<b>${k}:</b> <span style="text-decoration:line-through; color:#ef4444;">${ov || 'няма'}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${nv || 'няма'}</span>`);
                 }
@@ -3427,7 +3677,21 @@ async function fetchAuditLogs() {
             if (otchetiRes.error) throw otchetiRes.error;
 
             let filteredAudit = (auditRes.data || []).filter(log => {
-                let str = JSON.stringify(log.new_data || {}) + JSON.stringify(log.old_data || {});
+                if (!window.isFinanceUnlocked() && (log.table_name === 'salary_monthly_logs' || log.table_name === 'salary_bonus_rules')) {
+                    return false;
+                }
+                const sanitizeObj = (obj) => {
+                    if (!obj || typeof obj !== 'object') return {};
+                    const copy = { ...obj };
+                    delete copy.password;
+                    if (!window.isFinanceUnlocked() && log.table_name === 'personal') {
+                        delete copy['Ниво'];
+                        delete copy['Базов бонус'];
+                        delete copy['Основна заплата'];
+                    }
+                    return copy;
+                };
+                let str = JSON.stringify(sanitizeObj(log.new_data)) + JSON.stringify(sanitizeObj(log.old_data));
                 return str.toLowerCase().includes(searchTerm);
             });
 
@@ -3537,7 +3801,11 @@ async function fetchAuditLogs() {
         const { data, error } = await query;
         if (error) throw error;
 
-        if (!data || data.length === 0) {
+        const visibleData = (data || []).filter(log =>
+            window.isFinanceUnlocked() || (log.table_name !== 'salary_monthly_logs' && log.table_name !== 'salary_bonus_rules')
+        );
+
+        if (visibleData.length === 0) {
             container.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b;">Няма записани промени за тази таблица.</div>';
             return;
         }
@@ -3545,7 +3813,7 @@ async function fetchAuditLogs() {
         let html = '<table style="width:100%; border-collapse:collapse; background:white; font-size:0.9em; box-shadow:0 1px 3px rgba(0,0,0,0.1);">';
         html += '<thead style="background:#e2e8f0; color:#475569;"><tr><th style="padding:10px; border:1px solid #cbd5e1; text-align:left; width:150px;">Време</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:left; width:170px;">Потребител</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:left; width:120px;">Таблица</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:center; width:90px;">Действие</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:left;">Детайли</th></tr></thead><tbody>';
 
-        data.forEach(log => {
+        visibleData.forEach(log => {
             let dateStr = new Date(log.changed_at).toLocaleString('bg-BG');
             let actorBadge = formatAuditActorBadge(resolveAuditActor(log));
             let actionBadge = '';
