@@ -93,7 +93,7 @@ async function initTerminal() {
     setInterval(() => { 
         if (!activeTaskId && isUserCheckedIn) loadTasks(true); 
         checkSystemCommands();
-    }, 30000); 
+    }, 15000); 
 }
 
 function checkAndPromptNotifications() {
@@ -133,9 +133,32 @@ function checkAndPromptNotifications() {
     }
 }
 
-// При връщане към таба автоматично проверяваме дали правата са обновени в браузъра
+let lastTerminalResumeRefreshAt = 0;
+
+function refreshTerminalTasksOnResume() {
+    if (document.hidden) return;
+    if (typeof isUserCheckedIn === 'undefined' || !isUserCheckedIn) return;
+    if (typeof activeTaskId !== 'undefined' && activeTaskId) return;
+    if (typeof loadTasks !== 'function') return;
+
+    const now = Date.now();
+    if (now - lastTerminalResumeRefreshAt < 2500) return;
+    lastTerminalResumeRefreshAt = now;
+
+    loadTasks(true);
+}
+
+// При връщане към таба автоматично проверяваме правата за известия и опресняваме задачите
 window.addEventListener('focus', () => {
     checkAndPromptNotifications();
+    refreshTerminalTasksOnResume();
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+        checkAndPromptNotifications();
+        refreshTerminalTasksOnResume();
+    }
 });
 
 async function requestTerminalPushPermission() {

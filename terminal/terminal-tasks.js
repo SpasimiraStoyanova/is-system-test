@@ -378,6 +378,9 @@ async function changeMachine(isInitial = false) {
 }
 
 async function loadTasks(isSilent = false) {
+  if (isSilent && window._isTerminalTasksLoading) return;
+  window._isTerminalTasksLoading = true;
+  try {
   let checkInPromise = null;
   if (isSilent && isUserCheckedIn) {
       checkInPromise = fetchUserCheckInStatus();
@@ -1776,6 +1779,9 @@ async function loadTasks(isSilent = false) {
           checkIdleWorkerReminder();
       }
   } catch (err) { console.error(err); document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + err.message + '</div>'; }
+  } finally {
+      window._isTerminalTasksLoading = false;
+  }
 }
 
 function renderTasks(tasks) {
