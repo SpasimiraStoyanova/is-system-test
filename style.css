@@ -191,7 +191,14 @@ html, body {
 }
 .window-statori .op-text,
 .window-assembly .op-text {
-  max-width: 240px;
+  max-width: 195px;
+}
+.window-statori .vsm-ops,
+.window-assembly .vsm-ops {
+  max-width: 370px;
+}
+.window-rotors .vsm-ops {
+  max-width: 320px;
 }
 
 .window-header { 
@@ -332,7 +339,7 @@ html, body {
   align-items: center; 
   gap: 4px; 
   flex-wrap: wrap; 
-  max-width: 100%; 
+  max-width: 340px; 
 }
 .op-text { 
   white-space: normal; 
@@ -364,6 +371,7 @@ html, body {
     background: rgba(255,255,255,0.05); border-radius: 4px; display: inline-block;
 }
 .harmony-toggle:hover { color: #60a5fa; background: rgba(255,255,255,0.1); }
+.harmony-history { display: contents; }
 .hidden-history { display: none !important; }
 
 .arr { color: #64748b; font-weight: bold; font-size: 12px; margin: 0 2px;}

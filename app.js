@@ -1335,7 +1335,7 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap) {
                 const btnText = isExpanded ? '◀' : '⋯';
                 const btnTitle = isExpanded ? 'Скрий предходните операции' : 'Покажи предходните операции';
                 const btnStyle = isExpanded ? ' style="color:#60a5fa; background:rgba(59,130,246,0.15);"' : '';
-                const histClass = isExpanded ? '' : ' class="hidden-history"';
+                const histClass = isExpanded ? ' class="harmony-history"' : ' class="harmony-history hidden-history"';
                 opsHTMLContent += `<span class="harmony-toggle" onclick="toggleHarmony('${hKey}')" id="btn_${hKey}" title="${btnTitle}"${btnStyle}>${btnText}</span> `;
                 opsHTMLContent += `<span id="hist_${hKey}"${histClass}>${pastHiddenArr.join(' <span class="arr">➔</span> ')} <span class="arr">➔</span> </span>`;
             }
