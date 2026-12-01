@@ -487,11 +487,11 @@
           </select>
         </div>
 
-        <div class="form-group" id="areaSelectGroup" style="display: none;">
-          <label class="form-label" for="targetAreaSelect">Избор на обща част / зона:</label>
-          <select id="targetAreaSelect" class="form-select" onchange="checkFormValidity()">
-            <option value="" disabled selected>Изберете обща част...</option>
-          </select>
+        <div class="form-group" id="areaInfoGroup" style="display: none;">
+          <div style="background: rgba(56, 189, 248, 0.1); border: 1.5px solid #38bdf8; border-radius: 10px; padding: 11px 14px; color: #e0f2fe; font-size: 0.92em; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 1.2em;">🏢</span>
+            <span>Проверяван обект: <b id="areaSectorLabel" style="color: #38bdf8;">Общи части</b></span>
+          </div>
         </div>
       </div>
     </div>
@@ -856,6 +856,18 @@
       });
     }
 
+    function populateWorkersDropdown() {
+      const select = document.getElementById('targetWorkerSelect');
+      if (!select) return;
+      select.innerHTML = '<option value="" disabled selected>Изберете служител...</option>';
+      (state.workers || []).forEach(w => {
+        let opt = document.createElement('option');
+        opt.value = w['Име'];
+        opt.textContent = `${w['Име']}${w['Длъжност'] ? ' (' + w['Длъжност'] + ')' : ''}`;
+        select.appendChild(opt);
+      });
+    }
+
     async function loadSectorWorkers(sector) {
       const select = document.getElementById('targetWorkerSelect');
       const label = document.querySelector('label[for="targetWorkerSelect"]');
@@ -910,19 +922,10 @@
     }
 
     async function loadSectorAreas(sector) {
-      try {
-        const { data, error } = await client
-          .from('audit_3s_areas')
-          .select('*')
-          .eq('sector', sector)
-          .eq('is_active', true);
-
-        if (!error && data) {
-          state.areas = data;
-          populateAreasDropdown();
-        }
-      } catch (err) {
-        console.error("Грешка при зареждане на общи части:", err);
+      state.areas = [];
+      const areaLabel = document.getElementById('areaSectorLabel');
+      if (areaLabel) {
+        areaLabel.innerText = sector ? `Общи части (${sector})` : 'Общи части';
       }
     }
 
@@ -945,7 +948,12 @@
         document.getElementById('btnTypeArea').classList.toggle('active', type === 'area');
 
         document.getElementById('workerSelectGroup').style.display = type === 'worker' ? 'flex' : 'none';
-        document.getElementById('areaSelectGroup').style.display = type === 'area' ? 'flex' : 'none';
+        const areaInfo = document.getElementById('areaInfoGroup');
+        if (areaInfo) areaInfo.style.display = type === 'area' ? 'flex' : 'none';
+        const areaLabel = document.getElementById('areaSectorLabel');
+        if (areaLabel && state.selectedAuditor && state.selectedAuditor.sector) {
+          areaLabel.innerText = `Общи части (${state.selectedAuditor.sector})`;
+        }
 
         renderQuestions();
         checkFormValidity();
@@ -1094,8 +1102,7 @@
         let wSelect = document.getElementById('targetWorkerSelect');
         isTargetValid = !!(wSelect && wSelect.value);
       } else {
-        let aSelect = document.getElementById('targetAreaSelect');
-        isTargetValid = !!(aSelect && aSelect.value);
+        isTargetValid = !!state.selectedAuditor;
       }
 
       let activeQs = getActiveQuestions();
@@ -1213,7 +1220,7 @@
 
       let targetName = state.targetType === 'worker'
         ? document.getElementById('targetWorkerSelect').value
-        : document.getElementById('targetAreaSelect').value;
+        : `Общи части (${state.selectedAuditor.sector})`;
 
       if (!targetName) {
         Swal.fire('Внимание', 'Моля, изберете обект на одита.', 'warning');
@@ -1309,8 +1316,6 @@
       document.getElementById('auditNotesInput').value = '';
       if (state.targetType === 'worker') {
         document.getElementById('targetWorkerSelect').value = '';
-      } else {
-        document.getElementById('targetAreaSelect').value = '';
       }
       renderQuestions();
       checkFormValidity();
