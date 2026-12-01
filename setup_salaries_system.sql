@@ -53,9 +53,10 @@ CREATE TABLE IF NOT EXISTS public.salary_monthly_logs (
 CREATE UNIQUE INDEX IF NOT EXISTS salary_monthly_logs_month_worker_idx 
 ON public.salary_monthly_logs (month, year, worker_email);
 
--- 3. Добавяне на колони за Базов бонус и Заплата в таблица personal (ако липсват)
+-- 3. Добавяне на колони за Базов бонус, Заплата и Ниво в таблица personal (ако липсват)
 ALTER TABLE public.personal ADD COLUMN IF NOT EXISTS "Основна заплата" numeric DEFAULT 0;
 ALTER TABLE public.personal ADD COLUMN IF NOT EXISTS "Базов бонус" numeric DEFAULT 0;
+ALTER TABLE public.personal ADD COLUMN IF NOT EXISTS "Ниво" text;
 
 -- 4. Първоначални правила по подразбиране (Модел 30% 3S / 60% Дисциплина 100т. / 10% Ръководител + Поощрения EUR)
 INSERT INTO public.salary_bonus_rules (rule_code, rule_name, category, threshold, calc_type, penalty_amount, bonus_amount, unit, description, is_active)
@@ -65,6 +66,7 @@ VALUES
     ('WRONG_REPORT_ERR', 'Грешно въведени данни в отчет', 'reports', 0, 'fixed', 5.00, 0, 'случая', 'Без толеранс: -5 точки Дисциплина на случай (установен от контрольор / система).', true),
     ('OPERATOR_SCRAP', 'Допуснат брак по вина на оператора', 'reports', 0, 'fixed', 15.00, 0, 'случая', 'Без толеранс: -15 точки Дисциплина на случай (по отметка / Акт за брак ОТК).', true),
     ('ADMIN_VIOLATION', 'Административно нарушение', 'discipline', 0, 'fixed', 15.00, 0, 'случая', 'Без толеранс: -15 точки Дисциплина на случай по доклад от прекия ръководител.', true),
+    ('LOCATION_CHECKIN', 'Чекиране извън обекта или без GPS', 'attendance', 0, 'fixed', 15.00, 0, 'случая', 'Без толеранс: -15 т. Дисциплина при чекиране за влизане извън обекта (>200 м) или без GPS (дори преди 08:00 ч.).', true),
     ('PERFECT_ATTENDANCE', 'Поощрение: Перфектен месец (+20 EUR)', 'bonus', 0, 'fixed', 0, 20.00, 'месец', '+20 EUR при 0 закъснения, 0 грешки/пропуски в отчитането, 0 брак по вина и пълно присъствие спрямо цеховите работни дни.', true)
 ON CONFLICT (rule_code) DO UPDATE 
 SET rule_name = EXCLUDED.rule_name,

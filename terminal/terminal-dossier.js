@@ -891,12 +891,20 @@ async function buildLiveDigitalCardHtml(email, workerName) {
 
     const workedDays = (draftDetails.manualWorkedDays !== undefined && draftDetails.manualWorkedDays !== null) ? Number(draftDetails.manualWorkedDays) : presentDates.size;
     const attCoeff = Math.min(1.0, Math.round((workedDays / Math.max(1, effectiveBaseDays)) * 100) / 100);
+    const attPct = Math.round(attCoeff * 100);
     const mgrPct = (draftDetails.managerScorePct !== undefined && draftDetails.managerScorePct !== null) ? Number(draftDetails.managerScorePct) : 100;
     const rewards = Array.isArray(draftDetails.rewards) ? draftDetails.rewards : [];
-    const rewardsSum = (draftDetails.totalRewardsEur !== undefined) ? Number(draftDetails.totalRewardsEur) : rewards.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
 
-    const estCore = baseBonus * attCoeff * (0.30 * (total3sPts / 72) + 0.60 * (disciplinePts / 100) + 0.10 * (mgrPct / 100));
-    const estTotal = Math.max(0, Math.round((estCore + rewardsSum) * 100) / 100);
+    const positionLabel = String(workerRow['Длъжност'] || draftDetails.position || '').trim();
+    const s3sQualityPct = Math.round((total3sPts / 72) * 1000) / 10;
+    const qualityScorePct = Math.round((0.30 * (total3sPts / 72) + 0.60 * (disciplinePts / 100) + 0.10 * (mgrPct / 100)) * 1000) / 10;
+
+    const rewardLabels = [];
+    if (draftDetails.perfectMonthActive) rewardLabels.push('⭐ Перфектен месец');
+    rewards.forEach(r => {
+        const lbl = String(r.type || r.title || r.label || 'Поощрение').trim();
+        if (lbl) rewardLabels.push(lbl);
+    });
 
     const renderAuditItem = (a, isArea) => {
         const answersList = Array.isArray(a.answers) ? a.answers : [];
@@ -931,10 +939,10 @@ async function buildLiveDigitalCardHtml(email, workerName) {
             <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px solid #eef2ff; padding-bottom:10px; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
                 <div>
                     <div style="font-weight:900; color:#312e81; font-size:1.05em;">📡 Личен дигитален картон (На живо)</div>
-                    <div style="font-size:0.8em; color:#64748b;">Текущ месец: <b>${monthName} ${year} г.</b>${mySector ? ` • Звено: <b>${dossierEsc(mySector)}</b>` : ''}</div>
+                    <div style="font-size:0.8em; color:#64748b;">Текущ месец: <b>${monthName} ${year} г.</b>${positionLabel ? ` • Позиция: <b>${dossierEsc(positionLabel)}</b>` : ''}${mySector ? ` • Звено: <b>${dossierEsc(mySector)}</b>` : ''}</div>
                 </div>
                 <span style="background:#eef2ff; color:#4338ca; padding:3px 10px; border-radius:999px; font-size:0.76em; font-weight:800;">
-                    📅 ${workedDays} / ${effectiveBaseDays} дни (× ${attCoeff.toFixed(2)}) • ${Math.round(workedHours * 10) / 10} ч.
+                    📅 ${workedDays} / ${effectiveBaseDays} дни (${attPct}%) • ${Math.round(workedHours * 10) / 10} ч.
                 </span>
             </div>
 
@@ -942,7 +950,7 @@ async function buildLiveDigitalCardHtml(email, workerName) {
                 <div style="background:${no3sAuditAtAll ? '#f8fafc' : (total3sPts >= 64 ? '#f0fdf4' : '#fffbeb')}; border:1px solid ${no3sAuditAtAll ? '#cbd5e1' : (total3sPts >= 64 ? '#bbf7d0' : '#fde68a')}; border-radius:8px; padding:9px; text-align:center;">
                     <div style="font-size:0.72em; font-weight:800; color:${no3sAuditAtAll ? '#64748b' : '#166534'};">🧹 3S ОДИТ (30%)</div>
                     <div style="font-size:1.25em; font-weight:900; color:${no3sAuditAtAll ? '#475569' : '#15803d'};">${total3sPts} / 72 т.</div>
-                    <div style="font-size:0.72em; color:${no3sAuditAtAll ? '#64748b' : '#166534'};">${no3sAuditAtAll ? 'Няма одит' : `Инд. ${indPts}/60 • Зона ${areaPts}/12`}</div>
+                    <div style="font-size:0.72em; color:${no3sAuditAtAll ? '#64748b' : '#166534'};">${no3sAuditAtAll ? 'Няма одит' : `${s3sQualityPct}% • Инд. ${indPts}/60 • Зона ${areaPts}/12`}</div>
                 </div>
                 <div style="background:${disciplinePts < 100 ? '#fef2f2' : '#f0fdf4'}; border:1px solid ${disciplinePts < 100 ? '#fecaca' : '#bbf7d0'}; border-radius:8px; padding:9px; text-align:center;">
                     <div style="font-size:0.72em; font-weight:800; color:${disciplinePts < 100 ? '#991b1b' : '#166534'};">⚖️ ДИСЦИПЛИНА (60%)</div>
@@ -952,14 +960,15 @@ async function buildLiveDigitalCardHtml(email, workerName) {
                 <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:9px; text-align:center;">
                     <div style="font-size:0.72em; font-weight:800; color:#475569;">👔 РЪКОВОДИТЕЛ (10%)</div>
                     <div style="font-size:1.25em; font-weight:900; color:#1e293b;">${mgrPct}%</div>
-                    <div style="font-size:0.72em; color:#64748b;">Поощрения: +${rewardsSum.toFixed(2)} €</div>
+                    <div style="font-size:0.72em; color:#64748b;">Поощрения: ${rewardLabels.length > 0 ? rewardLabels.length + ' бр.' : 'няма'}</div>
                 </div>
                 <div style="background:#eef2ff; border:1.5px solid #a5b4fc; border-radius:8px; padding:9px; text-align:center;">
-                    <div style="font-size:0.72em; font-weight:800; color:#3730a3;">💶 ПРОГНОЗА СЕГА</div>
-                    <div style="font-size:1.25em; font-weight:900; color:#4338ca;">${estTotal.toFixed(2)} €</div>
-                    <div style="font-size:0.72em; color:#4338ca;">при база ${baseBonus.toFixed(0)} €</div>
+                    <div style="font-size:0.72em; font-weight:800; color:#3730a3;">🎯 ОЦЕНКА (ИЗПЪЛНЕНИЕ)</div>
+                    <div style="font-size:1.25em; font-weight:900; color:#4338ca;">${qualityScorePct.toFixed(1)}%</div>
+                    <div style="font-size:0.72em; color:#4338ca;">Присъствие: ${workedDays} / ${effectiveBaseDays} д. (${attPct}%)</div>
                 </div>
             </div>
+            ${rewardLabels.length > 0 ? `<div style="font-size:0.8em; color:#92400e; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:6px 10px; margin-bottom:8px;">🎁 <b>Присъдени поощрения:</b> ${rewardLabels.map(dossierEsc).join(', ')}</div>` : ''}
 
             <div style="font-size:0.82em; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:8px;">
                 <b>Регистър Дисциплина:</b>
@@ -1056,86 +1065,85 @@ window.renderSelectedWorkerPayslip = function (index) {
         const workedDays = Number(details.workedDays ?? 0);
         const baseDays = Number(details.baseWorkingDays ?? 20);
         const attCoeff = Number(details.attendanceCoeff ?? 1);
+        const attPct = Math.round(attCoeff * 100);
         const s3sInd = Number(details.score3sIndPoints ?? 0);
         const s3sArea = Number(details.score3sAreaPoints ?? 0);
         const s3sTot = Number(details.score3sTotalPoints ?? 0);
-        const eur3s = Number(details.eur3sTotal ?? 0);
+        const s3sPct = Math.round((s3sTot / 72) * 1000) / 10;
         const discPts = Number(details.disciplinePoints ?? 100);
-        const eurDisc = Number(details.eurDiscipline ?? 0);
         const mgrPct = Number(details.managerScorePct ?? 100);
-        const eurMgr = Number(details.eurManager ?? 0);
-        const eurRew = Number(details.totalRewardsEur ?? 0);
+        const qualityScorePct = Math.round((0.30 * (s3sTot / 72) + 0.60 * (discPts / 100) + 0.10 * (mgrPct / 100)) * 1000) / 10;
+        const slipPosition = String(details.position || log.position || '').trim();
+        const slipRewards = Array.isArray(details.rewards) ? details.rewards : [];
+        const slipRewardNames = [];
+        if (details.perfectMonthActive) slipRewardNames.push('⭐ Перфектен месец');
+        slipRewards.forEach(r => {
+            const lbl = String(r.type || r.title || r.label || 'Поощрение').trim();
+            if (lbl) slipRewardNames.push(lbl);
+        });
 
         contentDiv.innerHTML = `
             ${liveCardHtml}
             <div style="background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; box-shadow: 0 2px 5px rgba(0,0,0,0.03); max-width: 640px; margin: 0 auto;">
                 <div style="border-bottom: 2px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                     <div>
-                        <div style="font-weight: 900; font-size: 1.1em; color: #1e3a8a;">📜 Одобрен Фиш: ${dossierEsc(log.month)} ${log.year} г.</div>
-                        <div style="font-size: 0.82em; color: #64748b;">Базова премия: <b>${baseBonus.toFixed(2)} €</b> • Присъствие: <b>${workedDays}/${baseDays} д. (× ${attCoeff.toFixed(2)})</b></div>
+                        <div style="font-weight: 900; font-size: 1.1em; color: #1e3a8a;">📜 Одобрен Картон: ${dossierEsc(log.month)} ${log.year} г.</div>
+                        <div style="font-size: 0.82em; color: #64748b;">${slipPosition ? `Позиция: <b>${dossierEsc(slipPosition)}</b> • ` : ''}Присъствие: <b>${workedDays} / ${baseDays} дни (${attPct}%)</b></div>
                     </div>
                     <span style="background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 3px 10px; border-radius: 9999px; font-weight: 800; font-size: 0.78em;">🟢 Одобрен</span>
                 </div>
                 <div style="display: flex; flex-direction: column; gap: 7px; font-size: 0.88em;">
                     <div style="display:flex; justify-content:space-between; padding:7px 10px; background:#f8fafc; border-radius:6px;">
-                        <span>🧹 3S Одит (30%): <b>${s3sTot}/72 т.</b> (Инд. ${s3sInd}/60 + Зона ${s3sArea}/12)</span>
-                        <b style="color:#15803d;">+${eur3s.toFixed(2)} €</b>
+                        <span>🧹 3S Одит (30%): <b>${s3sTot} / 72 т.</b> (Инд. ${s3sInd}/60 + Зона ${s3sArea}/12)</span>
+                        <b style="color:#15803d;">${s3sPct}%</b>
                     </div>
                     <div style="display:flex; justify-content:space-between; padding:7px 10px; background:#f8fafc; border-radius:6px;">
-                        <span>⚖️ Дисциплина (60%): <b>${discPts}/100 т.</b></span>
-                        <b style="color:#15803d;">+${eurDisc.toFixed(2)} €</b>
+                        <span>⚖️ Дисциплина (60%): <b>${discPts} / 100 т.</b></span>
+                        <b style="color:${discPts < 100 ? '#dc2626' : '#15803d'};">${discPts}%</b>
                     </div>
                     <div style="display:flex; justify-content:space-between; padding:7px 10px; background:#f8fafc; border-radius:6px;">
-                        <span>👔 Оценка ръководител (10%): <b>${mgrPct}%</b></span>
-                        <b style="color:#15803d;">+${eurMgr.toFixed(2)} €</b>
+                        <span>👔 Оценка ръководител (10%):</span>
+                        <b style="color:#15803d;">${mgrPct}%</b>
                     </div>
                     <div style="display:flex; justify-content:space-between; padding:7px 10px; background:#fefce8; border-radius:6px;">
-                        <span>🎁 Поощрения ${details.perfectMonthActive ? '(вкл. Перфектен месец)' : ''}</span>
-                        <b style="color:#d97706;">${eurRew >= 0 ? '+' : ''}${eurRew.toFixed(2)} €</b>
+                        <span>🎁 Поощрения</span>
+                        <b style="color:#d97706;">${slipRewardNames.length > 0 ? slipRewardNames.map(dossierEsc).join(', ') : 'няма'}</b>
                     </div>
                 </div>
                 <div style="margin-top: 14px; padding: 12px 16px; background: #f0fdf4; border: 2px solid #86efac; border-radius: 10px; display: flex; justify-content: space-between; align-items: center;">
                     <div>
-                        <div style="font-size: 0.8em; font-weight: 800; color: #166534;">КРАЙНА МЕСЕЧНА ПРЕМИЯ:</div>
-                        <div style="font-size: 0.74em; color: #15803d;">Одобрена сума за изплащане</div>
+                        <div style="font-size: 0.8em; font-weight: 800; color: #166534;">ОБЩА ОЦЕНКА ИЗПЪЛНЕНИЕ:</div>
+                        <div style="font-size: 0.74em; color: #15803d;">Присъствие: ${workedDays} / ${baseDays} дни (${attPct}%)</div>
                     </div>
-                    <div style="font-size: 1.55em; font-weight: 900; color: #15803d;">${finalPayout.toFixed(2)} €</div>
+                    <div style="font-size: 1.55em; font-weight: 900; color: #15803d;">${qualityScorePct.toFixed(1)}%</div>
                 </div>
             </div>
         `;
         return;
     }
 
-    // Обратна съвместимост за одобрени фишове преди въвеждане на новата формула
+    // Обратна съвместимост за одобрени фишове преди въвеждане на новата формула (без EUR суми)
     const lateCount = Number(log.late_count || 0);
-    const latePenalty = Number(log.late_penalty || 0);
     const auditFailed = Number(log.audit_3s_failed_count || 0);
-    const auditPenalty = Number(log.audit_3s_penalty || 0);
-    const manualAdj = Number(log.manual_adjustment || 0);
-    const manualNotes = log.manual_notes || '';
 
     contentDiv.innerHTML = `
         ${liveCardHtml}
         <div style="background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; box-shadow: 0 2px 5px rgba(0,0,0,0.03); max-width: 640px; margin: 0 auto;">
             <div style="border-bottom: 2px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-                <div style="font-weight: 900; color: #1e3a8a;">📜 Одобрен Фиш: ${dossierEsc(log.month)} ${log.year} г.</div>
+                <div style="font-weight: 900; color: #1e3a8a;">📜 Одобрен Картон: ${dossierEsc(log.month)} ${log.year} г.</div>
                 <span style="background: #dcfce7; color: #15803d; border: 1px solid #86efac; padding: 3px 10px; border-radius: 9999px; font-weight: 800; font-size: 0.78em;">🟢 Одобрен</span>
             </div>
             <div style="display: flex; flex-direction: column; gap: 7px; font-size: 0.88em;">
                 <div style="display:flex; justify-content:space-between; padding:6px 10px; background:#f8fafc; border-radius:6px;">
-                    <span>💶 Базов бонус:</span><b style="color:#1e40af;">+${baseBonus.toFixed(2)} €</b>
+                    <span>⏱️ Закъснения:</span><b style="color:${lateCount > 0 ? '#dc2626' : '#16a34a'};">${lateCount} бр.</b>
                 </div>
                 <div style="display:flex; justify-content:space-between; padding:6px 10px; background:#f8fafc; border-radius:6px;">
-                    <span>⏱️ Закъснения (${lateCount}):</span><b style="color:${latePenalty > 0 ? '#dc2626' : '#16a34a'};">-${latePenalty.toFixed(2)} €</b>
+                    <span>🧹 Забележки от 3S одити:</span><b style="color:${auditFailed > 0 ? '#dc2626' : '#16a34a'};">${auditFailed} бр.</b>
                 </div>
-                <div style="display:flex; justify-content:space-between; padding:6px 10px; background:#f8fafc; border-radius:6px;">
-                    <span>🧹 3S одити (${auditFailed}):</span><b style="color:${auditPenalty > 0 ? '#dc2626' : '#16a34a'};">-${auditPenalty.toFixed(2)} €</b>
-                </div>
-                ${manualAdj !== 0 ? `<div style="display:flex; justify-content:space-between; padding:6px 10px; background:#fefce8; border-radius:6px;"><span>🏷️ Корекция (${dossierEsc(manualNotes)}):</span><b>${manualAdj.toFixed(2)} €</b></div>` : ''}
             </div>
             <div style="margin-top: 14px; padding: 12px 16px; background: #f0fdf4; border: 2px solid #86efac; border-radius: 10px; display: flex; justify-content: space-between; align-items: center;">
-                <div style="font-weight: 800; color: #166534;">КРАЕН БОНУС:</div>
-                <div style="font-size: 1.5em; font-weight: 900; color: #15803d;">${finalPayout.toFixed(2)} €</div>
+                <div style="font-weight: 800; color: #166534;">СТАТУС ЗА МЕСЕЦА:</div>
+                <div style="font-size: 1.2em; font-weight: 900; color: #15803d;">🟢 Одобрен</div>
             </div>
         </div>
     `;

@@ -147,6 +147,77 @@ const DEFAULT_BONUS_RULES = [
     }
 ];
 
+// Официална матрица по длъжности, нива (разряди) и таван на базовата премия (G/H/I + критерии Секция 4)
+const POSITION_LEVEL_MATRIX = [
+    {
+        position: 'Машинен опер. металообработващи машини',
+        group: 'Група А: Металообработващи машини',
+        levels: [
+            { level: 'Ниво 1 (Начинаещ)', ceiling: 650, criteria: 'Зареждане по карта; старт на CNC програма; базов контрол с шублер/калибри; спазване на 3S и безопасност; минимален брак под контрол.' },
+            { level: 'Ниво 2 (Самостоятелен)', ceiling: 750, criteria: 'Работа на 1-2 машини; смяна на пластини/инструменти и корекции (offsets); четене на чертежи (ISO 2768); контрол с микрометър и индикатор.' },
+            { level: 'Ниво 3 (Настройчик)', ceiling: 1000, criteria: 'Настройка на машини от нула; изработка на детайли с тесни допуски (IT6-IT7) и малки серии; обучение на колеги и решаване на проблеми.' },
+            { level: 'Ниво 4 (Технолог / Експерт)', ceiling: 1200, criteria: 'Пише програма от нулата, подбира инструментите и изработва детайли от натура или по обсъждане.' }
+        ]
+    },
+    {
+        position: 'Фрезист',
+        group: 'Група А: Металообработващи машини',
+        levels: [
+            { level: 'Ниво 2 (Самостоятелен)', ceiling: 750, criteria: 'Самостоятелна работа с фрезови операции; смяна на инструменти и корекции; четене на чертежи (ISO 2768); контрол с микрометър и индикатор.' },
+            { level: 'Ниво 3 (Старши / Прецизни)', ceiling: 850, criteria: 'Настройка на машини от нула; изработка на детайли с тесни допуски (IT6-IT7) и малки серии; обучение на колеги и решаване на проблеми.' }
+        ]
+    },
+    {
+        position: 'Шлайфист',
+        group: 'Група А: Металообработващи машини',
+        levels: [
+            { level: 'Ниво 2 (Самостоятелен)', ceiling: 750, criteria: 'Самостоятелно шлайфане; смяна и правка на дискове; четене на чертежи (ISO 2768); контрол с микрометър и индикатор.' },
+            { level: 'Ниво 3 (Настройчик)', ceiling: 850, criteria: 'Настройка на машини от нула; изработка на детайли с тесни допуски (IT6-IT7) и малки серии; обучение на колеги и решаване на проблеми.' }
+        ]
+    },
+    {
+        position: 'Машинен опер. навиване на бобини',
+        group: 'Група Б: Навиване на бобини и монтаж',
+        levels: [
+            { level: 'Ниво 1 (Начинаещ)', ceiling: 300, criteria: 'Навиване на стандартни статори/ротори по мостра под наставничество; визуален контрол; 70-85% изпълнение на нормата при 3S чистота.' },
+            { level: 'Ниво 2 (Самостоятелен)', ceiling: 450, criteria: 'Самостоятелно навиване на 3+ типоразмера резолвери; спойка, изолация и бандаж без дефекти; ел. тест (съпротивление, пробив); 100% норма.' },
+            { level: 'Ниво 3 (Настройчик)', ceiling: 550, criteria: 'Навиване на прецизни/многополюсни резолвери и опитни образци; настройка на навивачни дорници; отстраняване на ъглова грешка; менторство.' }
+        ]
+    },
+    {
+        position: 'Машинен опер. пещи/пудрене',
+        group: 'Група В: Специализирани и общи операции',
+        levels: [
+            { level: 'Ниво 2 (Самостоятелен)', ceiling: 650, criteria: 'Управление на термични процеси (пещи, пудрене, импрегниране); стриктен температурен контрол; партидна проследимост без брак.' }
+        ]
+    },
+    {
+        position: 'Машинен опер.',
+        group: 'Група В: Специализирани и общи операции',
+        levels: [
+            { level: 'Ниво 1 (Начинаещ)', ceiling: 450, criteria: 'Подготвителни, почистващи, маркиращи и спомагателни операции по инструкция; поддържане на 3S стандарт и стриктна дневна отчетност.' },
+            { level: 'Ниво 2 (Самостоятелен)', ceiling: 750, criteria: 'Самостоятелно изпълнение на по-сложни машинни и спомагателни операции, междуоперационен контрол и 100% дневна отчетност.' }
+        ]
+    },
+    {
+        position: 'Технолог',
+        group: 'Група Г: Технологично осигуряване',
+        levels: [
+            { level: 'Ниво 1 (Начинаещ)', ceiling: 0, criteria: 'Начален етап на въвеждане в технологичната документация, маршрути и норми (таванът се задава след заповед).' },
+            { level: 'Ниво 3 (Старши / Прецизни)', ceiling: 850, criteria: 'Разработване на технологични маршрути и карти за настройка; избор на инструменти и режими; поддръжка на техническа документация в цеха.' },
+            { level: 'Ниво 4 (Водещ технолог / Експерт)', ceiling: 950, criteria: 'Проектиране на детайли, приспособления и CNC програми; оптимизация на циклични времена (Kaizen); намаляване на брак; обучение на екипа.' }
+        ]
+    },
+    {
+        position: 'Механик, електроник',
+        group: 'Група Д: Техническа поддръжка',
+        levels: [
+            { level: 'Ниво 3 (Старши / Прецизни)', ceiling: 850, criteria: 'Планова профилактика (TPM), текущи механични и ел. ремонти на оборудването и инсталациите; диагностика и поддръжка на резервни части.' },
+            { level: 'Ниво 4 (Водещ механик-електроник)', ceiling: 950, criteria: 'Ремонт на сложна CNC електроника, серво задвижвания, шпиндели, пневматика и тестови стендове; минимизиране на престой; автоматизация.' }
+        ]
+    }
+];
+
 function salEsc(str) {
     return String(str == null ? '' : str)
         .replace(/&/g, '&amp;')
@@ -626,9 +697,10 @@ window.calculateMonthlySalaries = async function () {
             const email = String(worker['Имейл'] || '').toLowerCase().trim();
             const name = String(worker['Име'] || email).trim();
             const nameNorm = salNorm(name);
-            const position = worker['Длъжност'] || 'Служител';
             const saved = savedLogsMap[email] || null;
             const savedDetails = (saved && saved.details_json) ? saved.details_json : {};
+            const position = String(worker['Длъжност'] || savedDetails.position || 'Служител').trim();
+            const workerLevel = String(worker['Ниво'] || savedDetails.workerLevel || '').trim();
 
             // 1. Чекирания, Присъствие (дни/часове) & Закъснения (> 08:00 ч.)
             const workerChecks = monthChecks.filter(c => salNorm(c['Имейл']) === email);
@@ -851,9 +923,11 @@ window.calculateMonthlySalaries = async function () {
                 : 0;
 
             const calcObj = {
+                workerId: worker.id || null,
                 workerEmail: email,
                 workerName: name,
                 position: position,
+                workerLevel: workerLevel,
                 sector: workerSector,
                 baseSalary: saved ? (parseFloat(saved.base_salary) || 0) : (parseFloat(worker['Основна заплата']) || 0),
                 baseBonus: saved ? (parseFloat(saved.base_bonus) || 0) : (parseFloat(worker['Базов бонус']) || 0),
@@ -952,6 +1026,7 @@ function renderSalariesLayout() {
                     </select>
                     <button type="button" class="btn-primary" onclick="calculateMonthlySalaries()" style="padding:7px 13px; font-size:0.86em; background:#2563eb;">⚡ Пресметни</button>
                     <button type="button" class="btn-primary" onclick="openBonusRulesModal()" style="padding:7px 13px; font-size:0.86em; background:#4f46e5;">⚙️ Правила</button>
+                    <button type="button" class="btn-primary" onclick="openPositionLevelMatrixModal()" style="padding:7px 13px; font-size:0.86em; background:#7c3aed;">📋 Матрица Нива</button>
                     <button type="button" class="btn-primary" onclick="exportSalariesToExcel()" style="padding:7px 13px; font-size:0.86em; background:#059669;">📥 Excel</button>
                     ${isViewer ? '' : `
                     <button type="button" class="btn-primary" onclick="saveMonthlySalariesToDb('Чернова')" style="padding:7px 13px; font-size:0.86em; background:#475569;">💾 Чернова</button>
@@ -1041,7 +1116,12 @@ function renderSalariesLayout() {
                                 <tr style="border-bottom:1px solid #f1f5f9;" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='white'">
                                     <td style="padding:9px 10px;">
                                         <div style="font-weight:800; color:#1e293b;">${salEsc(calc.workerName)}</div>
-                                        <div style="font-size:0.78em; color:#64748b;">${salEsc(calc.position)}${calc.sector ? ` • <span style="color:#6d28d9; font-weight:700;">${salEsc(calc.sector)}</span>` : ''}</div>
+                                        <div style="font-size:0.78em; color:#64748b; display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin-top:2px;">
+                                            <span>${salEsc(calc.position)}</span>
+                                            ${calc.workerLevel ? ` • <span style="background:#f3e8ff; color:#6b21a8; border:1px solid #d8b4fe; padding:1px 6px; border-radius:4px; font-weight:800; font-size:0.92em;" title="Скрито за служителя в терминала">${salEsc(calc.workerLevel)}</span>` : ''}
+                                            ${calc.sector ? ` • <span style="color:#6d28d9; font-weight:700;">${salEsc(calc.sector)}</span>` : ''}
+                                            ${isViewer ? '' : `<button type="button" onclick="openWorkerPositionLevelModal(${idx})" style="background:#eef2ff; border:1px solid #c7d2fe; color:#4338ca; border-radius:4px; padding:1px 6px; font-size:0.88em; font-weight:800; cursor:pointer;" title="Промени позиция, ниво и таван (€)">✏️ Ниво</button>`}
+                                        </div>
                                     </td>
                                     <td style="padding:9px 8px; text-align:center;">
                                         <input type="number" step="any" min="0" value="${calc.baseBonus || ''}" placeholder="0 €" ${isViewer ? 'disabled' : ''}
@@ -1854,6 +1934,7 @@ window.exportSalariesToExcel = function () {
         "№": i + 1,
         "Служител": c.workerName,
         "Длъжност": c.position,
+        "Степен / Ниво": c.workerLevel || '',
         "Звено": c.sector || '',
         "Базова премия (€)": c.baseBonus,
         "Отработени дни": c.effectiveWorkedDays,
@@ -1912,6 +1993,160 @@ window.unpublishMonthlySalaries = async function () {
     if (confirm.isConfirmed) await saveMonthlySalariesToDb('Чернова');
 };
 
+window.openPositionLevelMatrixModal = function () {
+    const rowsHtml = POSITION_LEVEL_MATRIX.map(group => {
+        return group.levels.map((lvl, idx) => `
+            <tr style="border-bottom:1px solid #e2e8f0;">
+                ${idx === 0 ? `<td rowspan="${group.levels.length}" style="padding:8px 10px; font-weight:800; color:#1e293b; background:#f8fafc; vertical-align:top; border-right:1px solid #e2e8f0;">
+                    <div>${salEsc(group.position)}</div>
+                    <div style="font-size:0.78em; color:#64748b; font-weight:600; margin-top:2px;">${salEsc(group.group)}</div>
+                </td>` : ''}
+                <td style="padding:7px 10px; font-weight:800; color:#6b21a8; white-space:nowrap;">${salEsc(lvl.level)}</td>
+                <td style="padding:7px 10px; font-size:0.86em; color:#475569;">${salEsc(lvl.criteria)}</td>
+                <td style="padding:7px 10px; text-align:right; font-weight:900; color:#15803d; white-space:nowrap;">${lvl.ceiling} €</td>
+            </tr>
+        `).join('');
+    }).join('');
+
+    Swal.fire({
+        title: '📋 Матрица Длъжности, Нива и Тавани (€)',
+        width: 920,
+        html: `
+            <div style="text-align:left; font-size:0.86em;">
+                <div style="background:#fefce8; border:1px solid #fde047; color:#854d0e; border-radius:8px; padding:8px 12px; margin-bottom:10px; font-weight:700;">
+                    ℹ️ Нивата и таваните (€) са видими само тук в Админ панела. Служителите в терминала виждат единствено позицията си, точки и %.
+                </div>
+                <div style="max-height:62vh; overflow-y:auto; border:1px solid #e2e8f0; border-radius:8px;">
+                    <table style="width:100%; border-collapse:collapse;">
+                        <thead>
+                            <tr style="background:#f1f5f9; color:#334155; border-bottom:2px solid #cbd5e1; position:sticky; top:0;">
+                                <th style="padding:9px 10px;">Длъжност (8 позиции)</th>
+                                <th style="padding:9px 10px;">Степен / Ниво</th>
+                                <th style="padding:9px 10px;">Критерии за ниво и израстване</th>
+                                <th style="padding:9px 10px; text-align:right;">Таван (€)</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rowsHtml}</tbody>
+                    </table>
+                </div>
+            </div>
+        `,
+        confirmButtonText: 'Затвори',
+        confirmButtonColor: '#4f46e5'
+    });
+};
+
+window.openWorkerPositionLevelModal = function (idx) {
+    const calc = salaryCalculations[idx];
+    if (!calc) return;
+
+    const allPosNames = POSITION_LEVEL_MATRIX.map(m => m.position);
+    if (calc.position && !allPosNames.includes(calc.position)) {
+        allPosNames.unshift(calc.position);
+    }
+
+    const posOptionsHtml = allPosNames.map(p =>
+        `<option value="${salEsc(p)}" ${p === calc.position ? 'selected' : ''}>${salEsc(p)}</option>`
+    ).join('');
+
+    Swal.fire({
+        title: `🏷️ Позиция и Ниво: ${calc.workerName}`,
+        width: 560,
+        html: `
+            <div style="text-align:left; font-size:0.9em; display:flex; flex-direction:column; gap:10px;">
+                <div style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:8px; padding:8px 10px; font-size:0.84em; font-weight:700;">
+                    🔒 Нивото и сумата остават скрити в терминала на служителя (вижда само длъжността, точки и %).
+                </div>
+                <div>
+                    <label style="font-weight:800; display:block; margin-bottom:4px;">Официална длъжност:</label>
+                    <select id="posLvlSelectPos" style="width:100%; padding:8px; border:1.5px solid #cbd5e1; border-radius:6px; font-weight:700;">
+                        ${posOptionsHtml}
+                    </select>
+                </div>
+                <div>
+                    <label style="font-weight:800; display:block; margin-bottom:4px;">Степен / Ниво (само за Админ):</label>
+                    <select id="posLvlSelectLevel" style="width:100%; padding:8px; border:1.5px solid #cbd5e1; border-radius:6px; font-weight:700;"></select>
+                </div>
+                <div id="posLvlCriteriaBox" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:8px 10px; font-size:0.84em; color:#475569; min-height:38px;"></div>
+                <div>
+                    <label style="font-weight:800; display:block; margin-bottom:4px;">Базова премия таван (€):</label>
+                    <input id="posLvlBaseBonusInp" type="number" min="0" step="any" value="${calc.baseBonus || 0}" style="width:100%; padding:8px; border:1.5px solid #cbd5e1; border-radius:6px; font-weight:900; box-sizing:border-box;">
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '💾 Запази',
+        cancelButtonText: 'Отказ',
+        confirmButtonColor: '#4f46e5',
+        didOpen: () => {
+            const selPos = document.getElementById('posLvlSelectPos');
+            const selLvl = document.getElementById('posLvlSelectLevel');
+            const critBox = document.getElementById('posLvlCriteriaBox');
+            const bonusInp = document.getElementById('posLvlBaseBonusInp');
+
+            const syncCriteria = (applyCeiling) => {
+                const entry = POSITION_LEVEL_MATRIX.find(m => m.position === selPos.value);
+                const lvlObj = entry ? entry.levels.find(l => l.level === selLvl.value) : null;
+                if (lvlObj) {
+                    critBox.innerHTML = `<b>Критерии (${salEsc(lvlObj.level)}):</b> ${salEsc(lvlObj.criteria)}`;
+                    if (applyCeiling) bonusInp.value = lvlObj.ceiling;
+                } else {
+                    critBox.innerText = 'Няма критерии в матрицата за това ниво.';
+                }
+            };
+
+            const populateLevels = (keepCurrentLevel, applyCeiling) => {
+                const entry = POSITION_LEVEL_MATRIX.find(m => m.position === selPos.value);
+                const opts = [];
+                opts.push({ level: '', label: '-- Без избрано ниво --', ceiling: null });
+                if (entry) {
+                    entry.levels.forEach(l => opts.push({ level: l.level, label: `${l.level} (Таван ${l.ceiling} €)`, ceiling: l.ceiling }));
+                }
+                if (keepCurrentLevel && calc.workerLevel && !opts.some(o => o.level === calc.workerLevel)) {
+                    opts.push({ level: calc.workerLevel, label: calc.workerLevel, ceiling: null });
+                }
+                selLvl.innerHTML = opts.map(o => `<option value="${salEsc(o.level)}">${salEsc(o.label)}</option>`).join('');
+                if (keepCurrentLevel && calc.workerLevel) {
+                    selLvl.value = calc.workerLevel;
+                } else if (entry && entry.levels.length > 0 && !keepCurrentLevel) {
+                    selLvl.value = entry.levels[0].level;
+                }
+                syncCriteria(applyCeiling);
+            };
+
+            selPos.addEventListener('change', () => populateLevels(false, true));
+            selLvl.addEventListener('change', () => syncCriteria(true));
+            populateLevels(true, false);
+        },
+        preConfirm: () => ({
+            position: document.getElementById('posLvlSelectPos')?.value || 'Служител',
+            workerLevel: document.getElementById('posLvlSelectLevel')?.value || '',
+            baseBonus: Math.max(0, parseFloat(document.getElementById('posLvlBaseBonusInp')?.value) || 0)
+        })
+    }).then(async (res) => {
+        if (!res.isConfirmed || !res.value) return;
+        calc.position = res.value.position;
+        calc.workerLevel = res.value.workerLevel;
+        calc.baseBonus = res.value.baseBonus;
+
+        const baseUpd = { "Длъжност": calc.position, "Базов бонус": calc.baseBonus };
+        let updErr = null;
+        if (calc.workerEmail) {
+            const { error: errWithLvl } = await client.from('personal').update({ ...baseUpd, "Ниво": calc.workerLevel || null }).ilike('Имейл', calc.workerEmail);
+            if (errWithLvl && (errWithLvl.code === '42703' || String(errWithLvl.message || '').includes('Ниво'))) {
+                const { error: errBase } = await client.from('personal').update(baseUpd).ilike('Имейл', calc.workerEmail);
+                updErr = errBase;
+            } else {
+                updErr = errWithLvl;
+            }
+        }
+        recomputeWorkerCalculations(idx);
+        if (updErr) {
+            Swal.fire('Внимание', `Промяната е активна във ведомостта, но записът в personal върна грешка: ${updErr.message}`, 'warning');
+        }
+    });
+};
+
 window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова') {
     if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
         return window.showViewerReadOnlyAlert();
@@ -1961,6 +2196,8 @@ window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова'
                 details_json: {
                     formulaVersion: 2,
                     monthConfig: monthConfigToSave,
+                    position: c.position || '',
+                    workerLevel: c.workerLevel || '',
                     sector: c.sector || '',
                     workedDays: c.effectiveWorkedDays,
                     manualWorkedDays: c.manualWorkedDays,
