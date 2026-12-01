@@ -12,6 +12,12 @@ window.onload = async function() {
     setInterval(loadData, 15000); 
 };
 
+function isSystemReportRow(row) {
+    if (!row) return true;
+    const op = String(row['Оператор'] || '').trim().toUpperCase();
+    return op === 'СИСТЕМА' || op.startsWith('СИСТЕМА ') || op.startsWith('СИСТЕМА(') || op.includes('💉 СИСТЕМА') || op.includes('СИСТЕМА (');
+}
+
 function getTodayString() {
     const today = new Date();
     const yyyy = today.getFullYear();
@@ -133,6 +139,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     let latestStatusPerTask = {};
 
     otchetiData.forEach(row => {
+        if (isSystemReportRow(row)) return;
         let name = String(row['Оператор'] || '').trim();
         if (!name) return;
         
@@ -201,7 +208,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     // 3. ИЗВЪРШЕНА РАБОТА (ЗА ДЕНЯ)
     let userProduction = {};
     otchetiData.forEach(row => {
-        if (row['Статус'] === 'Отчетено') {
+        if (row['Статус'] === 'Отчетено' && !isSystemReportRow(row)) {
             let name = String(row['Оператор'] || '').trim();
             let detail = row['ID Детайл'] || 'Неизвестен детайл';
             let op = row['Операция'] || 'Неизвестна операция';

@@ -38,6 +38,12 @@ function normRouteKey(detail, operation) {
     return `${d}|${op}`;
 }
 
+function isSystemReportRow(row) {
+    if (!row) return true;
+    const op = String(row['Оператор'] || '').trim().toUpperCase();
+    return op === 'СИСТЕМА' || op.startsWith('СИСТЕМА ') || op.startsWith('СИСТЕМА(') || op.includes('💉 СИСТЕМА') || op.includes('СИСТЕМА (');
+}
+
 function setViewMode(mode) {
     currentViewMode = mode;
     let btnDet = document.getElementById('btnViewDetail');
@@ -138,7 +144,7 @@ async function fetchAndRenderData() {
             });
         }
         
-        rawOtchetiData = otchetiRes.data || [];
+        rawOtchetiData = (otchetiRes.data || []).filter(r => !isSystemReportRow(r));
         isGlobalHistoryLoaded = false;
         globalPartHistoryData = [];
 
@@ -273,7 +279,7 @@ async function fetchPartAllHistory(query) {
             });
         }
 
-        globalPartHistoryData = otchetiRes.data || [];
+        globalPartHistoryData = (otchetiRes.data || []).filter(r => !isSystemReportRow(r));
         isGlobalHistoryLoaded = true;
 
         // Update operator filter to show who worked on this part
