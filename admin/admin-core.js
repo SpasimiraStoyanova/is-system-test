@@ -1337,7 +1337,10 @@ function buildDynamicTableRow(item, trueIndex, config) {
         const row = document.createElement('tr');
         if (currentTab === 'chekiraniya') {
             let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(item['Време']); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
-            if (isLate || (item['Бележка'] && item['Бележка'].includes('ИЗВЪН ОБЕКТА'))) { row.style.backgroundColor = '#fef2f2'; row.style.borderLeft = '5px solid #ef4444'; }
+            const noteUpper = String(item['Бележка'] || '').toUpperCase();
+            const locLower = String(item['Локация'] || '').toLowerCase();
+            const isLocIssue = noteUpper.includes('ИЗВЪН ОБЕКТА') || noteUpper.includes('ЛИПСВА') || noteUpper.includes('GPS') || noteUpper.includes('ОБХВАТ') || noteUpper.includes('ГРЕШКА ЛОКАЦИЯ') || noteUpper.includes('НЕПРАВИЛНО ЧЕКИРАНЕ') || locLower.includes('отказан') || locLower.includes('обхват') || locLower.includes('таймаут');
+            if (isLate || isLocIssue) { row.style.backgroundColor = '#fef2f2'; row.style.borderLeft = '5px solid #ef4444'; }
             else if (item['Действие'] === 'Авто излизане') { row.style.backgroundColor = '#fffbeb'; row.style.borderLeft = '5px solid #f59e0b'; }
             else if (item['Действие'] === 'Проверка локация') { row.style.backgroundColor = '#faf5ff'; row.style.borderLeft = '5px solid #a855f7'; }
         }
@@ -1481,7 +1484,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
                 else td.innerText = val; row.appendChild(td); return;
             }
             if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = val.replace(/\s/g, ''); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
-            if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val.includes('ИЗВЪН ОБЕКТА')) { td.innerHTML = `⚠️ <b style="color:#dc2626;">${val}</b>`; row.appendChild(td); return; }
+            if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${val}</b>`; row.appendChild(td); return; }
             if (typeof val === 'string' && val.startsWith('http')) { td.innerHTML = `<a href="${val}" target="_blank" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
             if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
                 let safeVal = String(val).replace(/"/g, '&quot;').replace(/'/g, '\\\'');

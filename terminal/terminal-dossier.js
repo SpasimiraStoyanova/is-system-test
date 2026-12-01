@@ -490,6 +490,47 @@ async function loadTermAttendance(email) {
     }
 }
 
+function classifyDossierCheckinLocationAnomaly(item) {
+    if (!item) return null;
+    const loc = String(item['Локация'] || '').trim();
+    const note = String(item['Бележка'] || '').trim();
+    const locLower = loc.toLowerCase();
+    const noteUpper = note.toUpperCase();
+
+    if (note.includes('В обекта')) return null;
+
+    if (noteUpper.includes('ИЗВЪН ОБЕКТА')) {
+        const dist = parseOrCalcDistance(item);
+        return { type: 'outside', dist, label: dist ? `⚠️ Извън обекта (${dist} м)` : '⚠️ Извън обекта (над 200 м)' };
+    }
+
+    const dist = parseOrCalcDistance(item);
+    if (loc.includes(',') && dist !== null) {
+        if (dist > 260) {
+            return { type: 'outside', dist, label: `⚠️ Извън обекта (${dist} м)` };
+        }
+        return null;
+    }
+
+    if (
+        !loc ||
+        locLower.includes('отказан') ||
+        locLower.includes('обхват') ||
+        locLower.includes('таймаут') ||
+        locLower.includes('грешка') ||
+        locLower.includes('не се поддържа') ||
+        noteUpper.includes('ЛИПСВА') ||
+        noteUpper.includes('GPS') ||
+        noteUpper.includes('ОБХВАТ') ||
+        noteUpper.includes('ГРЕШКА ЛОКАЦИЯ') ||
+        noteUpper.includes('НЕПРАВИЛНО ЧЕКИРАНЕ')
+    ) {
+        return { type: 'no_gps', dist: null, label: '⚠️ Без GPS' };
+    }
+
+    return null;
+}
+
 function renderTermAttendanceList() {
     const listDiv = document.getElementById('termAttendanceList');
     if (!listDiv) return;
@@ -522,13 +563,13 @@ function renderTermAttendanceList() {
         }
 
         // Изчисляване на разстояние БЕЗ КЛИКАЕМА КАРТА
-        const dist = parseOrCalcDistance(item);
+        const anomaly = classifyDossierCheckinLocationAnomaly(item);
         let locBadgeHtml = '';
 
-        if (loc.toLowerCase().includes('отказан') || note.includes('ЛИПСВА ЛОКАЦИЯ')) {
+        if (anomaly && anomaly.type === 'no_gps') {
             locBadgeHtml = `<span style="background:#fef2f2; color:#991b1b; border:1px solid #fecaca; padding:4px 9px; border-radius:6px; font-size:0.8em; font-weight:700;">⚠️ Без GPS</span>`;
-        } else if ((dist !== null && dist > 200) || note.includes('ИЗВЪН ОБЕКТА')) {
-            const metersText = dist ? `${dist} м` : 'над 200 м';
+        } else if (anomaly && anomaly.type === 'outside') {
+            const metersText = anomaly.dist ? `${anomaly.dist} м` : 'над 200 м';
             locBadgeHtml = `<span style="background:#fef2f2; color:#b91c1c; border:1.5px solid #fca5a5; padding:4px 10px; border-radius:6px; font-size:0.82em; font-weight:800;">⚠️ Извън обекта (${metersText})</span>`;
         } else {
             locBadgeHtml = `<span style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0; padding:4px 10px; border-radius:6px; font-size:0.82em; font-weight:800;">✅ В обекта</span>`;
@@ -608,13 +649,14 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     const targetEmail = dossierNorm(email);
     const targetNameNorm = dossierNorm(workerName);
 
-    const [persRes, checkRes, otchRes, auditsRes, workers3sRes, draftLogsRes] = await Promise.all([
+    const [persRes, checkRes, otchRes, auditsRes, workers3sRes, draftLogsRes, rulesRes] = await Promise.all([
         termDosietaClient.from('personal').select('*').ilike('Имейл', targetEmail).limit(1),
         termDosietaClient.from('chekiraniya').select('*').gte('Време', qFrom).lte('Време', qTo).order('Време', { ascending: true }).limit(20000),
         termDosietaClient.from('otcheti').select('id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата"').gte('Дата', qFrom).lte('Дата', qTo).limit(20000),
         termDosietaClient.from('audit_3s_logs').select('*').gte('created_at', qFrom).lte('created_at', qTo).order('created_at', { ascending: false }).limit(2000),
         termDosietaClient.from('audit_3s_workers').select('*').eq('is_active', true),
-        termDosietaClient.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year)
+        termDosietaClient.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year),
+        termDosietaClient.from('salary_bonus_rules').select('rule_code, threshold, penalty_amount, is_active')
     ]);
 
     const workerRow = (persRes.data && persRes.data[0]) ? persRes.data[0] : {};
@@ -691,6 +733,7 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     const firstInByDate = {};
     const lastOutByDate = {};
     const lates = [];
+    const locationViolations = [];
 
     myChecks.forEach(c => {
         const d = parseDossierUtcDate(c['Време']);
@@ -699,7 +742,9 @@ async function buildLiveDigitalCardHtml(email, workerName) {
         const act = String(c['Действие'] || '').trim();
         if (act === 'Влизане') {
             presentDates.add(iso);
-            if (!firstInByDate[iso] || d < firstInByDate[iso]) firstInByDate[iso] = d;
+            if (!firstInByDate[iso] || d < firstInByDate[iso].dateObj) {
+                firstInByDate[iso] = { dateObj: d, checkRow: c };
+            }
         } else if (act === 'Излизане' || act === 'Авто излизане') {
             if (!lastOutByDate[iso] || d > lastOutByDate[iso]) lastOutByDate[iso] = d;
         }
@@ -707,7 +752,8 @@ async function buildLiveDigitalCardHtml(email, workerName) {
 
     let workedHours = 0;
     Object.keys(firstInByDate).sort().forEach(iso => {
-        const dIn = firstInByDate[iso];
+        const inInfo = firstInByDate[iso];
+        const dIn = inInfo.dateObj;
         const dOut = lastOutByDate[iso];
         workedHours += (dOut && dOut > dIn) ? Math.min(14, Math.max(0.5, (dOut - dIn) / 3600000)) : 8;
         const totalMins = dIn.getHours() * 60 + dIn.getMinutes();
@@ -721,12 +767,29 @@ async function buildLiveDigitalCardHtml(email, workerName) {
                 excuseNote: ''
             });
         }
+        const locAnomaly = classifyDossierCheckinLocationAnomaly(inInfo.checkRow);
+        if (locAnomaly) {
+            locationViolations.push({
+                isoDate: iso,
+                dateStr: dIn.toLocaleDateString('bg-BG'),
+                timeStr: dIn.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }),
+                label: locAnomaly.label,
+                isExcused: false,
+                excuseNote: ''
+            });
+        }
     });
 
     const savedLates = Array.isArray(draftDetails.lates) ? draftDetails.lates : [];
     lates.forEach(l => {
         const sl = savedLates.find(s => (s.isoDate && s.isoDate === l.isoDate) || (s.dateStr === l.dateStr && s.timeStr === l.timeStr));
         if (sl && sl.isExcused) { l.isExcused = true; l.excuseNote = sl.excuseNote || 'Оправдано'; }
+    });
+
+    const savedLocViolations = Array.isArray(draftDetails.locationViolations) ? draftDetails.locationViolations : [];
+    locationViolations.forEach(v => {
+        const sv = savedLocViolations.find(s => (s.isoDate && s.isoDate === v.isoDate) || (s.dateStr === v.dateStr && s.timeStr === v.timeStr));
+        if (sv && sv.isExcused) { v.isExcused = true; v.excuseNote = sv.excuseNote || 'Оправдано'; }
     });
 
     // Отчети: непопълнен дневен отчет + брак по вина на оператора
@@ -779,16 +842,23 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     );
 
     const unexcusedLatesCount = lates.filter(l => !l.isExcused).length;
+    const unexcusedLocViolations = locationViolations.filter(v => !v.isExcused);
     const unexcusedMissingCount = missingReports.filter(m => !m.isExcused).length;
     const totalScrapFaultCount = myScrapFaults.length + manualScraps.length;
 
+    const locRuleRow = (rulesRes && Array.isArray(rulesRes.data)) ? rulesRes.data.find(r => r.rule_code === 'LOCATION_CHECKIN') : null;
+    const locRuleActive = locRuleRow ? (locRuleRow.is_active !== false) : true;
+    const locRuleThreshold = locRuleRow ? (parseInt(locRuleRow.threshold, 10) || 0) : 0;
+    const locRulePenalty = locRuleRow ? (parseFloat(locRuleRow.penalty_amount) || 0) : 15;
+
     const lateDed = Math.max(0, unexcusedLatesCount - 3) * 10;
+    const locDed = locRuleActive ? Math.max(0, unexcusedLocViolations.length - locRuleThreshold) * locRulePenalty : 0;
     const missDed = Math.max(0, unexcusedMissingCount - 2) * 8;
     const wrongDed = wrongReports.length * 5;
     const scrapDed = totalScrapFaultCount * 15;
     const totalAdminViolationCount = adminViolations.length + audit3sViolations.length;
     const adminDed = totalAdminViolationCount * 15;
-    const disciplinePts = Math.max(0, 100 - (lateDed + missDed + wrongDed + scrapDed + adminDed));
+    const disciplinePts = Math.max(0, 100 - (lateDed + locDed + missDed + wrongDed + scrapDed + adminDed));
 
     const mySectors = [];
     const addSector = (s) => {
@@ -894,6 +964,7 @@ async function buildLiveDigitalCardHtml(email, workerName) {
             <div style="font-size:0.82em; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:8px;">
                 <b>Регистър Дисциплина:</b>
                 ${lates.length > 0 ? `<div>• Закъснения (&gt;08:00): ${lates.map((l, idx) => `${l.dateStr} (${l.timeStr})${l.isExcused ? ' [опр.]' : (idx < 3 ? ' [толеранс]' : ' [-10т]')}`).join(', ')}</div>` : '<div>• Закъснения: 0 (🟢 без закъснения)</div>'}
+                ${locationViolations.length > 0 ? `<div>• Извън обекта / Без GPS: ${locationViolations.map(v => `${v.dateStr} (${v.timeStr} — ${dossierEsc(v.label)})${v.isExcused ? ' [опр.]' : ' [-' + locRulePenalty + 'т]'}`).join(', ')}</div>` : ''}
                 ${missingReports.length > 0 ? `<div>• Дни без отчет: ${missingReports.map(m => `${m.dateStr}${m.isExcused ? ' [опр.]' : ''}`).join(', ')}</div>` : '<div>• Пропуснати дневни отчети: 0</div>'}
                 ${wrongReports.length > 0 ? `<div>• Грешни отчети: ${wrongReports.length} бр. (-${wrongDed} т.)</div>` : ''}
                 ${totalScrapFaultCount > 0 ? `<div>• Брак по вина на оператора: ${totalScrapFaultCount} бр. (-${scrapDed} т.)</div>` : ''}

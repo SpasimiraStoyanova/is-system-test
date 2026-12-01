@@ -30,6 +30,8 @@ const BONUS_CONSTANTS = {
     WRONG_REPORT_DEDUCTION: 5,     // -5 т. (няма толеранс)
     SCRAP_DEDUCTION: 15,           // -15 т. (няма толеранс, по отметка)
     ADMIN_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
+    LOCATION_VIOLATION_TOLERANCE: 0, // 0 толеранс за чекиране извън обекта / без GPS
+    LOCATION_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
     PERFECT_MONTH_BONUS_EUR: 20,   // +20 EUR
     PERFECT_MONTH_MIN_ATTENDANCE_RATIO: 1.00 // 100% присъствие спрямо активните дни на цеха (изключенията с отметка)
 };
@@ -119,6 +121,19 @@ const DEFAULT_BONUS_RULES = [
     },
     {
         id: 6,
+        rule_code: 'LOCATION_CHECKIN',
+        rule_name: 'Чекиране извън обекта или без GPS',
+        category: 'attendance',
+        threshold: 0,
+        calc_type: 'fixed',
+        penalty_amount: 15,
+        bonus_amount: 0,
+        unit: 'случая',
+        description: 'Без толеранс: -15 т. Дисциплина при чекиране за влизане извън обекта (>200 м) или без GPS (дори преди 08:00 ч.).',
+        is_active: true
+    },
+    {
+        id: 7,
         rule_code: 'PERFECT_ATTENDANCE',
         rule_name: 'Поощрение: Перфектен месец',
         category: 'bonus',
@@ -173,6 +188,57 @@ function formatBgDateFromIso(iso) {
     if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
     const [y, m, d] = iso.split('-');
     return `${d}.${m}.${y}`;
+}
+
+function classifySalCheckinLocationAnomaly(row) {
+    if (!row) return null;
+    const loc = String(row['Локация'] || '').trim();
+    const note = String(row['Бележка'] || '').trim();
+    const locLower = loc.toLowerCase();
+    const noteUpper = note.toUpperCase();
+
+    if (note.includes('В обекта')) return null;
+
+    if (noteUpper.includes('ИЗВЪН ОБЕКТА')) {
+        return { type: 'outside', label: '🚨 Извън обекта', reason: note };
+    }
+
+    if (loc.includes(',')) {
+        const parts = loc.split(',').map(s => parseFloat(s.trim()));
+        if (!isNaN(parts[0]) && !isNaN(parts[1])) {
+            const R = 6371e3;
+            const wLat = 41.893865;
+            const wLng = 23.487354;
+            const p1 = parts[0] * Math.PI / 180;
+            const p2 = wLat * Math.PI / 180;
+            const dp = (wLat - parts[0]) * Math.PI / 180;
+            const dl = (wLng - parts[1]) * Math.PI / 180;
+            const a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+            const dist = Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+            if (dist > 260) {
+                return { type: 'outside', label: `🚨 Извън обекта (~${dist} м)`, reason: note || `${dist} м от цеха` };
+            }
+            return null;
+        }
+    }
+
+    if (
+        !loc ||
+        locLower.includes('отказан') ||
+        locLower.includes('обхват') ||
+        locLower.includes('таймаут') ||
+        locLower.includes('грешка') ||
+        locLower.includes('не се поддържа') ||
+        noteUpper.includes('ЛИПСВА') ||
+        noteUpper.includes('GPS') ||
+        noteUpper.includes('ОБХВАТ') ||
+        noteUpper.includes('ГРЕШКА ЛОКАЦИЯ') ||
+        noteUpper.includes('НЕПРАВИЛНО ЧЕКИРАНЕ')
+    ) {
+        return { type: 'no_gps', label: '⚠️ Без GPS / локация', reason: note || loc || 'Липсва локация' };
+    }
+
+    return null;
 }
 
 function getSalaryMonthWeekdays(year, monthIdx, upToTodayOnly = false) {
@@ -268,6 +334,7 @@ function recomputeWorkerFormula(calc) {
     const wrongRule = getActiveRuleParam('WRONG_REPORT_ERR', { threshold: 0, penalty: BONUS_CONSTANTS.WRONG_REPORT_DEDUCTION });
     const scrapRule = getActiveRuleParam('OPERATOR_SCRAP', { threshold: 0, penalty: BONUS_CONSTANTS.SCRAP_DEDUCTION });
     const adminRule = getActiveRuleParam('ADMIN_VIOLATION', { threshold: 0, penalty: BONUS_CONSTANTS.ADMIN_VIOLATION_DEDUCTION });
+    const locRule = getActiveRuleParam('LOCATION_CHECKIN', { threshold: BONUS_CONSTANTS.LOCATION_VIOLATION_TOLERANCE, penalty: BONUS_CONSTANTS.LOCATION_VIOLATION_DEDUCTION });
     const perfectRule = getActiveRuleParam('PERFECT_ATTENDANCE', { threshold: 0, bonus: BONUS_CONSTANTS.PERFECT_MONTH_BONUS_EUR });
 
     const baseBonus = Math.max(0, parseFloat(calc.baseBonus) || 0);
@@ -322,12 +389,20 @@ function recomputeWorkerFormula(calc) {
     calc.adminViolationCount = (calc.adminViolations || []).length + calc.audit3sViolationCount;
     calc.adminPointsDeducted = adminRule.is_active ? (calc.adminViolationCount * adminRule.penalty) : 0;
 
+    const unexcusedLocViolations = (calc.locationViolations || []).filter(v => !v.isExcused);
+    calc.locationViolationCount = (calc.locationViolations || []).length;
+    calc.unexcusedLocationCount = unexcusedLocViolations.length;
+    calc.excusedLocationCount = calc.locationViolationCount - calc.unexcusedLocationCount;
+    const locBeyondTol = locRule.is_active ? Math.max(0, calc.unexcusedLocationCount - locRule.threshold) : 0;
+    calc.locationPointsDeducted = locBeyondTol * locRule.penalty;
+
     calc.totalDisciplineDeducted = Math.round((
         calc.latePointsDeducted +
         calc.missingPointsDeducted +
         calc.wrongReportPointsDeducted +
         calc.scrapPointsDeducted +
-        calc.adminPointsDeducted
+        calc.adminPointsDeducted +
+        calc.locationPointsDeducted
     ) * 100) / 100;
 
     calc.disciplinePoints = Math.max(0, Math.round((BONUS_CONSTANTS.START_DISCIPLINE_POINTS - calc.totalDisciplineDeducted) * 100) / 100);
@@ -361,7 +436,8 @@ function recomputeWorkerFormula(calc) {
         calc.unexcusedMissingCount === 0 &&
         calc.wrongReportCount === 0 &&
         calc.operatorScrapCount === 0 &&
-        calc.adminViolationCount === 0;
+        calc.adminViolationCount === 0 &&
+        calc.unexcusedLocationCount === 0;
 
     calc.qualifiesPerfectAuto = qualifiesPerfectAuto;
     // Ако админът не е изключил изрично "Перфектен месец"
@@ -560,6 +636,7 @@ window.calculateMonthlySalaries = async function () {
             const firstInByDate = {};
             const lastOutByDate = {};
             const lates = [];
+            const locationViolations = [];
             let totalCheckIns = 0;
 
             workerChecks.forEach(c => {
@@ -612,6 +689,23 @@ window.calculateMonthlySalaries = async function () {
                         excuseNote: ''
                     });
                 }
+
+                // Проверка за чекиране извън обекта или без GPS (важи и преди 08:00 ч.)
+                const locAnomaly = classifySalCheckinLocationAnomaly(inInfo.checkRow);
+                if (locAnomaly) {
+                    locationViolations.push({
+                        isoDate: iso,
+                        dateStr: d.toLocaleDateString('bg-BG'),
+                        timeStr: d.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }),
+                        type: locAnomaly.type,
+                        typeLabel: locAnomaly.label,
+                        reason: locAnomaly.reason,
+                        location: inInfo.checkRow['Локация'] || '',
+                        note: inInfo.checkRow['Бележка'] || '',
+                        isExcused: false,
+                        excuseNote: ''
+                    });
+                }
             });
 
             const savedLates = Array.isArray(savedDetails.lates) ? savedDetails.lates : [];
@@ -620,6 +714,15 @@ window.calculateMonthlySalaries = async function () {
                 if (sl && sl.isExcused) {
                     l.isExcused = true;
                     l.excuseNote = sl.excuseNote || 'Оправдано';
+                }
+            });
+
+            const savedLocViolations = Array.isArray(savedDetails.locationViolations) ? savedDetails.locationViolations : [];
+            locationViolations.forEach(v => {
+                const sv = savedLocViolations.find(s => (s.isoDate && s.isoDate === v.isoDate) || (s.dateStr === v.dateStr && s.timeStr === v.timeStr));
+                if (sv && sv.isExcused) {
+                    v.isExcused = true;
+                    v.excuseNote = sv.excuseNote || 'Оправдано';
                 }
             });
 
@@ -771,6 +874,7 @@ window.calculateMonthlySalaries = async function () {
 
                 // Дисциплина (100 т.)
                 lates: lates,
+                locationViolations: locationViolations,
                 missingReports: missingReports,
                 wrongReports: Array.isArray(savedDetails.wrongReports) ? savedDetails.wrongReports : [],
                 otchetiScraps: otchetiScraps,
@@ -966,6 +1070,7 @@ function renderSalariesLayout() {
                                         <div style="font-size:0.76em; color:#475569; margin-top:2px;">
                                             <b>+${calc.eurDiscipline.toFixed(2)} €</b>
                                             ${calc.lateCount > 0 ? ` • ⏱️${calc.unexcusedLateCount}` : ''}
+                                            ${calc.locationViolationCount > 0 ? ` • 📍${calc.unexcusedLocationCount}` : ''}
                                             ${calc.missingReportCount > 0 ? ` • 📝${calc.unexcusedMissingCount}` : ''}
                                             ${hasUncheckedScrap ? ` • <span title="Има ${calc.otchetiScraps.length} техн. брак — отворете за отметка" style="color:#d97706;">🗑️${calc.otchetiScraps.length}?</span>` : ''}
                                         </div>
@@ -1136,6 +1241,16 @@ window.showDisciplineModal = function (idx) {
         </tr>
     `).join('');
 
+    const locViolationRows = (calc.locationViolations || []).map((v, i) => `
+        <tr style="border-bottom:1px solid #f1f5f9; background:${v.isExcused ? '#f0fdf4' : '#fef2f2'};">
+            <td style="padding:6px 8px;"><b>${v.dateStr}</b> (${v.timeStr} ч.) • ${salEsc(v.typeLabel || 'Извън обекта / Без GPS')}${v.reason ? `<div style="font-size:0.84em; color:#64748b;">${salEsc(v.reason)}</div>` : ''}</td>
+            <td style="padding:6px 8px;">${v.isExcused ? `🕊️ Оправдано (${salEsc(v.excuseNote)})` : '🔴 Нарушение (-15 т., без тол.)'}</td>
+            <td style="padding:6px 8px; text-align:right;">
+                ${isViewer ? '' : `<button type="button" onclick="toggleDiscLocationExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${v.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${v.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
+            </td>
+        </tr>
+    `).join('');
+
     const audit3sViolationRows = (calc.audit3sViolations || []).map((v, i) => `
         <tr style="border-bottom:1px solid #f1f5f9; background:${v.isExcused ? '#f0fdf4' : '#fef2f2'};">
             <td style="padding:6px 8px;"><b>${salEsc(v.dateStr || '')}</b> • 🚫 ${salEsc(v.note || '')}</td>
@@ -1181,6 +1296,10 @@ window.showDisciplineModal = function (idx) {
                         <div style="font-weight:900; color:#ea580c;">${calc.unexcusedMissingCount} (тол. 2) ➔ -${calc.missingPointsDeducted} т.</div>
                     </div>
                     <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
+                        <div style="font-size:0.75em; color:#991b1b; font-weight:700;">📍 Извън обекта / Без GPS</div>
+                        <div style="font-weight:900; color:#b91c1c;">${calc.unexcusedLocationCount} (тол. 0) ➔ -${calc.locationPointsDeducted} т.</div>
+                    </div>
+                    <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#991b1b; font-weight:700;">🗑️ Брак / Грешки / Адм.</div>
                         <div style="font-weight:900; color:#b91c1c;">-${calc.wrongReportPointsDeducted + calc.scrapPointsDeducted + calc.adminPointsDeducted} т.</div>
                     </div>
@@ -1205,6 +1324,11 @@ window.showDisciplineModal = function (idx) {
                 <div style="font-weight:800; color:#334155; margin:8px 0 4px;">⏱️ Закъснения след 08:00 ч. (${calc.lates.length}):</div>
                 <table style="width:100%; border-collapse:collapse; margin-bottom:10px; border:1px solid #e2e8f0;">
                     <tbody>${latesRows || '<tr><td style="padding:8px; color:#15803d;">Няма закъснения</td></tr>'}</tbody>
+                </table>
+
+                <div style="font-weight:800; color:#334155; margin:8px 0 4px;">📍 Чекирания извън обекта / без GPS (вкл. преди 08:00 ч.) (${(calc.locationViolations || []).length}):</div>
+                <table style="width:100%; border-collapse:collapse; margin-bottom:10px; border:1px solid #e2e8f0;">
+                    <tbody>${locViolationRows || '<tr><td style="padding:8px; color:#15803d;">Всички влизания са в обекта с GPS</td></tr>'}</tbody>
                 </table>
 
                 <div style="font-weight:800; color:#334155; margin:8px 0 4px;">📝 Дни с присъствие без подаден отчет (${calc.missingReports.length}):</div>
@@ -1238,6 +1362,15 @@ window.toggleDiscLateExcused = function (workerIdx, lateIdx) {
     if (!l) return;
     l.isExcused = !l.isExcused;
     l.excuseNote = l.isExcused ? 'Оправдано' : '';
+    recomputeWorkerCalculations(workerIdx);
+    showDisciplineModal(workerIdx);
+};
+
+window.toggleDiscLocationExcused = function (workerIdx, locIdx) {
+    const v = salaryCalculations[workerIdx]?.locationViolations?.[locIdx];
+    if (!v) return;
+    v.isExcused = !v.isExcused;
+    v.excuseNote = v.isExcused ? 'Оправдано' : '';
     recomputeWorkerCalculations(workerIdx);
     showDisciplineModal(workerIdx);
 };
@@ -1602,7 +1735,7 @@ window.showWorkerPaySlip = function (index) {
                         <td style="padding:7px 8px; text-align:right; font-weight:800; color:#15803d;">+${c.eur3sTotal.toFixed(2)} €</td>
                     </tr>
                     <tr style="border-bottom:1px solid #e2e8f0;">
-                        <td style="padding:7px 8px;">⚖️ Компонент 2: <b>Дисциплина (60%)</b><br><span style="font-size:0.85em; color:#64748b;">Закъснения: -${c.latePointsDeducted}т. • Без отчет: -${c.missingPointsDeducted}т. • Грешки/Брак/Адм.: -${c.wrongReportPointsDeducted + c.scrapPointsDeducted + c.adminPointsDeducted}т.</span></td>
+                        <td style="padding:7px 8px;">⚖️ Компонент 2: <b>Дисциплина (60%)</b><br><span style="font-size:0.85em; color:#64748b;">Закъснения: -${c.latePointsDeducted}т. • Извън/Без GPS: -${c.locationPointsDeducted}т. • Без отчет: -${c.missingPointsDeducted}т. • Грешки/Брак/Адм.: -${c.wrongReportPointsDeducted + c.scrapPointsDeducted + c.adminPointsDeducted}т.</span></td>
                         <td style="padding:7px 8px; text-align:center;"><b>${c.disciplinePoints}/100 т.</b></td>
                         <td style="padding:7px 8px; text-align:right; font-weight:800; color:#15803d;">+${c.eurDiscipline.toFixed(2)} €</td>
                     </tr>
@@ -1733,6 +1866,7 @@ window.exportSalariesToExcel = function () {
         "3S Премия (€)": c.eur3sTotal,
         "Дисциплина (от 100)": c.disciplinePoints,
         "Закъснения (бр.)": c.lateCount,
+        "Извън обекта / Без GPS (бр.)": c.unexcusedLocationCount,
         "Непопълнени отчети": c.missingReportCount,
         "Брак по вина (бр.)": c.operatorScrapCount,
         "Дисциплина Премия (€)": c.eurDiscipline,
@@ -1846,13 +1980,16 @@ window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова'
                     disciplinePoints: c.disciplinePoints,
                     eurDiscipline: c.eurDiscipline,
                     latePointsDeducted: c.latePointsDeducted,
+                    locationPointsDeducted: c.locationPointsDeducted,
                     missingPointsDeducted: c.missingPointsDeducted,
                     wrongReportPointsDeducted: c.wrongReportPointsDeducted,
                     scrapPointsDeducted: c.scrapPointsDeducted,
                     adminPointsDeducted: c.adminPointsDeducted,
                     unexcusedLateCount: c.unexcusedLateCount,
                     excusedLateCount: c.excusedLateCount,
+                    unexcusedLocationCount: c.unexcusedLocationCount,
                     lates: c.lates || [],
+                    locationViolations: c.locationViolations || [],
                     missingReports: c.missingReports || [],
                     wrongReports: c.wrongReports || [],
                     scrapFaultMap: scrapFaultMap,

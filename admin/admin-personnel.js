@@ -524,10 +524,13 @@ async function loadWorkerAttendance() {
         let html = '';
         data.forEach(item => {
             let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(item['Време']); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
-            let rowStyle = ''; if (isLate || (item['Бележка'] && item['Бележка'].includes('ИЗВЪН ОБЕКТА'))) rowStyle = 'background-color: #fef2f2; border-left: 4px solid #ef4444'; else if (item['Действие'] === 'Авто излизане') rowStyle = 'background-color: #fffbeb; border-left: 4px solid #f59e0b';
+            let noteText = String(item['Бележка'] || '');
+            let locText = String(item['Локация'] || '').toLowerCase();
+            let hasLocOrGpsIssue = noteText.includes('ИЗВЪН ОБЕКТА') || noteText.includes('ЛИПСВА') || noteText.includes('GPS') || noteText.includes('ОБХВАТ') || noteText.includes('НЕПРАВИЛНО') || locText.includes('отказан') || locText.includes('обхват') || locText.includes('таймаут');
+            let rowStyle = ''; if (isLate || hasLocOrGpsIssue) rowStyle = 'background-color: #fef2f2; border-left: 4px solid #ef4444'; else if (item['Действие'] === 'Авто излизане') rowStyle = 'background-color: #fffbeb; border-left: 4px solid #f59e0b';
             let timeStr = item['Време'] ? new Date(item['Време']).toLocaleString('bg-BG') : ''; let actionHtml = item['Действие'];
             if (actionHtml === 'Влизане') actionHtml = `<span style="color:#15803d; font-weight:800;">🟢 Влизане</span>`; if (actionHtml === 'Излизане') actionHtml = `<span style="color:#b91c1c; font-weight:800;">🔴 Излизане</span>`; if (actionHtml === 'Авто излизане') actionHtml = `<span style="color:#b45309; font-weight:800;">🕒 Авто излизане</span>`;
-            let noteHtml = item['Бележка'] || ''; if (noteHtml.includes('ИЗВЪН ОБЕКТА')) noteHtml = `⚠️ <b style="color:#dc2626;">${noteHtml}</b>`; let locHtml = item['Локация'] || '';
+            let noteHtml = noteText; if (hasLocOrGpsIssue && noteHtml) noteHtml = `<b style="color:#dc2626;">${noteHtml}</b>`; let locHtml = item['Локация'] || '';
             if (locHtml.includes(',')) { 
                 let m = locHtml.match(/([0-9]+\.[0-9]+)\s*,\s*([0-9]+\.[0-9]+)/);
                 let coords = m ? `${m[1]},${m[2]}` : locHtml.replace(/\s/g, ''); 
