@@ -15,7 +15,7 @@ window.isViewerMode = function () {
 };
 
 window.canViewFinance = function () {
-    return !window.isViewerMode();
+    return true;
 };
 
 window.isFinanceUnlocked = function () {
