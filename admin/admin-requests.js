@@ -98,6 +98,17 @@ function playNotificationChime() {
     }
 }
 
+function formatTransitAuditSummary(obj) {
+    if (!obj) return 'потвърди транзит';
+    const transitCount = (obj.transit_qty !== undefined && obj.transit_qty !== null)
+        ? obj.transit_qty
+        : (obj.missing_qty !== undefined && obj.missing_qty !== null ? obj.missing_qty : '');
+    if (obj.upstream_confirmed_qty !== undefined && obj.upstream_expected_qty !== undefined) {
+        return `потвърди ${obj.upstream_confirmed_qty} от ${obj.upstream_expected_qty} бр. (${transitCount} бр. транзит)`;
+    }
+    return `потвърди 0 бр. налични (транзит${transitCount !== '' ? ': ' + transitCount + ' бр.' : ''})`;
+}
+
 function showAdminRequestToast(req) {
     if (!req) return;
     let toastContainer = document.getElementById('adminToastContainer');
@@ -148,7 +159,7 @@ function showAdminRequestToast(req) {
                     Детайл: <span style="color:#0284c7;">${req.part_name}</span> (липсват <b>${parsedObj.missing_qty} бр.</b>)
                 </div>
                 <div style="font-size:0.82em; color:#166534; background:#f0fdf4; padding:4px 8px; border-radius:6px; border:1px solid #bbf7d0;">
-                    👉 Оп. ${parsedObj.upstream_op_num || ''} потвърди 0 бр. налични (транзит). Сигнал за доотчитане към <b>${parsedObj.target_machine}</b> (Оп. ${parsedObj.target_op_num || ''} ${parsedObj.target_op_name || ''}).
+                    👉 Оп. ${parsedObj.upstream_op_num || ''} ${formatTransitAuditSummary(parsedObj)}. Сигнал за доотчитане към <b>${parsedObj.target_machine}</b> (Оп. ${parsedObj.target_op_num || ''} ${parsedObj.target_op_name || ''}).
                 </div>
             `;
         } else if (parsedObj.phase === 'over_reporting_detected') {
@@ -360,7 +371,7 @@ function updatePlanningBadgesAndBanner() {
                 if (tObj.phase === 'spot_audit_pending') {
                     summaryText = `В ${dateStr} ч. <b>${first.operator || 'Оператор'}</b> отчете <b>${tObj.reported_qty} бр.</b> за <span style="color:#0284c7; font-weight:800;">${first.part_name}</span> (Оп. ${tObj.reported_by_op_num || ''}) ➔ <b style="color:#c2410c;">дефицит -${tObj.missing_qty} бр.</b>! Стартирана експресна ревизия на Оп. ${tObj.upstream_op_num || ''} (${tObj.upstream_machine || ''})`;
                 } else if (tObj.phase === 'reconciliation_cascade') {
-                    summaryText = `В ${dateStr} ч. ревизията на Оп. ${tObj.upstream_op_num || ''} потвърди 0 бр. (транзит) ➔ <b style="color:#15803d;">Чака се доотчитане на ${tObj.missing_qty} бр.</b> от <b style="color:#0369a1;">${tObj.target_machine}</b> (Оп. ${tObj.target_op_num || ''} ${tObj.target_op_name || ''})`;
+                    summaryText = `В ${dateStr} ч. ревизията на Оп. ${tObj.upstream_op_num || ''} ${formatTransitAuditSummary(tObj)} ➔ <b style="color:#15803d;">Чака се доотчитане на ${tObj.missing_qty} бр.</b> от <b style="color:#0369a1;">${tObj.target_machine}</b> (Оп. ${tObj.target_op_num || ''} ${tObj.target_op_name || ''})`;
                 } else if (tObj.phase === 'over_reporting_detected') {
                     summaryText = `🚨 В ${dateStr} ч. Оп. ${tObj.upstream_op_num || ''} потвърди наличност ➔ <b style="color:#dc2626;">Грешка в отчет на Оп. ${tObj.reported_by_op_num || ''} за ${first.part_name}</b> (надписани ${tObj.missing_qty} бр. / чужд кашон)`;
                 } else {
@@ -530,20 +541,40 @@ function renderMaterialRequestsList() {
 
         let targetDetailHtml = '';
         if (isDiscrepancy) {
-            const missingTargetDesc = tPart ? `от детайл <b>${tPart}</b> (${tOpName || tMachine})` : `на предходната Оп. ${tOpNum} (${tOpName})`;
-            const prevQtyVal = (targetObj && targetObj.prev_qty !== undefined && targetObj.prev_qty !== null && targetObj.prev_qty !== '') 
-                ? targetObj.prev_qty 
-                : (targetObj && targetObj.missing_qty && targetObj.reported_qty ? Math.max(0, targetObj.reported_qty - targetObj.missing_qty) : 0);
-            const opNumTxt = (targetObj && targetObj.reported_by_op_num ? `Оп. ${targetObj.reported_by_op_num} - ` : '');
+            if (targetObj && targetObj.phase === 'reconciliation_cascade') {
+                targetDetailHtml = `
+                    <div style="background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #166534; line-height: 1.5;">
+                        🔄 <b>Каскадно доотчитане:</b> Ревизията на <b>Оп. ${targetObj.upstream_op_num || ''} (${targetObj.upstream_machine || ''})</b> ${formatTransitAuditSummary(targetObj)}.<br>
+                        Очаква се доотчитане на <b>${targetObj.missing_qty} бр.</b> на работно място <b>${tMachine}</b> (Оп. ${tOpNum || ''} ${tOpName || ''}).
+                    </div>
+                `;
+            } else if (targetObj && targetObj.phase === 'over_reporting_detected') {
+                targetDetailHtml = `
+                    <div style="background: #fef2f2; border: 1.5px solid #fecaca; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #991b1b; line-height: 1.5;">
+                        🚨 <b>Потвърдено надписване:</b> На <b>Оп. ${targetObj.upstream_op_num || ''} (${targetObj.upstream_machine || ''})</b> са преброени физически <b>${targetObj.upstream_confirmed_qty ?? ''} бр.</b> (очаквани ${targetObj.upstream_expected_qty ?? ''} бр.).<br>
+                        Отчетените <b>${targetObj.reported_qty} бр.</b> на <b>Оп. ${targetObj.reported_by_op_num || ''} (${targetObj.reported_by_op_name || req.op_name})</b> превишават наличността с <b>${targetObj.missing_qty} бр.</b>
+                    </div>
+                `;
+            } else {
+                const missingTargetDesc = tPart ? `от детайл <b>${tPart}</b> (${tOpName || tMachine})` : `на предходната Оп. ${tOpNum} (${tOpName})`;
+                const prevQtyVal = (targetObj && targetObj.prev_qty !== undefined && targetObj.prev_qty !== null && targetObj.prev_qty !== '')
+                    ? targetObj.prev_qty
+                    : (targetObj && targetObj.missing_qty && targetObj.reported_qty ? Math.max(0, targetObj.reported_qty - targetObj.missing_qty) : 0);
+                const opNumTxt = (targetObj && targetObj.reported_by_op_num ? `Оп. ${targetObj.reported_by_op_num} - ` : '');
+                const bufferNoteHtml = (targetObj && targetObj.phase === 'spot_audit_pending' && targetObj.upstream_expected_qty !== undefined && targetObj.upstream_expected_qty !== null)
+                    ? `<div style="margin-top:4px; font-size:0.84em; color:#6b21a8;">🔍 Очакван буфер на <b>Оп. ${targetObj.upstream_op_num || ''} (${targetObj.upstream_machine || tMachine})</b>: <b>${targetObj.upstream_expected_qty} бр.</b></div>`
+                    : '';
 
-            targetDetailHtml = `
-                <div style="background: #fff7ed; border: 1.5px solid #fed7aa; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #9a3412; line-height: 1.5;">
-                    👉 <b>Разминаване в наличността:</b> За детайл <b>${req.part_name}</b> (${opNumTxt}${req.op_name}) са отчетени <b>${targetObj.reported_qty} бр.</b>, но в системата ${missingTargetDesc} има само <b>${prevQtyVal} бр.</b> (липсват <b>${targetObj.missing_qty} бр.</b>)!<br>
-                    Работно място / Направление: <b>${tMachine}</b> &bull; Засегнат: <b>${targetObj.target_operator || 'колега / склад'}</b>
-                    ${(targetObj.intermediate_machine && targetObj.intermediate_machine !== tMachine) ? `<div style="margin-top:4px; font-size:0.82em; color:#64748b;">ℹ️ Транзитно работно място: <b>${targetObj.intermediate_machine}</b> (${targetObj.intermediate_part || ''}${targetObj.intermediate_op_num ? ' / Оп. ' + targetObj.intermediate_op_num : ''})</div>` : ''}
-                    ${(targetObj.chain && targetObj.chain.length > 0) ? `<div style="margin-top:6px; font-size:0.82em; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:4px 8px; border-radius:6px;">🔗 <b>Верига назад:</b> ${targetObj.chain.join(' ⬅️ ')}</div>` : ''}
-                </div>
-            `;
+                targetDetailHtml = `
+                    <div style="background: #fff7ed; border: 1.5px solid #fed7aa; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #9a3412; line-height: 1.5;">
+                        👉 <b>Разминаване в наличността:</b> За детайл <b>${req.part_name}</b> (${opNumTxt}${req.op_name}) са отчетени <b>${targetObj.reported_qty} бр.</b>, но предходната наличност беше само <b>${prevQtyVal} бр.</b> (липсват <b>${targetObj.missing_qty} бр.</b> ${missingTargetDesc})!<br>
+                        Работно място / Направление: <b>${tMachine}</b> &bull; Засегнат: <b>${targetObj.target_operator || 'колега / склад'}</b>
+                        ${bufferNoteHtml}
+                        ${(targetObj.intermediate_machine && targetObj.intermediate_machine !== tMachine) ? `<div style="margin-top:4px; font-size:0.82em; color:#64748b;">ℹ️ Транзитно работно място: <b>${targetObj.intermediate_machine}</b> (${targetObj.intermediate_part || ''}${targetObj.intermediate_op_num ? ' / Оп. ' + targetObj.intermediate_op_num : ''})</div>` : ''}
+                        ${(targetObj.chain && targetObj.chain.length > 0) ? `<div style="margin-top:6px; font-size:0.82em; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:4px 8px; border-radius:6px;">🔗 <b>Верига назад:</b> ${targetObj.chain.join(' ⬅️ ')}</div>` : ''}
+                    </div>
+                `;
+            }
         } else if (tMachine && tMachine !== 'Склад' && tMachine !== 'Склад Материали') {
             targetDetailHtml = `
                 <div style="background: #eff6ff; border: 1.5px solid #bfdbfe; border-radius: 8px; padding: 8px 12px; font-size: 0.88em; color: #1e40af; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
@@ -801,19 +832,33 @@ function initAdminSpotAuditRealtime() {
                     });
                 } else if (newRow.status === 'TRANSIT_CONFIRMED') {
                     if (typeof playNotificationChime === 'function') playNotificationChime();
+                    let tNotes = {};
+                    try { tNotes = JSON.parse(newRow.notes || '{}'); } catch(e) {}
+                    const expQ = parseFloat(newRow.expected_qty) || 0;
+                    const repQ = parseFloat(newRow.reported_qty) || 0;
+                    const remDiff = parseFloat(newRow.difference_qty) || 0;
+                    const transitQ = (tNotes && tNotes.transit_qty !== undefined) ? tNotes.transit_qty : Math.max(0, expQ - repQ);
+                    const extraWarnHtml = remDiff < 0
+                        ? `<div style="font-size:0.88em; color:#b45309; font-weight:700; margin-top:6px;">⚠️ Допълнителна липса пред машината: ${remDiff} бр.</div>`
+                        : '';
+                    const overWarnHtml = (tNotes && tNotes.over_reported_qty > 0)
+                        ? `<div style="font-size:0.88em; color:#b91c1c; font-weight:700; margin-top:4px;">🚨 Надписани бройки на следваща операция: ${tNotes.over_reported_qty} бр.</div>`
+                        : '';
                     Swal.fire({
                         title: '🟢 Потвърден транзит на детайли!',
                         html: `
                             <div style="font-size:1.02em; line-height:1.5; color:#1e293b; text-align:left; background:#f0fdf4; border:1.5px solid #86efac; border-radius:10px; padding:14px; margin-top:8px;">
-                                <div>👷 <b>Работник:</b> <span style="color:#15803d; font-weight:800; font-size:1.1em;">${newRow.worker_name || 'ОПЕРАТОР'}</span> (няма грешка на това работно място)</div>
+                                <div>👷 <b>Работник:</b> <span style="color:#15803d; font-weight:800; font-size:1.1em;">${newRow.worker_name || 'ОПЕРАТОР'}</span></div>
                                 <div>🏭 <b>Работно място:</b> <b>${newRow.target_machine}</b></div>
                                 <div>📦 <b>Детайл:</b> <b>${newRow.part_code}</b> (${newRow.operation})</div>
                                 <hr style="border:none; border-top:1px dashed #86efac; margin:10px 0;">
                                 <div style="font-size:1.02em; color:#166534; font-weight:800;">
-                                    ✅ Проверката потвърди: бройките са изработени тук и са преминали транзит напред!
+                                    ✅ Преброени <b>${repQ} бр.</b> при очаквани <b>${expQ} бр.</b> ➔ потвърден транзит за <b>${transitQ} бр.</b>!
                                 </div>
+                                ${extraWarnHtml}
+                                ${overWarnHtml}
                                 <div style="font-size:0.86em; color:#64748b; margin-top:6px;">
-                                    Няма разминаване на Оп. ${newRow.operation}. Системата насочи известието за доотчитане към следващите операции.
+                                    Системата насочи известието за доотчитане на ${transitQ} бр. към следващите операции по веригата.
                                 </div>
                             </div>
                         `,
@@ -968,8 +1013,8 @@ async function loadAdminSpotAuditHistory() {
 
 function updateAdminAuditBadges() {
     let pending = adminSpotAuditsCache.filter(a => a.status === 'PENDING').length;
-    let diff = adminSpotAuditsCache.filter(a => a.status === 'DISCREPANCY').length;
-    let match = adminSpotAuditsCache.filter(a => a.status === 'MATCH').length;
+    let diff = adminSpotAuditsCache.filter(a => a.status === 'DISCREPANCY' || (a.status === 'TRANSIT_CONFIRMED' && parseFloat(a.difference_qty) < 0)).length;
+    let match = adminSpotAuditsCache.filter(a => a.status === 'MATCH' || (a.status === 'TRANSIT_CONFIRMED' && !(parseFloat(a.difference_qty) < 0))).length;
     let total = adminSpotAuditsCache.length;
 
     const elTotal = document.getElementById('countAdminAuditAll');
@@ -1001,8 +1046,8 @@ function renderAdminSpotAuditTable() {
 
     let list = adminSpotAuditsCache;
     if (currentAdminAuditFilter === 'pending') list = list.filter(a => a.status === 'PENDING');
-    else if (currentAdminAuditFilter === 'diff') list = list.filter(a => a.status === 'DISCREPANCY');
-    else if (currentAdminAuditFilter === 'match') list = list.filter(a => a.status === 'MATCH');
+    else if (currentAdminAuditFilter === 'diff') list = list.filter(a => a.status === 'DISCREPANCY' || (a.status === 'TRANSIT_CONFIRMED' && parseFloat(a.difference_qty) < 0));
+    else if (currentAdminAuditFilter === 'match') list = list.filter(a => a.status === 'MATCH' || (a.status === 'TRANSIT_CONFIRMED' && !(parseFloat(a.difference_qty) < 0)));
 
     if (list.length === 0) {
         wrap.innerHTML = `<div style="text-align:center; color:#94a3b8; padding:40px; font-weight:700;">Няма намерени записи в дневника.</div>`;
@@ -1026,9 +1071,15 @@ function renderAdminSpotAuditTable() {
             reportedText = `<b>${a.reported_qty} бр.</b>`;
             diffText = `<span style="color:#16a34a; font-weight:800;">0 бр.</span>`;
         } else if (a.status === 'TRANSIT_CONFIRMED') {
+            let aNotes = {};
+            try { aNotes = JSON.parse(a.notes || '{}'); } catch(e) {}
+            let diffVal = parseFloat(a.difference_qty) || 0;
+            let transitMoved = (aNotes && aNotes.transit_qty !== undefined) ? aNotes.transit_qty : Math.max(0, (parseFloat(a.expected_qty) || 0) - (parseFloat(a.reported_qty) || 0));
             statusHtml = `<span style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0; padding:3px 8px; border-radius:6px; font-size:0.82em; font-weight:800;">🟢 Потвърден транзит</span>`;
             reportedText = `<b>${a.reported_qty} бр.</b>`;
-            diffText = `<span style="color:#16a34a; font-weight:800;">Транзит (Няма детайли)</span>`;
+            diffText = diffVal < 0
+                ? `<span style="color:#d97706; font-weight:800;">Транзит ${transitMoved} бр. / Липса ${diffVal} бр.</span>`
+                : `<span style="color:#16a34a; font-weight:800;">Транзит (${transitMoved} бр.)</span>`;
         } else if (a.status === 'DISCREPANCY') {
             let diffVal = parseFloat(a.difference_qty) || 0;
             let diffSign = diffVal > 0 ? '+' : '';

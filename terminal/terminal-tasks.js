@@ -3048,10 +3048,13 @@ async function checkTerminalAndonAlerts() {
         if (tObj && tObj.type === 'discrepancy') {
             let bodyText = '';
             if (tObj.phase === 'reconciliation_cascade') {
+                const countDetail = (tObj.upstream_confirmed_qty !== undefined && tObj.upstream_expected_qty !== undefined)
+                    ? ` (преброени ${tObj.upstream_confirmed_qty} от ${tObj.upstream_expected_qty} бр.)`
+                    : '';
                 bodyText = `
-                    🔍 <b>Ревизията на предходна операция (Оп. ${tObj.upstream_op_num || 10}) потвърди транзит на детайлите!</b>
+                    🔍 <b>Ревизията на предходна операция (Оп. ${tObj.upstream_op_num || 10}) потвърди транзит на детайлите${countDetail}!</b>
                     <br>
-                    По веригата за детайл <b style="color:#0369a1;">${targetPart}</b> липсва отчет от вашата операция (<b>${targetOpNum ? 'Оп. ' + targetOpNum + ' - ' : ''}${targetOpName}</b>) за <b style="color:#c2410c;">${tObj.missing_qty || 10} бр.</b>
+                    По веригата за детайл <b style="color:#0369a1;">${targetPart}</b> липсва отчет от вашата операция (<b>${targetOpNum ? 'Оп. ' + targetOpNum + ' - ' : ''}${targetOpName}</b>) за <b style="color:#c2410c;">${tObj.missing_qty || 1} бр.</b>
                     <br><br>
                     👉 <b>Към вас:</b> Моля, ако сте изработили бройките, натиснете зеления бутон долу за автоматично доотчитане на вашата операция и отпушване на веригата!
                 `;

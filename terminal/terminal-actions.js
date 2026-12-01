@@ -767,10 +767,12 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
                         reported_op_name: taskData.op,
                         reported_qty: val,
                         reported_machine: (currentMachine && currentMachine !== 'ВСИЧКИ') ? currentMachine : (taskData.machine || 'Обща'),
+                        prev_op_stock: prevStock,
                         missing_qty: missingQty,
                         upstream_op_num: rootOrigin.anomaly.upstreamOp.opNum,
                         upstream_op_name: rootOrigin.anomaly.upstreamOp.opName,
                         upstream_machine: rootOrigin.anomaly.upstreamOp.machine,
+                        upstream_expected_qty: rootOrigin.anomaly.upstreamOp.availStock,
                         intermediate_ops: rootOrigin.intermediateOps
                     })
                 };
@@ -857,7 +859,8 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
                 is_prev_op: isPrevOp,
                 reported_by_part: taskData.name,
                 reported_qty: val,
-                prev_qty: (rootOrigin && rootOrigin.isAnomaly) ? (rootOrigin.anomaly.upstreamOp.reportedQty || rootOrigin.anomaly.upstreamOp.availStock || 0) : prevStock,
+                prev_qty: prevStock,
+                upstream_expected_qty: (rootOrigin && rootOrigin.isAnomaly) ? (rootOrigin.anomaly.upstreamOp.availStock || 0) : null,
                 missing_qty: missingQty,
                 reported_by_operator: currentOperator,
                 reported_by_op_num: taskData.opNum,

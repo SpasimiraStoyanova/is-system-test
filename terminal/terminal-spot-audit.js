@@ -153,6 +153,22 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
             createdTime = d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
         } catch(e) {}
 
+        let deficitReasonHtml = '';
+        try {
+            const aNotes = JSON.parse(audit.notes || '{}');
+            if (aNotes && aNotes.type === 'auto_deficit_check') {
+                const repOp = aNotes.reported_op_num
+                    ? `Оп. ${escapeAuditHtml(aNotes.reported_op_num)}${aNotes.reported_op_name ? ' (' + escapeAuditHtml(aNotes.reported_op_name) + ')' : ''}`
+                    : escapeAuditHtml(aNotes.reported_op_name || 'следваща операция');
+                const missTxt = parseFloat(aNotes.missing_qty) || 1;
+                deficitReasonHtml = `
+                    <div style="margin-top: 8px; padding: 7px 10px; border-radius: 8px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; font-size: 0.86em; font-weight: 700;">
+                        🔄 Автоматична проверка за дефицит (<b>-${missTxt} бр.</b> при <b>${repOp}</b>): пребройте колко физически бройки са останали пред машината.
+                    </div>
+                `;
+            }
+        } catch(e) {}
+
         html += `
             <div class="spot-audit-card" id="spot_card_${audit.id}" style="
                 background: linear-gradient(135deg, #fdf4ff 0%, #fae8ff 100%);
@@ -201,6 +217,7 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
                     <div style="font-size: 1.15em; font-weight: 900; color: #1e293b;">
                         📦 Детайл: <span style="color: #7e22ce;">${escapeAuditHtml(audit.part_code)}</span>
                     </div>
+                    ${deficitReasonHtml}
                 </div>
 
                 <div style="background: #fdf4ff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; color: #6b21a8; font-size: 0.88em; font-weight: 600;">
@@ -401,6 +418,32 @@ async function submitSpotAuditCustom(auditId, expectedQty) {
     await submitSpotAuditResponse(auditId, expectedQty, val);
 }
 
+/**
+ * Оценява резултат от автоматична ревизия за дефицит ("Скачени съдове"),
+ * включително при частичен остатък (напр. 8 от 9 при дефицит 1 бр.).
+ */
+function evaluateAutoDeficitAudit(expectedQty, missingQty, reportedQty) {
+    const exp = Math.max(0, parseFloat(expectedQty) || 0);
+    const miss = Math.max(0, parseFloat(missingQty) || 0);
+    const rep = Math.max(0, parseFloat(reportedQty) || 0);
+
+    const transitQty = Math.max(0, Math.min(miss, exp - rep));
+    const overReportedQty = Math.max(0, miss - transitQty);
+    const expectedRemainingAfterTransit = Math.max(0, exp - transitQty);
+    const remainingDiff = rep - expectedRemainingAfterTransit;
+
+    return {
+        expectedQty: exp,
+        missingQty: miss,
+        reportedQty: rep,
+        transitQty,
+        overReportedQty,
+        expectedRemainingAfterTransit,
+        remainingDiff,
+        hasTransit: transitQty > 0
+    };
+}
+
 async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
     let diff = reportedQty - expectedQty;
     let isDiscrepancy = (diff !== 0);
@@ -444,43 +487,64 @@ async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
         const isAutoDeficit = (auditNotes && auditNotes.type === 'auto_deficit_check');
         let status = isDiscrepancy ? 'DISCREPANCY' : 'MATCH';
         let diffQtyForSave = diff;
+        let evalRes = null;
 
-        if (isAutoDeficit && reportedQty === 0) {
-            // При ревизия за дефицит, 0 бр. означава, че бройките са преминали транзит!
-            // Това НЕ Е черна точка за Оп. 10, а потвърждение, че детайлите са предадени напред,
-            // а грешката е в пропуснатия отчет на междинните операции (Оп. 20 / Оп. 30).
-            status = 'TRANSIT_CONFIRMED';
-            diffQtyForSave = 0;
+        if (isAutoDeficit) {
+            evalRes = evaluateAutoDeficitAudit(expectedQty, auditNotes.missing_qty, reportedQty);
+            if (evalRes.hasTransit) {
+                // Поне част от липсващите бройки физически са напуснали машината без отчет (транзит)
+                status = 'TRANSIT_CONFIRMED';
+                diffQtyForSave = evalRes.remainingDiff;
+            }
+            auditNotes = {
+                ...auditNotes,
+                expected_qty: evalRes.expectedQty,
+                confirmed_qty: evalRes.reportedQty,
+                transit_qty: evalRes.transitQty,
+                over_reported_qty: evalRes.overReportedQty,
+                remaining_diff: evalRes.remainingDiff
+            };
+        }
+
+        const updatePayload = {
+            reported_qty: reportedQty,
+            difference_qty: diffQtyForSave,
+            status: status,
+            worker_name: worker,
+            answered_at: nowIso
+        };
+        if (isAutoDeficit) {
+            updatePayload.notes = JSON.stringify(auditNotes);
         }
 
         const { error } = await client
             .from('spot_audits')
-            .update({
-                reported_qty: reportedQty,
-                difference_qty: diffQtyForSave,
-                status: status,
-                worker_name: worker,
-                answered_at: nowIso
-            })
+            .update(updatePayload)
             .eq('id', auditId);
 
         if (error) throw error;
 
         // Автоматична обработка при ревизия за дефицит
         if (isAutoDeficit) {
-            await handleAutoDeficitAuditResult(targetAudit, auditNotes, reportedQty, worker);
+            await handleAutoDeficitAuditResult(targetAudit, auditNotes, reportedQty, worker, evalRes);
         }
 
         window.pendingBlockingSpotAudit = null;
 
         if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
 
-        if (status === 'TRANSIT_CONFIRMED') {
+        if (status === 'TRANSIT_CONFIRMED' && evalRes) {
+            const remTxt = evalRes.remainingDiff < 0
+                ? `<br><span style="color:#d97706; font-size:0.9em;">⚠️ Допълнителна липса пред машината: ${evalRes.remainingDiff} бр. (докладвано към Админ).</span>`
+                : '';
+            const overTxt = evalRes.overReportedQty > 0
+                ? `<br><span style="color:#dc2626; font-size:0.9em;">⚠️ Оставащите ${evalRes.overReportedQty} бр. са отбелязани като надписани на следващата операция.</span>`
+                : '';
             await Swal.fire({
                 icon: 'info',
                 title: '🟢 Потвърден транзит!',
-                html: `Потвърдихте, че детайлите не са пред машината.<br><b style="color:#16a34a; font-size:1.05em;">Нямате грешка в отчитането!</b><br><br><span style="color:#475569; font-size:0.9em;">Системата прехвърля доотчитането към следващите операции по веригата.</span>`,
-                timer: 3000,
+                html: `Отчетени <b>${evalRes.reportedQty} бр.</b> при очаквани <b>${evalRes.expectedQty} бр.</b> — потвърден транзит за <b style="color:#16a34a;">${evalRes.transitQty} бр.</b><br><b style="color:#16a34a; font-size:1.02em;">Нямате грешка за преминалите бройки!</b>${remTxt}${overTxt}<br><br><span style="color:#475569; font-size:0.9em;">Системата прехвърля доотчитането за ${evalRes.transitQty} бр. към следващите операции по веригата.</span>`,
+                timer: 3500,
                 showConfirmButton: false
             });
         } else {
@@ -535,10 +599,14 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(checkPendingSpotAudits, 25000);
 });
 
-async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, worker) {
+async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, worker, evalRes = null) {
     try {
         const partName = auditNotes.reported_part || (audit && audit.part_code);
-        const missingQty = parseFloat(auditNotes.missing_qty) || 0;
+        const rawMissingQty = parseFloat(auditNotes.missing_qty) || 0;
+        const expectedQty = (audit && audit.expected_qty !== undefined && audit.expected_qty !== null)
+            ? (parseFloat(audit.expected_qty) || 0)
+            : (parseFloat(auditNotes.upstream_expected_qty) || 0);
+        const evaluation = evalRes || evaluateAutoDeficitAudit(expectedQty, rawMissingQty, reportedQty);
         const intermediateOps = auditNotes.intermediate_ops || [];
         const upstreamOpNum = auditNotes.upstream_op_num;
         const upstreamOpName = auditNotes.upstream_op_name;
@@ -547,12 +615,10 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
         const reportedOpName = auditNotes.reported_op_name;
         const reportedMachine = auditNotes.reported_machine;
 
-        if (reportedQty === 0) {
-            // СЛУЧАЙ А: Работникът на Оп. 10 потвърждава 0 бр. налични (детайлите са преминали транзит!)
-            // ВАЖНО: Не пипаме ръчно inventory на Оп. 10, защото когато Оп. 20 доотчете своите 10 бр.,
-            // тригерът в базата автоматично ще извади 10 бр. от Оп. 10 (10 - 10 = 0) и всичко ще се изравни точно!
-
-            // Насочваме каскадата към първата междинна операция (напр. Оп. 20 Пудрене 2)
+        if (evaluation.hasTransit) {
+            // СЛУЧАЙ А: Физически липсват бройки пред предходната операция с буфер (пълен или частичен транзит!)
+            // Не пипаме ръчно inventory на upstream операцията: при каскадно доотчитане тригерът ще извади точните бройки.
+            const cascadeQty = evaluation.transitQty;
             if (intermediateOps.length > 0) {
                 const nextOp = intermediateOps[0];
                 const remainingOps = intermediateOps.slice(1);
@@ -570,12 +636,20 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     phase: 'reconciliation_cascade',
                     reported_by_part: partName,
                     reported_qty: auditNotes.reported_qty,
-                    missing_qty: missingQty,
+                    reported_by_op_num: reportedOpNum,
+                    reported_by_op_name: reportedOpName,
+                    missing_qty: cascadeQty,
+                    original_missing_qty: rawMissingQty,
+                    transit_qty: evaluation.transitQty,
+                    over_reported_qty: evaluation.overReportedQty,
+                    remaining_diff: evaluation.remainingDiff,
                     current_reconcile_op: nextOp,
                     remaining_cascade_ops: remainingOps,
                     upstream_op_num: upstreamOpNum,
                     upstream_op_name: upstreamOpName,
                     upstream_machine: upstreamMachine,
+                    upstream_confirmed_qty: evaluation.reportedQty,
+                    upstream_expected_qty: evaluation.expectedQty,
                     target_part: partName,
                     target_op_num: nextOp.opNum,
                     target_op_name: nextOp.opName,
@@ -584,7 +658,16 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     audit_result: 'TRANSIT_CONFIRMED'
                 };
 
-                const nextReasons = `Разминаване в отчетите: Ревизията на Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди 0 бр. налични (детайлите са преминали транзит). Моля, доотчетете ${missingQty} бр. на Оп. ${nextOp.opNum} (${nextOp.opName}) на ${nextOp.machine}!`;
+                const extraWarnings = [];
+                if (evaluation.overReportedQty > 0) {
+                    extraWarnings.push(`Внимание: ${evaluation.overReportedQty} бр. остават надписани на Оп. ${reportedOpNum} (${reportedOpName})`);
+                }
+                if (evaluation.remainingDiff < 0) {
+                    extraWarnings.push(`Допълнителна липса пред ${upstreamMachine}: ${evaluation.remainingDiff} бр.`);
+                }
+                const extraTxt = extraWarnings.length > 0 ? ` [${extraWarnings.join('; ')}]` : '';
+
+                const nextReasons = `Разминаване в отчетите: Ревизията на Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди ${evaluation.reportedQty} бр. при очаквани ${evaluation.expectedQty} бр. (${cascadeQty} бр. са преминали транзит). Моля, доотчетете ${cascadeQty} бр. на Оп. ${nextOp.opNum} (${nextOp.opName}) на ${nextOp.machine}!${extraTxt}`;
 
                 if (existingReqs && existingReqs.length > 0) {
                     await client
@@ -618,23 +701,25 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                 }
             }
         } else {
-            // СЛУЧАЙ Б: Работникът на Оп. 10 потвърждава, че детайлите са налични пред него!
-            // Грешка при отчитането на Оп. 40 (надписване / грешен кашон)
+            // СЛУЧАЙ Б: Всички очаквани бройки стоят физически пред машината -> грешка/надписване при последния отчет!
             const alertNotes = {
                 type: 'discrepancy',
                 phase: 'over_reporting_detected',
                 reported_by_part: partName,
                 reported_qty: auditNotes.reported_qty,
-                missing_qty: missingQty,
+                reported_by_op_num: reportedOpNum,
+                reported_by_op_name: reportedOpName,
+                missing_qty: rawMissingQty,
                 upstream_op_num: upstreamOpNum,
                 upstream_op_name: upstreamOpName,
                 upstream_machine: upstreamMachine,
-                upstream_confirmed_qty: reportedQty,
+                upstream_confirmed_qty: evaluation.reportedQty,
+                upstream_expected_qty: evaluation.expectedQty,
                 audit_confirmed_by: worker,
                 audit_result: 'STOCK_PRESENT'
             };
 
-            const alertReasons = `🚨 Внимание: Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди физическа наличност от ${reportedQty} бр.! Грешка при отчет на Оп. ${reportedOpNum} (${reportedOpName}) - надписани ${missingQty} бр. Сигнал към Началник смяна.`;
+            const alertReasons = `🚨 Внимание: Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди физическа наличност от ${evaluation.reportedQty} бр. (очаквани ${evaluation.expectedQty} бр.)! Грешка при отчет на Оп. ${reportedOpNum} (${reportedOpName}) - надписани ${rawMissingQty} бр. Сигнал към Началник смяна.`;
 
             const { data: existingReqs } = await client
                 .from('material_requests')
