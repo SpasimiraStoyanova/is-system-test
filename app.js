@@ -7,6 +7,7 @@ let globalConnections = [];
 let domIdMap = {};
 let domIdCounter = 0;
 let renderedHtmlCache = {};
+const expandedHarmonyIds = new Set();
 
 let staticCache = {
     isLoaded: false,
@@ -135,16 +136,20 @@ function getDomId(realId) {
 
 function toggleHarmony(idStr) {
     const histEl = document.getElementById('hist_' + idStr);
-    const btnEl = document.getElementById('toggle_' + idStr);
+    const btnEl = document.getElementById('btn_' + idStr) || document.getElementById('toggle_' + idStr);
     if (histEl && btnEl) {
         if (histEl.classList.contains('hidden-history')) {
             histEl.classList.remove('hidden-history');
-            btnEl.innerText = '▶';
+            expandedHarmonyIds.add(idStr);
+            btnEl.innerText = '◀';
+            btnEl.title = 'Скрий предходните операции';
             btnEl.style.color = '#60a5fa'; 
             btnEl.style.background = 'rgba(59,130,246,0.15)';
         } else {
             histEl.classList.add('hidden-history');
-            btnEl.innerText = '◀';
+            expandedHarmonyIds.delete(idStr);
+            btnEl.innerText = '⋯';
+            btnEl.title = 'Покажи предходните операции';
             btnEl.style.color = '';
             btnEl.style.background = '';
         }
@@ -1325,8 +1330,14 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap) {
 
             let opsHTMLContent = '';
             if(pastHiddenArr.length > 0) {
-                opsHTMLContent += `<span class="harmony-toggle" onclick="toggleHarmony('past_${dId}')" id="btn_past_${dId}">⋯</span> `;
-                opsHTMLContent += `<span id="hist_past_${dId}" class="hidden-history">${pastHiddenArr.join(' <span class="arr">➔</span> ')} <span class="arr">➔</span> </span>`;
+                const hKey = `past_${dId}`;
+                const isExpanded = expandedHarmonyIds.has(hKey);
+                const btnText = isExpanded ? '◀' : '⋯';
+                const btnTitle = isExpanded ? 'Скрий предходните операции' : 'Покажи предходните операции';
+                const btnStyle = isExpanded ? ' style="color:#60a5fa; background:rgba(59,130,246,0.15);"' : '';
+                const histClass = isExpanded ? '' : ' class="hidden-history"';
+                opsHTMLContent += `<span class="harmony-toggle" onclick="toggleHarmony('${hKey}')" id="btn_${hKey}" title="${btnTitle}"${btnStyle}>${btnText}</span> `;
+                opsHTMLContent += `<span id="hist_${hKey}"${histClass}>${pastHiddenArr.join(' <span class="arr">➔</span> ')} <span class="arr">➔</span> </span>`;
             }
             
             opsHTMLContent += visibleOpsHtml;
