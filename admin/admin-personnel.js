@@ -46,6 +46,7 @@ const DOC_CATEGORIES = {
 
 let currentWorkerDocs = [];
 let currentDocFilter = 'ALL';
+let isDossierSalaryDocsUnlocked = false;
 
 function transliterateBg(text) {
     if (!text) return '';
@@ -127,6 +128,11 @@ async function loadPersonnelSidebar() {
 
 async function openWorkerFolder(email) { 
     currentFolderEmail = email; 
+    isDossierSalaryDocsUnlocked = false;
+    currentDocFilter = 'ALL';
+    document.querySelectorAll('#docCategoryFilters .doc-filter-btn').forEach((b, idx) => {
+        b.classList.toggle('active', idx === 0);
+    });
     document.getElementById('currentWorkerName').innerText = email; 
     const bonusesTabBtn = document.getElementById('tabBonusesBtn');
     if (bonusesTabBtn) {
@@ -200,6 +206,7 @@ async function saveWorkerPassword() {
 
 function closeFolderModal() { 
     document.getElementById('folderModalBackdrop').style.display = 'none'; 
+    isDossierSalaryDocsUnlocked = false;
     if (!window.isPersonnelFinanceVisible && (typeof currentTab === 'undefined' || currentTab !== 'salaries')) {
         window.isFinancePinUnlocked = false;
         if (typeof window.applyFinanceVisibilityGuards === 'function') {
@@ -209,6 +216,13 @@ function closeFolderModal() {
 }
 
 async function switchFolderTab(tabId) { 
+    if (tabId !== 'docs') {
+        isDossierSalaryDocsUnlocked = false;
+        currentDocFilter = 'ALL';
+        document.querySelectorAll('#docCategoryFilters .doc-filter-btn').forEach((b, idx) => {
+            b.classList.toggle('active', idx === 0);
+        });
+    }
     if (tabId === 'bonuses') {
         if (typeof window.canViewFinance === 'function' && !window.canViewFinance()) {
             if (typeof Swal !== 'undefined') Swal.fire('🔒 Ограничен достъп', 'Вашият акаунт няма права за преглед на бонуси и заплати.', 'warning');
@@ -590,7 +604,21 @@ async function loadWorkerWork() {
     } catch(err) { tbody.innerHTML = `<tr><td colspan="5" style="color:red;">Грешка: ${err.message}</td></tr>`; }
 }
 
-function filterWorkerDocs(categoryFilter, btnElement) {
+async function filterWorkerDocs(categoryFilter, btnElement) {
+    if (categoryFilter === 'salary') {
+        if (typeof window.canViewFinance === 'function' && !window.canViewFinance()) {
+            if (typeof Swal !== 'undefined') Swal.fire('🔒 Ограничен достъп', 'Вашият акаунт няма права за преглед на фишове за заплата.', 'warning');
+            return;
+        }
+        const ok = (typeof window.promptUnlockFinancePin === 'function')
+            ? await window.promptUnlockFinancePin('Преглед на „Фишове за заплата“ в досието', true)
+            : false;
+        if (!ok) return;
+        isDossierSalaryDocsUnlocked = true;
+    } else {
+        isDossierSalaryDocsUnlocked = false;
+    }
+
     currentDocFilter = categoryFilter;
     if (btnElement) {
         document.querySelectorAll('#docCategoryFilters .doc-filter-btn').forEach(b => b.classList.remove('active'));
@@ -615,7 +643,12 @@ async function loadWorkerDocs() {
         // Sort newest first
         currentWorkerDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
-        if (countBadge) countBadge.innerText = currentWorkerDocs.length;
+        if (countBadge) {
+            const visibleCount = isDossierSalaryDocsUnlocked
+                ? currentWorkerDocs.length
+                : currentWorkerDocs.filter(f => parseWorkerDocName(f.name).categoryKey !== 'salary').length;
+            countBadge.innerText = visibleCount;
+        }
         renderWorkerDocsList();
     } catch (err) {
         console.error('loadWorkerDocs error:', err);
@@ -632,18 +665,45 @@ async function loadWorkerDocs() {
 
 function renderWorkerDocsList() {
     const listDiv = document.getElementById('workerDocsList');
+    const countBadge = document.getElementById('workerDocsCount');
     if (!listDiv) return;
 
+    const salaryDocsCount = currentWorkerDocs.filter(f => parseWorkerDocName(f.name).categoryKey === 'salary').length;
+    if (countBadge) {
+        countBadge.innerText = isDossierSalaryDocsUnlocked
+            ? currentWorkerDocs.length
+            : (currentWorkerDocs.length - salaryDocsCount);
+    }
+
+    if (currentDocFilter === 'salary' && !isDossierSalaryDocsUnlocked) {
+        listDiv.innerHTML = `
+            <div style="text-align:center; padding:28px 20px; color:#475569; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:10px; margin-top:5px;">
+                <div style="font-size:2em; margin-bottom:6px;">🔒</div>
+                <div style="font-weight:800; color:#1e293b; font-size:0.95em;">Фишовете за заплата са защитени с финансовата парола</div>
+                <div style="font-size:0.82em; color:#64748b; margin-top:4px;">Натиснете бутон „💶 Фишове“ и въведете финансовата парола.</div>
+            </div>
+        `;
+        return;
+    }
+
     let filtered = currentWorkerDocs;
-    if (currentDocFilter !== 'ALL') {
+    if (currentDocFilter === 'ALL') {
+        filtered = isDossierSalaryDocsUnlocked
+            ? currentWorkerDocs
+            : currentWorkerDocs.filter(f => parseWorkerDocName(f.name).categoryKey !== 'salary');
+    } else {
         filtered = currentWorkerDocs.filter(f => {
             const parsed = parseWorkerDocName(f.name);
             return parsed.categoryKey === currentDocFilter;
         });
     }
 
+    const lockedNoticeHtml = (!isDossierSalaryDocsUnlocked && currentDocFilter === 'ALL' && salaryDocsCount > 0)
+        ? `<div style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; border-radius:8px; padding:8px 12px; font-size:0.84em; font-weight:700; margin-bottom:10px; display:flex; align-items:center; gap:6px;">🔒 Има скрити фишове за заплата (${salaryDocsCount} бр.) — отворете филтър <b>„💶 Фишове“</b> с финансовата парола.</div>`
+        : '';
+
     if (!filtered || filtered.length === 0) {
-        listDiv.innerHTML = `
+        listDiv.innerHTML = lockedNoticeHtml + `
             <div style="text-align:center; padding:32px 20px; color:#94a3b8; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:10px; margin-top:5px;">
                 <div style="font-size:2.2em; margin-bottom:8px;">📂</div>
                 <div style="font-weight:700; color:#475569; font-size:0.95em;">Няма качени документи в тази категория</div>
@@ -653,7 +713,7 @@ function renderWorkerDocsList() {
         return;
     }
 
-    let html = '<div class="worker-docs-grid">';
+    let html = lockedNoticeHtml + '<div class="worker-docs-grid">';
     filtered.forEach(file => {
         const parsed = parseWorkerDocName(file.name);
         const fileExtIcon = getFileExtensionIcon(parsed.cleanName);
