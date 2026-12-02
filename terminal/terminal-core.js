@@ -38,13 +38,22 @@ async function fetchUserCheckInStatus() {
             .eq('Имейл', currentEmail)
             .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
             .order('Време', { ascending: false }).limit(1);
-        if (error) return false;
+        if (error) return null;
         if (data && data.length > 0) {
             const lastAction = data[0]['Действие']; const lastTime = new Date(data[0]['Време']); const now = new Date();
             if (lastAction === 'Влизане' && lastTime.toDateString() === now.toDateString()) return true;
         }
         return false;
-    } catch (err) { return false; }
+    } catch (err) { return null; }
+}
+
+function hasActiveTerminalWork() {
+    if (activeTaskId || window._isClaimingTask) return true;
+    if (typeof currentTaskFilter !== 'undefined' && currentTaskFilter === 'taken') return true;
+    if (Array.isArray(globalTasks) && globalTasks.some(t => t.isTaken)) return true;
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl.id && activeEl.id.startsWith('qty_')) return true;
+    return false;
 }
 
 async function initTerminal() {
@@ -94,7 +103,7 @@ async function initTerminal() {
     }
 
     setInterval(() => { 
-        if (!activeTaskId && isUserCheckedIn) loadTasks(true); 
+        if (!hasActiveTerminalWork() && isUserCheckedIn) loadTasks(true); 
         checkSystemCommands();
     }, 15000); 
 }
@@ -141,7 +150,7 @@ let lastTerminalResumeRefreshAt = 0;
 function refreshTerminalTasksOnResume() {
     if (document.hidden) return;
     if (typeof isUserCheckedIn === 'undefined' || !isUserCheckedIn) return;
-    if (typeof activeTaskId !== 'undefined' && activeTaskId) return;
+    if (hasActiveTerminalWork()) return;
     if (typeof loadTasks !== 'function') return;
 
     const now = Date.now();

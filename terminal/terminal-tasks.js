@@ -379,13 +379,22 @@ async function changeMachine(isInitial = false) {
 
 async function loadTasks(isSilent = false) {
   if (isSilent && window._isTerminalTasksLoading) return;
+  if (isSilent && typeof hasActiveTerminalWork === 'function' && hasActiveTerminalWork()) return;
+  window._loadTasksSeq = (window._loadTasksSeq || 0) + 1;
+  const myLoadSeq = window._loadTasksSeq;
+  const loadStartedAt = Date.now();
   window._isTerminalTasksLoading = true;
   try {
   let checkInPromise = null;
   if (isSilent && isUserCheckedIn) {
       checkInPromise = fetchUserCheckInStatus();
   } else {
-      isUserCheckedIn = await fetchUserCheckInStatus();
+      const checkRes = await fetchUserCheckInStatus();
+      if (checkRes === null && isUserCheckedIn) {
+          // Запазваме текущия статус при временна мрежова грешка
+      } else {
+          isUserCheckedIn = Boolean(checkRes);
+      }
       if (!isUserCheckedIn) {
           document.getElementById('mainAppContent').style.display = 'none';
           document.getElementById('bigLoginScreen').style.display = 'flex';
@@ -412,7 +421,14 @@ async function loadTasks(isSilent = false) {
           checkInPromise || Promise.resolve(true)
       ]);
 
-      if (!silentCheckIn) {
+      if (myLoadSeq !== (window._loadTasksSeq || 0)) {
+          return;
+      }
+      if (isSilent && ((window._lastTaskClaimAt && window._lastTaskClaimAt >= loadStartedAt) || (typeof hasActiveTerminalWork === 'function' && hasActiveTerminalWork()))) {
+          return;
+      }
+
+      if (silentCheckIn === false) {
           isUserCheckedIn = false;
           document.getElementById('mainAppContent').style.display = 'none';
           document.getElementById('bigLoginScreen').style.display = 'flex';
@@ -1058,6 +1074,8 @@ async function loadTasks(isSilent = false) {
                               if (typeSuffix === '_green') {
                                   thisCardIsTaken = cardIsTakenForBuffer;
                               } else if (typeSuffix === '_blue') {
+                                  thisCardIsTaken = cardIsTakenForPlan;
+                              } else if (typeSuffix === '_scrap' && pureShortage <= 0) {
                                   thisCardIsTaken = cardIsTakenForPlan;
                               }
                               let currentStartTime = null;
@@ -1758,10 +1776,18 @@ async function loadTasks(isSilent = false) {
 
       window.globalEmergencyReconcileTasks = emergencyReconcileTasks;
 
-      // Ако сме в таб "Поети задачи", но няма нито една поета задача, автоматично превключваме към таб "МОГА" (ready)
-      let takenCount = globalTasks.filter(t => t.isTaken).length;
-      if (currentTaskFilter === 'taken' && takenCount === 0) {
+      // Възстановяваме активната поета задача (напр. след презареждане) и предпазваме от случайно изхвърляне от таб "Поети задачи"
+      let takenTasksList = globalTasks.filter(t => t.isTaken);
+      let takenCount = takenTasksList.length;
+      if (takenCount > 0 && !activeTaskId) {
+          activeTaskId = takenTasksList[0].id;
+      }
+      if (currentTaskFilter === 'taken' && takenCount === 0 && !activeTaskId && !window._isClaimingTask) {
           setTaskFilter('ready');
+          return;
+      }
+      if (!isSilent && takenCount > 0 && currentTaskFilter === 'ready') {
+          setTaskFilter('taken');
           return;
       }
 
@@ -1786,6 +1812,28 @@ async function loadTasks(isSilent = false) {
 
 function renderTasks(tasks) {
   var container = document.getElementById('tasksContainer');
+  if (!container) return;
+
+  window._draftQtyValues = window._draftQtyValues || {};
+  let focusedQtyId = null;
+  let focusedSelStart = null;
+  let focusedSelEnd = null;
+  const curActiveEl = document.activeElement;
+  if (curActiveEl && curActiveEl.id && curActiveEl.id.startsWith('qty_')) {
+      focusedQtyId = curActiveEl.id;
+      try {
+          focusedSelStart = curActiveEl.selectionStart;
+          focusedSelEnd = curActiveEl.selectionEnd;
+      } catch (e) {}
+  }
+  container.querySelectorAll('input[id^="qty_"]').forEach(inp => {
+      const tId = inp.id.slice(4);
+      if (inp.value !== '') {
+          window._draftQtyValues[tId] = inp.value;
+      } else {
+          delete window._draftQtyValues[tId];
+      }
+  });
   
   let visibleTasks = tasks;
 
@@ -2015,7 +2063,7 @@ function renderTasks(tasks) {
           ${dropoffHtml}
           <div style="background-color: #f8fafc; padding: 15px; border-radius: 12px; margin-top: 5px; border: 2px solid #bae6fd;">
             <p style="color: #0369a1; font-weight: 900; text-align:center; margin-top:0; font-size: 1.1em;">🟢 В ПРОЦЕС НА РАБОТА</p>
-            <input type="number" id="qty_${t.id}" min="1" value="" placeholder="${t.defaultQty}" ${inputMaxHtml} inputmode="numeric" style="margin-bottom:15px;">
+            <input type="number" id="qty_${t.id}" min="1" value="${escapeHtml((window._draftQtyValues && window._draftQtyValues[t.id]) ? window._draftQtyValues[t.id] : '')}" placeholder="${t.defaultQty}" ${inputMaxHtml} inputmode="numeric" oninput="window._draftQtyValues = window._draftQtyValues || {}; if (this.value !== '') { window._draftQtyValues['${t.id}'] = this.value; } else { delete window._draftQtyValues['${t.id}']; }" style="margin-bottom:15px;">
             <div style="display: flex; gap: 10px;">
               <button class="btn" id="btn_${t.id}" onclick="finishTask('${t.id}', this)">✅ ОТЧЕТИ</button>
               <button class="btn-danger" id="btn_scrap_${t.id}" onclick="reportScrap('${t.id}', this)">БРАК</button>
@@ -2026,6 +2074,17 @@ function renderTasks(tasks) {
       </div>`;
   });
   container.innerHTML = html;
+  if (focusedQtyId) {
+      const restoredEl = document.getElementById(focusedQtyId);
+      if (restoredEl) {
+          restoredEl.focus({ preventScroll: true });
+          try {
+              if (focusedSelStart !== null && restoredEl.setSelectionRange) {
+                  restoredEl.setSelectionRange(focusedSelStart, focusedSelEnd);
+              }
+          } catch (e) {}
+      }
+  }
 }
 
 let currentRenderedTasksMap = {};
@@ -3485,12 +3544,13 @@ function trackBlockedToReadyTransitions(tasks) {
 
 function triggerDebouncedRealtimeTaskRefresh() {
     if (typeof isUserCheckedIn === 'undefined' || !isUserCheckedIn) return;
-    if (typeof activeTaskId !== 'undefined' && activeTaskId) return;
+    if (typeof hasActiveTerminalWork === 'function' ? hasActiveTerminalWork() : (typeof activeTaskId !== 'undefined' && activeTaskId)) return;
     if (window._unblockRealtimeRefreshTimer) {
         clearTimeout(window._unblockRealtimeRefreshTimer);
     }
     window._unblockRealtimeRefreshTimer = setTimeout(() => {
-        if (typeof isUserCheckedIn !== 'undefined' && isUserCheckedIn && (!activeTaskId) && typeof loadTasks === 'function') {
+        const busy = typeof hasActiveTerminalWork === 'function' ? hasActiveTerminalWork() : Boolean(activeTaskId);
+        if (typeof isUserCheckedIn !== 'undefined' && isUserCheckedIn && !busy && typeof loadTasks === 'function') {
             loadTasks(true);
         }
     }, 1800);

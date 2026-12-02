@@ -432,7 +432,7 @@ async function refreshTaskStockBeforeSubmit(taskId, taskData, inputElem) {
     }
 }
 
-function claimCurrentTaskDOM(taskId) {
+async function claimCurrentTaskDOM(taskId) {
 
     if (window.pendingIdleTaskReminder && !window.pendingIdleTaskReminder.read_at) {
         Swal.fire({
@@ -445,6 +445,8 @@ function claimCurrentTaskDOM(taskId) {
         });
         return;
     }
+    if (window._isClaimingTask) return;
+
     let taskData = globalTasks.find(t => t.id === taskId);
     if (!taskData || taskData.isBlocked) {
         if (taskData && taskData.isBlocked) {
@@ -452,48 +454,111 @@ function claimCurrentTaskDOM(taskId) {
         }
         return;
     }
-    if (navigator.vibrate) navigator.vibrate(50);
-    activeTaskId = taskId;
-    try { localStorage.removeItem('mes_last_task_idle_start'); } catch (e) { }
-    window['startTime_' + taskId] = new Date().toISOString();
 
-    if (typeof markTaskClaimedInReminders === 'function') {
-        markTaskClaimedInReminders();
-    }
-
-    if (taskData) {
+    if (taskData.isTaken || activeTaskId === taskId) {
+        activeTaskId = taskId;
         taskData.isTaken = true;
-        client.from('otcheti').insert([{
-            "ID План": taskData.plan_id,
-            "ID Детайл": taskData.name,
-            "Оператор": currentOperator,
-            "Количество": 0,
-            "Операция": taskData.op,
-            "Статус": "Започната",
-            "Дата": new Date().toISOString(),
-            "Време Старт": window['startTime_' + taskId]
-        }]).then(res => { if (res.error) console.error("Грешка при сигнал Започната", res.error); });
+        setTaskFilter('taken');
+        requestAnimationFrame(() => {
+            let cardEl = document.getElementById('card_' + taskId);
+            if (cardEl) cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            let qtyInput = document.getElementById('qty_' + taskId);
+            if (qtyInput) qtyInput.focus();
+        });
+        return;
     }
 
-    // Преминаваме директно в таб "Поети задачи", за да виждаме веднага поетата задача в работен режим
-    setTaskFilter('taken');
+    window._isClaimingTask = true;
+    window._lastTaskClaimAt = Date.now();
+    window._loadTasksSeq = (window._loadTasksSeq || 0) + 1;
 
-    // Плавно скролваме до поетата задача и фокусираме полето за бройка
-    requestAnimationFrame(() => {
-        let cardEl = document.getElementById('card_' + taskId);
-        if (cardEl) {
-            cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const claimBtn = document.querySelector('#free_state_' + taskId + ' button');
+    const origClaimHtml = claimBtn ? claimBtn.innerHTML : '';
+    if (claimBtn) {
+        claimBtn.disabled = true;
+        claimBtn.innerHTML = '⏳ ПОЕМАНЕ...';
+    }
+
+    try {
+        if (navigator.vibrate) navigator.vibrate(50);
+        const nowIso = new Date().toISOString();
+        let existingStartTime = null;
+        let alreadyStartedInDb = false;
+
+        if (navigator.onLine) {
+            try {
+                const { data: recentRows, error: checkErr } = await client
+                    .from('otcheti')
+                    .select('"Статус", "Време Старт", "Дата"')
+                    .eq('Оператор', currentOperator)
+                    .eq('ID Детайл', taskData.name)
+                    .eq('Операция', taskData.op)
+                    .order('Дата', { ascending: false })
+                    .limit(1);
+                if (!checkErr && recentRows && recentRows.length > 0 && recentRows[0]['Статус'] === 'Започната') {
+                    alreadyStartedInDb = true;
+                    existingStartTime = recentRows[0]['Време Старт'] || recentRows[0]['Дата'];
+                }
+            } catch (checkEx) {
+                console.warn('Грешка при проверка на вече започната задача:', checkEx);
+            }
         }
-        let qtyInput = document.getElementById('qty_' + taskId);
-        if (qtyInput) {
-            qtyInput.focus();
+
+        activeTaskId = taskId;
+        try { localStorage.removeItem('mes_last_task_idle_start'); } catch (e) { }
+        window['startTime_' + taskId] = existingStartTime || nowIso;
+
+        if (typeof markTaskClaimedInReminders === 'function') {
+            markTaskClaimedInReminders();
         }
-    });
+
+        taskData.isTaken = true;
+        if (!alreadyStartedInDb) {
+            try {
+                const res = await client.from('otcheti').insert([{
+                    "ID План": taskData.plan_id,
+                    "ID Детайл": taskData.name,
+                    "Оператор": currentOperator,
+                    "Количество": 0,
+                    "Операция": taskData.op,
+                    "Статус": "Започната",
+                    "Дата": nowIso,
+                    "Време Старт": window['startTime_' + taskId]
+                }]);
+                if (res && res.error) console.error("Грешка при сигнал Започната", res.error);
+            } catch (insEx) {
+                console.error("Грешка при сигнал Започната", insEx);
+            }
+        }
+
+        window._lastTaskClaimAt = Date.now();
+
+        // Преминаваме директно в таб "Поети задачи", за да виждаме веднага поетата задача в работен режим
+        setTaskFilter('taken');
+
+        // Плавно скролваме до поетата задача и фокусираме полето за бройка
+        requestAnimationFrame(() => {
+            let cardEl = document.getElementById('card_' + taskId);
+            if (cardEl) {
+                cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            let qtyInput = document.getElementById('qty_' + taskId);
+            if (qtyInput) {
+                qtyInput.focus();
+            }
+        });
+    } finally {
+        window._isClaimingTask = false;
+        if (claimBtn) {
+            claimBtn.disabled = false;
+            claimBtn.innerHTML = origClaimHtml;
+        }
+    }
 }
 
 function pauseTaskDOM(taskId) {
     if (navigator.vibrate) navigator.vibrate(50);
-    activeTaskId = null;
+    if (window._draftQtyValues) delete window._draftQtyValues[taskId];
     try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
 
     let taskData = globalTasks.find(t => t.id === taskId);
@@ -512,7 +577,8 @@ function pauseTaskDOM(taskId) {
     }
 
     // Ако операторът прекъсне задачата и няма други поети, го връщаме към свободните задачи
-    let remainingTaken = globalTasks.filter(t => t.isTaken);
+    let remainingTaken = globalTasks.filter(t => t.isTaken && t.id !== taskId);
+    activeTaskId = remainingTaken.length > 0 ? remainingTaken[0].id : null;
     if (currentTaskFilter === 'taken' && remainingTaken.length === 0) {
         setTaskFilter('ready');
     } else {
@@ -661,9 +727,11 @@ async function finishTask(taskId, btn) {
         }
 
         if (typeof autoResolveAndonForTask === 'function') { autoResolveAndonForTask(taskData, val); }
-        addLogToHistory('ГОТОВО', val, taskId); activeTaskId = null;
+        addLogToHistory('ГОТОВО', val, taskId);
+        if (window._draftQtyValues) delete window._draftQtyValues[taskId];
         taskData.isTaken = false;
         let remainingTaken = globalTasks.filter(t => t.isTaken && t.id !== taskId);
+        activeTaskId = remainingTaken.length > 0 ? remainingTaken[0].id : null;
         if (remainingTaken.length === 0) {
             setTaskFilter('ready');
         }
@@ -1124,7 +1192,13 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty);
         }
 
-        addLogToHistory('БРАК', val, taskData.id); Swal.close(); activeTaskId = null; loadTasks();
+        addLogToHistory('БРАК', val, taskData.id);
+        if (window._draftQtyValues) delete window._draftQtyValues[taskData.id];
+        taskData.isTaken = false;
+        Swal.close();
+        let remainingTakenAfterScrap = globalTasks.filter(t => t.isTaken && t.id !== taskData.id);
+        activeTaskId = remainingTakenAfterScrap.length > 0 ? remainingTakenAfterScrap[0].id : null;
+        loadTasks();
     } catch (err) {
         if (!navigator.onLine || err.message.includes('Failed to fetch') || err.message.includes('NetworkError') || err.message.includes('fetch')) {
             let startedAt = window['startTime_' + taskData.id] || (taskData && taskData.startedAt) || new Date().toISOString();
@@ -1172,6 +1246,8 @@ async function forceCancelTask(taskId, taskData, msg) {
         }]);
 
     } catch (e) { console.error(e); }
+    if (window._draftQtyValues) delete window._draftQtyValues[taskId];
+    if (taskData) taskData.isTaken = false;
     activeTaskId = null;
     Swal.fire({ title: 'Автоматично приключена', text: msg, icon: 'info', confirmButtonText: 'Разбрах' }).then(() => { loadTasks(); });
 }
@@ -1194,6 +1270,9 @@ function saveToOfflineQueue(insertsArray, taskId, successMsg) {
         let val = parseFloat(insertsArray[0]['Количество']) || 0;
         let isScrap = insertsArray[0]['Статус'] === 'Брак';
         addLogToHistory(isScrap ? 'БРАК(Офлайн)' : 'ОФЛАЙН', val, taskId);
+        if (window._draftQtyValues) delete window._draftQtyValues[taskId];
+        const tOffline = globalTasks.find(t => t.id === taskId);
+        if (tOffline) tOffline.isTaken = false;
     }
     activeTaskId = null;
     Swal.fire({
