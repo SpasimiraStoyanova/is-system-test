@@ -247,6 +247,7 @@
         }
 
         render() {
+            this._commitActiveEdit(true);
             const scrollTop = this.scrollEl ? this.scrollEl.scrollTop : 0;
             const scrollLeft = this.scrollEl ? this.scrollEl.scrollLeft : 0;
             this._renderHead();
@@ -756,14 +757,32 @@
             const startRow = sel ? sel.r1 : 0;
             const startCol = sel ? sel.c1 : 0;
 
-            const neededRows = startRow + parsed.length;
-            while (this.sourceData.length < neededRows) {
-                this.sourceData.push(this._createEmptyRowObject());
+            const visibleIndices = this._getVisibleRowIndices();
+            const startVisPos = visibleIndices.indexOf(startRow);
+            const useVisibleMapping = (startVisPos !== -1);
+
+            if (!useVisibleMapping) {
+                const neededRows = startRow + parsed.length;
+                while (this.sourceData.length < neededRows) {
+                    this.sourceData.push(this._createEmptyRowObject());
+                }
             }
 
             const changes = [];
+            let lastTargetRow = startRow;
             parsed.forEach((pRow, dr) => {
-                const targetRow = startRow + dr;
+                let targetRow;
+                if (useVisibleMapping) {
+                    if (startVisPos + dr < visibleIndices.length) {
+                        targetRow = visibleIndices[startVisPos + dr];
+                    } else {
+                        this.sourceData.push(this._createEmptyRowObject());
+                        targetRow = this.sourceData.length - 1;
+                    }
+                } else {
+                    targetRow = startRow + dr;
+                }
+                lastTargetRow = targetRow;
                 const rowObj = this.sourceData[targetRow];
                 pRow.forEach((cellVal, dc) => {
                     const targetCol = startCol + dc;
@@ -783,7 +802,7 @@
             this.selection = {
                 startRow,
                 startCol,
-                endRow: startRow + parsed.length - 1,
+                endRow: lastTargetRow,
                 endCol: Math.min(this.columns.length - 1, startCol + (parsed[0]?.length || 1) - 1)
             };
             this.render();
@@ -943,6 +962,8 @@
         _sortByColumn(colIdx, dir) {
             const col = this.columns[colIdx];
             if (!col) return;
+            this._commitActiveEdit(true);
+            this.selection = null;
             const nonEmpty = [];
             const empty = [];
             this.sourceData.forEach(r => {

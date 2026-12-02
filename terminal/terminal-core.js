@@ -48,7 +48,7 @@ async function fetchUserCheckInStatus() {
 }
 
 function hasActiveTerminalWork() {
-    if (activeTaskId || window._isClaimingTask) return true;
+    if (activeTaskId || window._isClaimingTask || window._isPausingTask) return true;
     if (typeof currentTaskFilter !== 'undefined' && currentTaskFilter === 'taken') return true;
     if (Array.isArray(globalTasks) && globalTasks.some(t => t.isTaken)) return true;
     const activeEl = document.activeElement;

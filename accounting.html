@@ -17,7 +17,7 @@
     <!-- SheetJS for Excel export -->
     <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
     <!-- Pure JS Excel-like Grid (Zero external license) -->
-    <script src="accounting-grid.js?v=1"></script>
+    <script src="accounting-grid.js?v=2"></script>
     
     <style>
         body { padding: 20px; background-color: #f4f6f9; color: #333; }
@@ -30,10 +30,12 @@
         .acc-grid-scroll { width: 100%; height: 100%; overflow: auto; outline: none; background: #fff !important; }
         .acc-grid-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; color: #111; background: #fff; }
         .acc-grid-table.has-col-widths { width: max-content; min-width: 100%; table-layout: fixed; }
-        .acc-grid-table th.acc-col-header {
+        .acc-grid-table thead {
             position: sticky;
             top: 0;
-            z-index: 4;
+            z-index: 5;
+        }
+        .acc-grid-table th.acc-col-header {
             background-color: #f0f0f0 !important;
             color: #333 !important;
             border-right: 1px solid #cbd5e1;
@@ -375,7 +377,7 @@
     </div>
 
     <!-- Init script -->
-    <script src="accounting.js?v=6"></script>
+    <script src="accounting.js?v=7"></script>
 
 </body>
 </html>

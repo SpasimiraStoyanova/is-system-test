@@ -295,6 +295,18 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
     wordWrap: true,
     afterChange: function(changes, source) {
         if (!changes || source === 'loadData' || source === 'calc') return;
+        if (source === 'removeRow' || source === 'insertRow') {
+            let total = hotInvoice.getData().reduce((sum, r) => sum + (parseFloat(r[6]) || 0), 0);
+            const totalEl = document.getElementById('invoice-total');
+            if (totalEl) totalEl.innerText = total.toFixed(2);
+            const validRows = (hotInvoice.getSourceData() || []).filter(r => r && (r.item_no || r.description) && (parseFloat(r.qty) > 0 || parseFloat(r.amount) > 0 || r.unit_cost !== undefined));
+            if (validRows.length === 0) {
+                try { localStorage.removeItem('acc_active_invoice_draft'); } catch (e) {}
+            } else {
+                saveActiveInvoiceDraft();
+            }
+            return;
+        }
         let setProps = [];
         changes.forEach(([row, prop, oldVal, newVal]) => {
             if (oldVal === newVal) return;

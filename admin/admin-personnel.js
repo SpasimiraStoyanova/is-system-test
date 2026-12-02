@@ -204,14 +204,23 @@ async function saveWorkerPassword() {
     }
 }
 
-function closeFolderModal() { 
+function closeFolderModal(preserveFinanceUnlock = false) { 
     document.getElementById('folderModalBackdrop').style.display = 'none'; 
     isDossierSalaryDocsUnlocked = false;
-    if (!window.isPersonnelFinanceVisible && (typeof currentTab === 'undefined' || currentTab !== 'salaries')) {
+    if (!preserveFinanceUnlock && !window.isPersonnelFinanceVisible && (typeof currentTab === 'undefined' || currentTab !== 'salaries')) {
         window.isFinancePinUnlocked = false;
         if (typeof window.applyFinanceVisibilityGuards === 'function') {
             window.applyFinanceVisibilityGuards();
         }
+    }
+}
+
+function openSalariesFromDossier() {
+    const unlocked = (typeof window.isFinanceUnlocked === 'function' && window.isFinanceUnlocked());
+    window._transferFinancePinFromDossier = unlocked;
+    closeFolderModal(unlocked);
+    if (typeof switchTab === 'function') {
+        switchTab('salaries');
     }
 }
 
@@ -376,7 +385,7 @@ async function loadWorker3sAudits() {
 
     try {
         let workerName = '';
-        const { data: pData } = await client.from('personal').select('Име').eq('Имейл', currentFolderEmail).limit(1);
+        const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', currentFolderEmail).limit(1);
         if (pData && pData.length > 0 && pData[0]['Име']) {
             workerName = pData[0]['Име'];
         }
@@ -429,124 +438,103 @@ async function loadWorkerBonuses() {
         list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b; font-weight:700;">🔒 Информацията за бонуси и заплати е заключена с ПИН.</div>';
         return;
     }
-    list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b;">Изчисляване на показатели за бонуси & заплата... 💰</div>';
+    list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b;">Изчисляване на показатели за бонуси &amp; заплата... 💰</div>';
 
     try {
-        const now = new Date();
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-        const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59).toISOString();
-
-        // 1. Worker info from personal
-        const { data: pData } = await client.from('personal').select('*').eq('Имейл', currentFolderEmail).limit(1);
-        const worker = (pData && pData.length > 0) ? pData[0] : {};
-        const workerName = worker['Име'] || currentFolderEmail;
-        const baseBonus = parseFloat(worker['Базов бонус']) || 0;
-        const baseSalary = parseFloat(worker['Основна заплата']) || 0;
-
-        // 2. Attendance (Lates) this month
-        const { data: attData } = await client.from('chekiraniya')
-            .select('*')
-            .eq('Имейл', currentFolderEmail)
-            .gte('Време', startOfMonth)
-            .lte('Време', endOfMonth)
-            .order('Време', { ascending: false });
-
-        let lates = [];
-        (attData || []).forEach(item => {
-            if (item['Действие'] === 'Влизане' && item['Време']) {
-                let d = new Date(item['Време']);
-                // Shift starts at 08:00 with 5 min grace
-                if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 5)) {
-                    let minLate = (d.getHours() - 8) * 60 + d.getMinutes();
-                    lates.push({ time: d, minLate: minLate, raw: item });
-                }
-            }
-        });
-
-        // 3. 3S Audits this month
-        let auditQuery = client.from('audit_3s_logs').select('*').gte('created_at', startOfMonth).lte('created_at', endOfMonth);
-        if (workerName) {
-            auditQuery = auditQuery.or(`target_name.eq."${workerName}",target_name.eq."${currentFolderEmail}"`);
-        } else {
-            auditQuery = auditQuery.eq('target_name', currentFolderEmail);
+        if (typeof window.computeWorkerBonusSummary !== 'function') {
+            throw new Error('Модулът за ведомост не е зареден.');
         }
-        const { data: audits } = await auditQuery;
-        let failedAudits = (audits || []).filter(a => (parseFloat(a.percentage) || 0) < 80);
+        const summary = await window.computeWorkerBonusSummary(currentFolderEmail);
+        const calc = summary ? summary.calc : null;
+        const monthMeta = summary ? summary.monthMeta : null;
+        const monthStatus = summary ? summary.monthStatus : 'Не е запазено';
 
-        // 4. Mistakes in reports (Brack) this month
-        const { data: otchetiData } = await client.from('otcheti')
-            .select('*')
-            .or(`Оператор.ilike."%${workerName}%",Оператор.ilike."%${currentFolderEmail}%"`)
-            .eq('Статус', 'Брак')
-            .gte('Дата', startOfMonth)
-            .lte('Дата', endOfMonth);
-        let defectMistakes = otchetiData || [];
+        if (!calc) {
+            list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b;">Няма активен профил за този служител във ведомостта.</div>';
+            return;
+        }
 
-        // Check rules penalty estimation (defaults: 3 lates = 10 EUR, failed 3s = 20 EUR, 3 defects = 15 EUR)
-        let latePenalty = Math.floor(lates.length / 3) * 10;
-        let auditPenalty = failedAudits.length * 20;
-        let defectPenalty = Math.floor(defectMistakes.length / 3) * 15;
-        let totalDeductions = latePenalty + auditPenalty + defectPenalty;
-        let netBonus = Math.max(0, baseBonus - totalDeductions);
+        const esc = (str) => String(str == null ? '' : str)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const no3sAudit = (calc.workerIndAudits || []).length === 0 && (calc.workerAreaAudits || []).length === 0 && calc.manual3sInd === null && calc.manual3sArea === null;
+        const effectiveBaseDays = (monthMeta && monthMeta.effectiveBaseDays) ? monthMeta.effectiveBaseDays : 20;
+        const unexcusedLates = (calc.lates || []).filter(l => !l.isExcused);
+        const unexcusedLoc = (calc.locationViolations || []).filter(v => !v.isExcused);
+        const unexcusedMissing = (calc.missingReports || []).filter(m => !m.isExcused);
+        const faultScraps = (calc.otchetiScraps || []).filter(s => s.isOperatorFault);
 
         let html = `
             <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:16px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; border-bottom:1px solid #f1f5f9; padding-bottom:10px;">
                     <div>
-                        <div style="font-weight:900; color:#1e293b; font-size:1.1em;">💰 Месечен Статус за Бонуси (Текущ месец)</div>
-                        <div style="font-size:0.82em; color:#64748b;">Служител: <b>${workerName}</b> (${worker['Длъжност'] || 'Служител'})</div>
+                        <div style="font-weight:900; color:#1e293b; font-size:1.1em;">💰 Месечна Прогноза за Премия (${esc(calc.month)} ${calc.year} г.)</div>
+                        <div style="font-size:0.82em; color:#64748b;">
+                            Служител: <b>${esc(calc.workerName)}</b> (${esc(calc.position)}${calc.workerLevel ? ` • <span style="color:#6b21a8; font-weight:800;">${esc(calc.workerLevel)}</span>` : ''}) • Статус: <b>${esc(monthStatus)}</b>
+                        </div>
                     </div>
-                    <button type="button" class="btn-primary" onclick="closeFolderModal(); switchTab('salaries');" style="padding:6px 12px; font-size:0.82em; background:#4338ca;">
+                    <button type="button" class="btn-primary" onclick="openSalariesFromDossier()" style="padding:6px 12px; font-size:0.82em; background:#4338ca;">
                         📊 Отвори цялата Ведомост ➔
                     </button>
                 </div>
 
-                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px; margin-bottom:16px;">
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(125px, 1fr)); gap:10px; margin-bottom:14px;">
                     <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px; text-align:center;">
-                        <div style="font-size:0.75em; font-weight:700; color:#64748b;">БАЗОВ БОНУС</div>
-                        <div style="font-size:1.3em; font-weight:900; color:#1e293b; margin-top:2px;">${baseBonus > 0 ? baseBonus + ' €' : 'Не е зададен'}</div>
+                        <div style="font-size:0.74em; font-weight:700; color:#64748b;">БАЗОВА ПРЕМИЯ</div>
+                        <div style="font-size:1.25em; font-weight:900; color:#1e293b; margin-top:2px;">${calc.baseBonus > 0 ? calc.baseBonus.toFixed(2) + ' €' : '0.00 €'}</div>
+                        <div style="font-size:0.74em; color:#475569; margin-top:2px;">Присъствие: ${calc.effectiveWorkedDays}/${effectiveBaseDays} д. (×${calc.attendanceCoeff.toFixed(2)})</div>
                     </div>
-                    <div style="background:${lates.length >= 3 ? '#fee2e2' : '#f0fdf4'}; border:1px solid ${lates.length >= 3 ? '#fca5a5' : '#bbf7d0'}; border-radius:8px; padding:10px; text-align:center;">
-                        <div style="font-size:0.75em; font-weight:700; color:${lates.length >= 3 ? '#b91c1c' : '#15803d'};">ЗАКЪСНЕНИЯ (СЛЕД 08:05)</div>
-                        <div style="font-size:1.3em; font-weight:900; color:${lates.length >= 3 ? '#dc2626' : '#166534'}; margin-top:2px;">${lates.length} бр. ${latePenalty > 0 ? `(-${latePenalty} €)` : ''}</div>
+                    <div style="background:${no3sAudit ? '#f8fafc' : (calc.score3sPct >= 90 ? '#f0fdf4' : (calc.score3sPct >= 75 ? '#fffbeb' : '#fee2e2'))}; border:1px solid #cbd5e1; border-radius:8px; padding:10px; text-align:center;">
+                        <div style="font-size:0.74em; font-weight:700; color:#475569;">3S ОДИТ (30%)</div>
+                        <div style="font-size:1.25em; font-weight:900; color:#1e293b; margin-top:2px;">${no3sAudit ? '0/72 т.' : `${calc.score3sTotalPoints}/72 т.`}</div>
+                        <div style="font-size:0.74em; color:#15803d; font-weight:800; margin-top:2px;">+${calc.eur3sTotal.toFixed(2)} € ${no3sAudit ? '(Няма одит)' : `(${calc.score3sPct.toFixed(0)}%)`}</div>
                     </div>
-                    <div style="background:${failedAudits.length > 0 ? '#fee2e2' : '#f0fdf4'}; border:1px solid ${failedAudits.length > 0 ? '#fca5a5' : '#bbf7d0'}; border-radius:8px; padding:10px; text-align:center;">
-                        <div style="font-size:0.75em; font-weight:700; color:${failedAudits.length > 0 ? '#b91c1c' : '#15803d'};">3S ОДИТИ (&lt;80%)</div>
-                        <div style="font-size:1.3em; font-weight:900; color:${failedAudits.length > 0 ? '#dc2626' : '#166534'}; margin-top:2px;">${failedAudits.length} бр. ${auditPenalty > 0 ? `(-${auditPenalty} €)` : ''}</div>
+                    <div style="background:${calc.disciplinePoints < 100 ? '#fee2e2' : '#f0fdf4'}; border:1px solid ${calc.disciplinePoints < 100 ? '#fca5a5' : '#bbf7d0'}; border-radius:8px; padding:10px; text-align:center;">
+                        <div style="font-size:0.74em; font-weight:700; color:${calc.disciplinePoints < 100 ? '#b91c1c' : '#15803d'};">ДИСЦИПЛИНА (60%)</div>
+                        <div style="font-size:1.25em; font-weight:900; color:${calc.disciplinePoints < 100 ? '#dc2626' : '#166534'}; margin-top:2px;">${calc.disciplinePoints}/100 т.</div>
+                        <div style="font-size:0.74em; color:#475569; font-weight:700; margin-top:2px;">+${calc.eurDiscipline.toFixed(2)} €</div>
                     </div>
-                    <div style="background:${defectMistakes.length >= 3 ? '#fee2e2' : '#f8fafc'}; border:1px solid ${defectMistakes.length >= 3 ? '#fca5a5' : '#cbd5e1'}; border-radius:8px; padding:10px; text-align:center;">
-                        <div style="font-size:0.75em; font-weight:700; color:#64748b;">БРАК / ГРЕШКИ</div>
-                        <div style="font-size:1.3em; font-weight:900; color:#1e293b; margin-top:2px;">${defectMistakes.length} бр. ${defectPenalty > 0 ? `(-${defectPenalty} €)` : ''}</div>
+                    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px; text-align:center;">
+                        <div style="font-size:0.74em; font-weight:700; color:#475569;">РЪКОВОДИТЕЛ (10%)</div>
+                        <div style="font-size:1.25em; font-weight:900; color:#1e293b; margin-top:2px;">${calc.managerScorePct}%</div>
+                        <div style="font-size:0.74em; color:#475569; font-weight:700; margin-top:2px;">+${calc.eurManager.toFixed(2)} €</div>
+                    </div>
+                    <div style="background:#f0fdf4; border:1.5px solid #86efac; border-radius:8px; padding:10px; text-align:center;">
+                        <div style="font-size:0.74em; font-weight:800; color:#15803d;">КРАЙНА ПРЕМИЯ</div>
+                        <div style="font-size:1.3em; font-weight:900; color:#166534; margin-top:2px;">${calc.finalBonusPayout.toFixed(2)} €</div>
+                        <div style="font-size:0.74em; color:${calc.totalRewardsEur > 0 ? '#a16207' : '#64748b'}; font-weight:700; margin-top:2px;">Поощрения: ${calc.totalRewardsEur >= 0 ? '+' : ''}${calc.totalRewardsEur.toFixed(2)} €</div>
                     </div>
                 </div>
 
-                <!-- Детайли за Закъсненията -->
+                <!-- Детайли за Закъснения & Локация -->
                 <div style="margin-bottom:12px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
-                    <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; display:flex; justify-content:space-between;">
-                        <span>⏱️ Засечени закъснения за смяна (${lates.length})</span>
-                        <span style="font-size:0.85em; color:${latePenalty > 0 ? '#dc2626' : '#16a34a'}; font-weight:800;">Удръжка: ${latePenalty > 0 ? '-' + latePenalty + ' €' : '0 €'}</span>
+                    <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+                        <span>⏱️ Закъснения след 08:00 ч. (${unexcusedLates.length} неопр. / ${calc.lateCount} общо)</span>
+                        <span style="font-size:0.85em; color:${calc.latePointsDeducted > 0 ? '#dc2626' : '#16a34a'}; font-weight:800;">-${calc.latePointsDeducted} т. Дисциплина</span>
                     </div>
                     <div style="max-height:120px; overflow-y:auto; padding:6px 12px; font-size:0.85em;">
-                        ${lates.length > 0 ? `
+                        ${(calc.lates || []).length > 0 ? `
                             <ul style="margin:0; padding-left:18px;">
-                                ${lates.map(l => `<li><b>${l.time.toLocaleDateString('bg-BG')}</b> в <b>${l.time.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' })} ч.</b> (закъснение с ${l.minLate} мин.)</li>`).join('')}
+                                ${calc.lates.map(l => `<li><b>${esc(l.dateStr)}</b> в <b>${esc(l.timeStr)} ч.</b> (+${l.minutesLate} мин.)${l.isExcused ? ` <span style="color:#16a34a; font-weight:700;">(Оправдано: ${esc(l.excuseNote)})</span>` : ''}</li>`).join('')}
                             </ul>
-                        ` : '<div style="color:#16a34a; font-weight:bold;">🟢 Няма регистрирани закъснения през текущия месец!</div>'}
+                        ` : '<div style="color:#16a34a; font-weight:bold;">🟢 Няма регистрирани закъснения след 08:00 ч.!</div>'}
+                        ${unexcusedLoc.length > 0 ? `<div style="margin-top:6px; color:#b91c1c; font-weight:700;">📍 Чекирания извън обекта / без GPS: ${unexcusedLoc.length} сл. (-${calc.locationPointsDeducted} т.)</div>` : ''}
+                        ${unexcusedMissing.length > 0 ? `<div style="margin-top:4px; color:#b45309; font-weight:700;">📝 Непопълнен дневен отчет: ${unexcusedMissing.length} проп. (-${calc.missingPointsDeducted} т.)</div>` : ''}
+                        ${faultScraps.length > 0 || (calc.manualScrapEvents || []).length > 0 ? `<div style="margin-top:4px; color:#dc2626; font-weight:700;">🗑️ Брак по вина на оператора: ${calc.operatorScrapCount} сл. (-${calc.scrapPointsDeducted} т.)</div>` : ''}
                     </div>
                 </div>
 
                 <!-- Детайли за 3S одитите -->
                 <div style="border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
-                    <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; display:flex; justify-content:space-between;">
-                        <span>🧹 Неиздържани 3S одити (${failedAudits.length})</span>
-                        <span style="font-size:0.85em; color:${auditPenalty > 0 ? '#dc2626' : '#16a34a'}; font-weight:800;">Удръжка: ${auditPenalty > 0 ? '-' + auditPenalty + ' €' : '0 €'}</span>
+                    <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+                        <span>🧹 3S Оценяване (Инд. ${calc.score3sIndPoints}/60 т. + Обща зона ${calc.score3sAreaPoints}/12 т.)</span>
+                        <span style="font-size:0.85em; color:#4338ca; font-weight:800;">${calc.score3sTotalPoints}/72 т. (${calc.score3sPct.toFixed(0)}%)</span>
                     </div>
                     <div style="max-height:120px; overflow-y:auto; padding:6px 12px; font-size:0.85em;">
-                        ${failedAudits.length > 0 ? `
+                        ${(calc.workerIndAudits || []).length > 0 ? `
                             <ul style="margin:0; padding-left:18px;">
-                                ${failedAudits.map(a => `<li><b>${a.audit_date || a.created_at?.split('T')[0]}</b>: Оценка <b>${a.percentage}%</b> (Проверяващ: ${a.auditor_name || '--'})${a.notes ? ` - <i>${a.notes}</i>` : ''}</li>`).join('')}
+                                ${calc.workerIndAudits.map(a => `<li><b>${esc(a.audit_date || a.created_at?.split('T')[0])}</b>: <b>${a.percentage}%</b> (Проверяващ: ${esc(a.auditor_name || '--')})${a.isExcused ? ' <span style="color:#16a34a;">(Оправдан)</span>' : ''}${a.notes ? ` - <i>${esc(a.notes)}</i>` : ''}</li>`).join('')}
                             </ul>
-                        ` : '<div style="color:#16a34a; font-weight:bold;">🟢 Всички 3S одити за месеца са взети успешно!</div>'}
+                        ` : '<div style="color:#64748b; font-weight:700;">Няма проведен индивидуален 3S одит за текущия месец.</div>'}
                     </div>
                 </div>
             </div>
@@ -562,7 +550,7 @@ async function loadWorkerBonuses() {
 async function loadWorkerAttendance() {
     const tbody = document.getElementById('workerAttList'); tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Зареждане...</td></tr>';
     try {
-        const { data, error } = await client.from('chekiraniya').select('*').eq('Имейл', currentFolderEmail).order('Време', { ascending: false }).limit(100); if (error) throw error;
+        const { data, error } = await client.from('chekiraniya').select('*').ilike('Имейл', currentFolderEmail).order('Време', { ascending: false }).limit(100); if (error) throw error;
         if (!data || data.length === 0) { tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94a3b8;">Няма записи.</td></tr>'; return; }
         let html = '';
         data.forEach(item => {
@@ -588,7 +576,7 @@ async function loadWorkerAttendance() {
 async function loadWorkerWork() {
     const tbody = document.getElementById('workerWorkList'); tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Зареждане...</td></tr>';
     try {
-        const { data: pData } = await client.from('personal').select('Име').eq('Имейл', currentFolderEmail).limit(1);
+        const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', currentFolderEmail).limit(1);
         let operatorName = (pData && pData.length > 0) ? pData[0]['Име'] : null;
         
         let query = client.from('otcheti').select('*');

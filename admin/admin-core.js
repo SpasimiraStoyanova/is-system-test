@@ -929,6 +929,10 @@ function loadFormDatalists() {
 }
 
 function exportCurrentTableToExcel() {
+    if (currentTab === 'salaries' && typeof window.exportSalariesToExcel === 'function') {
+        window.exportSalariesToExcel();
+        return;
+    }
     const config = tableConfigs[currentTab];
     if (!config) return;
 
@@ -1080,10 +1084,14 @@ async function switchTab(tabKey, force = false) {
             return;
         }
         const keepUnlockedOnRefresh = isSameTab && force && window.isFinanceUnlocked();
-        if (!keepUnlockedOnRefresh) {
+        const keepUnlockedFromDossier = Boolean(window._transferFinancePinFromDossier && window.isFinanceUnlocked());
+        window._transferFinancePinFromDossier = false;
+        if (!keepUnlockedOnRefresh && !keepUnlockedFromDossier) {
             const ok = await window.promptUnlockFinancePin('Отваряне на модул „Заплати & Бонуси“', true);
             if (!ok) return;
         }
+    } else {
+        window._transferFinancePinFromDossier = false;
     }
 
     if (!isSameTab) {
@@ -1098,6 +1106,7 @@ async function switchTab(tabKey, force = false) {
 
     if (!isSameTab) {
         window.isOtchetiBrakOnly = false;
+        currentRenderedRows = [];
     }
     currentTab = tabKey; buildNavbar(); document.getElementById('searchInput').value = '';
     selectedIndices.clear(); updateMassActionBar();
@@ -1145,6 +1154,10 @@ async function switchTab(tabKey, force = false) {
         addBtn.onclick = () => { if (typeof openCreateEquipmentProtocolModal === 'function') openCreateEquipmentProtocolModal(); };
     } else {
         addBtn.onclick = () => openAddModal();
+    }
+    const exportExcelBtn = document.getElementById('exportExcelBtn');
+    if (exportExcelBtn) {
+        exportExcelBtn.style.display = (tabKey === 'salaries' || tabKey === 'probi' || tabKey === 'audit_3s' || tabKey === 'rooms_inventory') ? 'none' : 'flex';
     }
     if (typeof window.updatePersonnelHubSubtabs === 'function') {
         window.updatePersonnelHubSubtabs();
@@ -2069,6 +2082,9 @@ function filterTable() {
     if (currentTab === 'audit_3s') {
         const q = String(document.getElementById('searchInput')?.value || '').trim();
         if (typeof on3sSearchFromGlobal === 'function') on3sSearchFromGlobal(q);
+        return;
+    }
+    if (currentTab === 'salaries' || currentTab === 'rooms_inventory' || currentTab === 'archives') {
         return;
     }
     const normalizeStr = (str) => String(str || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();

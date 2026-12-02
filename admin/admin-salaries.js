@@ -415,8 +415,9 @@ function getActiveRuleParam(code, fallbackObj) {
 // ==============================================================================
 // 2. Изчислително ядро по точната формула (30% 3S + 60% Дисциплина + 10% Рък.)
 // ==============================================================================
-function recomputeWorkerFormula(calc) {
+function recomputeWorkerFormula(calc, customMonthMeta = null) {
     if (!calc) return;
+    const activeMonthMeta = customMonthMeta || salaryMonthMeta;
 
     const lateRule = getActiveRuleParam('LATE_ARRIVAL', { threshold: BONUS_CONSTANTS.LATE_TOLERANCE, penalty: BONUS_CONSTANTS.LATE_DEDUCTION });
     const missingRule = getActiveRuleParam('MISSING_REPORT', { threshold: BONUS_CONSTANTS.MISSING_REPORT_TOLERANCE, penalty: BONUS_CONSTANTS.MISSING_REPORT_DEDUCTION });
@@ -427,7 +428,7 @@ function recomputeWorkerFormula(calc) {
     const perfectRule = getActiveRuleParam('PERFECT_ATTENDANCE', { threshold: 0, bonus: BONUS_CONSTANTS.PERFECT_MONTH_BONUS_EUR });
 
     const baseBonus = Math.max(0, parseFloat(calc.baseBonus) || 0);
-    const effectiveBaseDays = Math.max(1, parseFloat(salaryMonthMeta.effectiveBaseDays) || BONUS_CONSTANTS.DEFAULT_NOMINAL_DAYS);
+    const effectiveBaseDays = Math.max(1, parseFloat(activeMonthMeta.effectiveBaseDays) || BONUS_CONSTANTS.DEFAULT_NOMINAL_DAYS);
 
     // Коефициент присъствие
     const workedDays = (calc.manualWorkedDays !== null && calc.manualWorkedDays !== undefined)
@@ -513,7 +514,7 @@ function recomputeWorkerFormula(calc) {
     calc.eurManager = Math.round((weightedFactor * BONUS_CONSTANTS.WEIGHT_MANAGER * (calc.managerScorePct / 100)) * 100) / 100;
 
     // 5. Поощрения (+ EUR), вкл. авто-проверка "Перфектен месец"
-    const plantActiveCount = (salaryMonthMeta.plantActiveDates || []).length;
+    const plantActiveCount = (activeMonthMeta.plantActiveDates || []).length;
     const minDaysForPerfect = plantActiveCount > 0
         ? Math.max(1, Math.ceil(plantActiveCount * BONUS_CONSTANTS.PERFECT_MONTH_MIN_ATTENDANCE_RATIO))
         : Math.max(1, Math.ceil(effectiveBaseDays * BONUS_CONSTANTS.PERFECT_MONTH_MIN_ATTENDANCE_RATIO));
@@ -558,57 +559,45 @@ window.recomputeWorkerCalculations = function (workerIdx) {
 // ==============================================================================
 // 3. Събиране на данни за месеца
 // ==============================================================================
-window.calculateMonthlySalaries = async function () {
-    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) return;
-    const container = document.getElementById('salariesContainer');
-    if (container && salaryCalculations.length === 0) {
-        container.innerHTML = '<div style="padding:40px; text-align:center; color:#64748b; font-size:1.1em;"><div style="font-size:2em; margin-bottom:10px;">⚙️</div>Анализиране на чекирания, отчети, 3S одити и дисциплина...</div>';
-    }
+async function fetchAndBuildSalaryCalculations(year, monthIdx) {
+    const monthName = MONTH_NAMES_BG[monthIdx];
 
-    isCalculatingSalaries = true;
+    // Разширяваме +/- 1 ден в UTC заявката заради локалната часова зона (+02/+03), после филтрираме точно по локален месец/година
+    const qFrom = new Date(Date.UTC(year, monthIdx, 0, 0, 0, 0)).toISOString();
+    const qTo = new Date(Date.UTC(year, monthIdx + 1, 2, 23, 59, 59, 999)).toISOString();
 
-    try {
-        const year = currentSalaryYear;
-        const monthIdx = currentSalaryMonthIndex;
-        const monthName = MONTH_NAMES_BG[monthIdx];
+    const [persRes, checkRes, auditsRes, workers3sRes, otchetiRes, savedLogsRes] = await Promise.all([
+        client.from('personal').select('*').eq('Статус', 'Активен'),
+        client.from('chekiraniya').select('*').gte('Време', qFrom).lte('Време', qTo).order('Време', { ascending: true }).limit(100000),
+        client.from('audit_3s_logs').select('*').gte('created_at', qFrom).lte('created_at', qTo).order('created_at', { ascending: false }).limit(10000),
+        client.from('audit_3s_workers').select('*').eq('is_active', true),
+        client.from('otcheti').select('id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"').gte('Дата', qFrom).lte('Дата', qTo).limit(50000),
+        client.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year).then(r => r).catch(() => ({ data: [] }))
+    ]);
 
-        // Разширяваме +/- 1 ден в UTC заявката заради локалната часова зона (+02/+03), после филтрираме точно по локален месец/година
-        const qFrom = new Date(Date.UTC(year, monthIdx, 0, 0, 0, 0)).toISOString();
-        const qTo = new Date(Date.UTC(year, monthIdx + 1, 2, 23, 59, 59, 999)).toISOString();
+    if (persRes.error) throw persRes.error;
+    const workers = persRes.data || [];
+    const allChecks = checkRes.data || [];
+    const allAudits = auditsRes.data || [];
+    const workers3s = workers3sRes.data || [];
+    const allOtcheti = otchetiRes.data || [];
+    const savedLogs = savedLogsRes.data || [];
 
-        const [persRes, checkRes, auditsRes, workers3sRes, otchetiRes, savedLogsRes] = await Promise.all([
-            client.from('personal').select('*').eq('Статус', 'Активен'),
-            client.from('chekiraniya').select('*').gte('Време', qFrom).lte('Време', qTo).order('Време', { ascending: true }).limit(100000),
-            client.from('audit_3s_logs').select('*').gte('created_at', qFrom).lte('created_at', qTo).order('created_at', { ascending: false }).limit(10000),
-            client.from('audit_3s_workers').select('*').eq('is_active', true),
-            client.from('otcheti').select('id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"').gte('Дата', qFrom).lte('Дата', qTo).limit(50000),
-            client.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year).then(r => r).catch(() => ({ data: [] }))
-        ]);
-
-        if (persRes.error) throw persRes.error;
-        const workers = persRes.data || [];
-        const allChecks = checkRes.data || [];
-        const allAudits = auditsRes.data || [];
-        const workers3s = workers3sRes.data || [];
-        const allOtcheti = otchetiRes.data || [];
-        const savedLogs = savedLogsRes.data || [];
-
-        const savedLogsMap = {};
-        let savedMonthConfig = null;
-        if (savedLogs.length > 0) {
-            const isApproved = savedLogs.some(s => s.status === 'Одобрено');
-            currentSalaryMonthStatus = isApproved ? 'Одобрено' : 'Чернова';
-            savedLogs.forEach(s => {
-                if (s.worker_email) {
-                    savedLogsMap[s.worker_email.toLowerCase().trim()] = s;
-                    if (!savedMonthConfig && s.details_json && s.details_json.monthConfig) {
-                        savedMonthConfig = s.details_json.monthConfig;
-                    }
+    const savedLogsMap = {};
+    let savedMonthConfig = null;
+    let localMonthStatus = 'Не е запазено';
+    if (savedLogs.length > 0) {
+        const isApproved = savedLogs.some(s => s.status === 'Одобрено');
+        localMonthStatus = isApproved ? 'Одобрено' : 'Чернова';
+        savedLogs.forEach(s => {
+            if (s.worker_email) {
+                savedLogsMap[s.worker_email.toLowerCase().trim()] = s;
+                if (!savedMonthConfig && s.details_json && s.details_json.monthConfig) {
+                    savedMonthConfig = s.details_json.monthConfig;
                 }
-            });
-        } else {
-            currentSalaryMonthStatus = 'Не е запазено';
-        }
+            }
+        });
+    }
 
         // Карта на звената на служителите от audit_3s_workers (поддържа 1 или повече звена на служител)
         const workerSectorsMap = {};
@@ -689,7 +678,7 @@ window.calculateMonthlySalaries = async function () {
             : null;
 
         const autoEffectiveBaseDays = Math.max(1, nominalDays - effectiveOffSet.size);
-        salaryMonthMeta = {
+        const localMonthMeta = {
             nominalDays: nominalDays,
             detectedCollectiveOffDates: detectedCollectiveOffDates,
             manualCollectiveOffDates: Array.from(effectiveOffSet).sort(),
@@ -990,12 +979,52 @@ window.calculateMonthlySalaries = async function () {
                 year: year
             };
 
-            recomputeWorkerFormula(calcObj);
+            recomputeWorkerFormula(calcObj, localMonthMeta);
             results.push(calcObj);
         });
 
         results.sort((a, b) => a.workerName.localeCompare(b.workerName, 'bg'));
-        salaryCalculations = results;
+        return { results, monthMeta: localMonthMeta, monthStatus: localMonthStatus };
+}
+
+window.computeWorkerBonusSummary = async function (workerEmail) {
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) return null;
+    const targetEmail = String(workerEmail || '').toLowerCase().trim();
+    if (!targetEmail) return null;
+
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonthIdx = now.getMonth();
+
+    if (salaryCalculations.length > 0 && currentSalaryYear === curYear && currentSalaryMonthIndex === curMonthIdx) {
+        const existing = salaryCalculations.find(c => String(c.workerEmail || '').toLowerCase().trim() === targetEmail);
+        if (existing) {
+            return { calc: existing, monthMeta: salaryMonthMeta, monthStatus: currentSalaryMonthStatus };
+        }
+    }
+
+    if (salaryRulesCache.length === 0) {
+        await loadSalaryRules();
+    }
+    const built = await fetchAndBuildSalaryCalculations(curYear, curMonthIdx);
+    const calc = built.results.find(c => String(c.workerEmail || '').toLowerCase().trim() === targetEmail) || null;
+    return { calc, monthMeta: built.monthMeta, monthStatus: built.monthStatus };
+};
+
+window.calculateMonthlySalaries = async function () {
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) return;
+    const container = document.getElementById('salariesContainer');
+    if (container && salaryCalculations.length === 0) {
+        container.innerHTML = '<div style="padding:40px; text-align:center; color:#64748b; font-size:1.1em;"><div style="font-size:2em; margin-bottom:10px;">⚙️</div>Анализиране на чекирания, отчети, 3S одити и дисциплина...</div>';
+    }
+
+    isCalculatingSalaries = true;
+
+    try {
+        const built = await fetchAndBuildSalaryCalculations(currentSalaryYear, currentSalaryMonthIndex);
+        salaryMonthMeta = built.monthMeta;
+        currentSalaryMonthStatus = built.monthStatus;
+        salaryCalculations = built.results;
     } catch (err) {
         console.error('Error calculating monthly salaries:', err);
         Swal.fire('Грешка при изчисление', err.message, 'error');

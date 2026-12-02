@@ -489,15 +489,26 @@ async function claimCurrentTaskDOM(taskId) {
             try {
                 const { data: recentRows, error: checkErr } = await client
                     .from('otcheti')
-                    .select('"Статус", "Време Старт", "Дата"')
+                    .select('"Статус", "Време Старт", "Дата", "ID План"')
                     .eq('Оператор', currentOperator)
                     .eq('ID Детайл', taskData.name)
                     .eq('Операция', taskData.op)
                     .order('Дата', { ascending: false })
                     .limit(1);
                 if (!checkErr && recentRows && recentRows.length > 0 && recentRows[0]['Статус'] === 'Започната') {
-                    alreadyStartedInDb = true;
-                    existingStartTime = recentRows[0]['Време Старт'] || recentRows[0]['Дата'];
+                    const rowPlanStr = (recentRows[0]['ID План'] !== null && recentRows[0]['ID План'] !== undefined)
+                        ? String(recentRows[0]['ID План']).trim()
+                        : '';
+                    const taskPlanStr = (taskData.plan_id !== null && taskData.plan_id !== undefined)
+                        ? String(taskData.plan_id).trim()
+                        : '';
+                    const isSamePlan = (taskPlanStr === '')
+                        ? (rowPlanStr === '' || rowPlanStr.toLowerCase() === 'null')
+                        : (rowPlanStr === taskPlanStr);
+                    if (isSamePlan) {
+                        alreadyStartedInDb = true;
+                        existingStartTime = recentRows[0]['Време Старт'] || recentRows[0]['Дата'];
+                    }
                 }
             } catch (checkEx) {
                 console.warn('Грешка при проверка на вече започната задача:', checkEx);
@@ -570,30 +581,39 @@ function clearTaskActiveState(taskId) {
     return remainingTaken;
 }
 
-function pauseTaskDOM(taskId) {
+async function pauseTaskDOM(taskId) {
+    if (window._isPausingTask) return;
     if (navigator.vibrate) navigator.vibrate(50);
+    window._isPausingTask = true;
+    window._loadTasksSeq = (window._loadTasksSeq || 0) + 1;
     try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
 
     let taskData = globalTasks.find(t => t.id === taskId);
-    if (taskData) {
-        client.from('otcheti').insert([{
-            "ID План": taskData.plan_id,
-            "ID Детайл": taskData.name,
-            "Оператор": currentOperator,
-            "Количество": 0,
-            "Операция": taskData.op,
-            "Статус": "Прекъсната",
-            "Дата": new Date().toISOString(),
-            "Време Старт": window['startTime_' + taskId] || new Date().toISOString()
-        }]).then(res => { if (res.error) console.error("Грешка при сигнал Прекъсната", res.error); });
-    }
-
-    // Ако операторът прекъсне задачата и няма други поети, го връщаме към свободните задачи
     const remainingTaken = clearTaskActiveState(taskId);
     if (currentTaskFilter === 'taken' && remainingTaken.length === 0) {
         setTaskFilter('ready');
     } else {
         renderTasks(globalTasks);
+    }
+
+    try {
+        if (taskData) {
+            const res = await client.from('otcheti').insert([{
+                "ID План": taskData.plan_id,
+                "ID Детайл": taskData.name,
+                "Оператор": currentOperator,
+                "Количество": 0,
+                "Операция": taskData.op,
+                "Статус": "Прекъсната",
+                "Дата": new Date().toISOString(),
+                "Време Старт": window['startTime_' + taskId] || new Date().toISOString()
+            }]);
+            if (res && res.error) console.error("Грешка при сигнал Прекъсната", res.error);
+        }
+    } catch (err) {
+        console.error("Грешка при сигнал Прекъсната", err);
+    } finally {
+        window._isPausingTask = false;
     }
 }
 
@@ -616,10 +636,11 @@ async function finishTask(taskId, btn) {
 
     const origBtnHtml = btn ? btn.innerHTML : '✅ ОТЧЕТИ';
     const restoreSubmitBtn = () => {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = origBtnHtml;
-        }
+        const targets = [btn, document.getElementById('btn_' + taskId)].filter(Boolean);
+        targets.forEach(b => {
+            b.disabled = false;
+            b.innerHTML = origBtnHtml;
+        });
     };
     if (btn) {
         btn.disabled = true;
@@ -771,7 +792,7 @@ async function finishTask(taskId, btn) {
             saveToOfflineQueue(inserts, taskId, 'Отчетени: ' + val + ' бр.');
         } else {
             Swal.fire('❌ Грешка при запис', err.message, 'error');
-            btn.disabled = false; btn.innerHTML = "✅ ОТЧЕТИ";
+            restoreSubmitBtn();
         }
     }
 }
@@ -1044,7 +1065,24 @@ async function reportScrap(taskId, btn) {
     let taskData = globalTasks.find(t => t.id === taskId);
     if (!taskData) return;
 
-    taskData = await refreshTaskStockBeforeSubmit(taskId, taskData, inputElem);
+    const origScrapHtml = btn ? btn.innerHTML : 'БРАК';
+    const restoreScrapBtn = () => {
+        const targets = [btn, document.getElementById('btn_scrap_' + taskId)].filter(Boolean);
+        targets.forEach(b => {
+            b.disabled = false;
+            b.innerHTML = origScrapHtml;
+        });
+    };
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '⏳...';
+    }
+
+    try {
+        taskData = await refreshTaskStockBeforeSubmit(taskId, taskData, inputElem);
+    } catch (e) {
+        console.warn('refreshTaskStockBeforeSubmit scrap warning:', e);
+    }
 
     let isDiscrepancyAccepted = false;
     let prevStock = (taskData.hasPrevOp && taskData.prevOpStock !== undefined) ? taskData.prevOpStock : (taskData.maxAllowed || 0);
@@ -1096,7 +1134,7 @@ async function reportScrap(taskId, btn) {
             focusConfirm: true
         });
 
-        if (!warnResult.isConfirmed) return;
+        if (!warnResult.isConfirmed) { restoreScrapBtn(); return; }
         isDiscrepancyAccepted = true;
     }
 
@@ -1112,19 +1150,28 @@ async function reportScrap(taskId, btn) {
             });
             checkboxHtml += '</div>';
             const { value: formValues, isConfirmed } = await Swal.fire({ title: 'Бракуване', html: `Ще бракувате <b>${val} бр.</b><br>` + checkboxHtml, icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ', preConfirm: () => { let scrapped = []; document.querySelectorAll('.scrap-child-cb:checked').forEach(cb => scrapped.push(cb.value)); return scrapped; } });
-            if (isConfirmed) await executeScrapLogic(taskData, val, children, formValues, isDiscrepancyAccepted, prevStock, missingQty);
+            if (isConfirmed) {
+                await executeScrapLogic(taskData, val, children, formValues, isDiscrepancyAccepted, prevStock, missingQty, restoreScrapBtn);
+            } else {
+                restoreScrapBtn();
+            }
             return;
         }
     }
 
     if (isDiscrepancyAccepted) {
-        await executeScrapLogic(taskData, val, [], [], true, prevStock, missingQty);
+        await executeScrapLogic(taskData, val, [], [], true, prevStock, missingQty, restoreScrapBtn);
     } else {
-        Swal.fire({ title: 'Сигурен ли си?', text: "⚠️ БРАКУВАШ " + val + " бр.", icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ' }).then(async (result) => { if (result.isConfirmed) await executeScrapLogic(taskData, val, [], [], false, prevStock, 0); });
+        const result = await Swal.fire({ title: 'Сигурен ли си?', text: "⚠️ БРАКУВАШ " + val + " бр.", icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ' });
+        if (result.isConfirmed) {
+            await executeScrapLogic(taskData, val, [], [], false, prevStock, 0, restoreScrapBtn);
+        } else {
+            restoreScrapBtn();
+        }
     }
 }
 
-async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNames, isDiscrepancyAccepted = false, prevStock = 0, missingQty = 0) {
+async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNames, isDiscrepancyAccepted = false, prevStock = 0, missingQty = 0, restoreScrapBtn = null) {
     Swal.fire({ title: 'Проверка и Отразяване на брака...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
     try {
         if (taskData.hasLimit && !isDiscrepancyAccepted) {
@@ -1208,6 +1255,8 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         const remainingAfterScrap = clearTaskActiveState(taskData.id);
         if (remainingAfterScrap.length === 0 && currentTaskFilter === 'taken') {
             setTaskFilter('ready');
+        } else if (typeof renderTasks === 'function') {
+            renderTasks(globalTasks);
         }
         Swal.close();
         loadTasks(true, true);
@@ -1240,6 +1289,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             saveToOfflineQueue(inserts, taskData.id, 'БРАК: ' + val + ' бр.');
         } else {
             Swal.fire('❌ Грешка при запис', err.message, 'error');
+            if (typeof restoreScrapBtn === 'function') restoreScrapBtn();
         }
     }
 }
@@ -1248,11 +1298,12 @@ async function forceCancelTask(taskId, taskData, msg) {
     let startedAt = window['startTime_' + taskId] || new Date().toISOString();
     try {
         await client.from('otcheti').insert([{
+            "ID План": taskData ? taskData.plan_id : null,
             "ID Детайл": taskData.name,
             "Оператор": currentOperator,
             "Количество": 0,
             "Операция": taskData.op,
-            "Статус": "Авто приключена",
+            "Статус": "Авто-приключена",
             "Дата": new Date().toISOString(),
             "Време Старт": startedAt
         }]);
@@ -1261,6 +1312,8 @@ async function forceCancelTask(taskId, taskData, msg) {
     const remainingAfterCancel = clearTaskActiveState(taskId);
     if (remainingAfterCancel.length === 0 && currentTaskFilter === 'taken') {
         setTaskFilter('ready');
+    } else if (typeof renderTasks === 'function') {
+        renderTasks(globalTasks);
     }
     Swal.fire({ title: 'Автоматично приключена', text: msg, icon: 'info', confirmButtonText: 'Разбрах' }).then(() => { loadTasks(true, true); });
 }

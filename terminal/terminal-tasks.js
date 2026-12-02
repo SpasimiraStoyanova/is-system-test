@@ -383,6 +383,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
   window._loadTasksSeq = (window._loadTasksSeq || 0) + 1;
   const myLoadSeq = window._loadTasksSeq;
   const loadStartedAt = Date.now();
+  window._activeLoadTasksToken = myLoadSeq;
   window._isTerminalTasksLoading = true;
   try {
   let checkInPromise = null;
@@ -487,7 +488,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           let op = normalizeStr(r['Операция']);
           let key = code + '_' + op; 
           
-          if (r['Статус'] === 'Брак' || r['Статус'] === 'Отчетено' || r['Статус'] === 'Прекъсната' || r['Статус'] === 'Авто-приключена') {
+          if (r['Статус'] === 'Брак' || r['Статус'] === 'Отчетено' || r['Статус'] === 'Прекъсната' || r['Статус'] === 'Авто-приключена' || r['Статус'] === 'Авто приключена') {
               if (String(r['Оператор']).trim() === currentOperator.trim() && takenOps[key] === undefined) takenOps[key] = { isTaken: false };
           }
           else if (r['Статус'] === 'Започната') {
@@ -1784,19 +1785,19 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       } else if (takenCount === 0 && !window._isClaimingTask) {
           activeTaskId = null;
       }
+      let didSwitchFilter = false;
       if (currentTaskFilter === 'taken' && takenCount === 0 && !activeTaskId && !window._isClaimingTask) {
-          window._hasCompletedInitialTerminalLoad = true;
           setTaskFilter('ready');
-          return;
-      }
-      if (!window._hasCompletedInitialTerminalLoad && !isSilent && !forceRefresh && takenCount > 0 && currentTaskFilter === 'ready') {
-          window._hasCompletedInitialTerminalLoad = true;
+          didSwitchFilter = true;
+      } else if (!window._hasCompletedInitialTerminalLoad && !isSilent && !forceRefresh && takenCount > 0 && currentTaskFilter === 'ready') {
           setTaskFilter('taken');
-          return;
+          didSwitchFilter = true;
       }
       window._hasCompletedInitialTerminalLoad = true;
 
-      renderTasks(globalTasks);
+      if (!didSwitchFilter) {
+          renderTasks(globalTasks);
+      }
       if (typeof trackBlockedToReadyTransitions === 'function') {
           trackBlockedToReadyTransitions(globalTasks);
       }
@@ -1811,7 +1812,9 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       }
   } catch (err) { console.error(err); document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + err.message + '</div>'; }
   } finally {
-      window._isTerminalTasksLoading = false;
+      if (window._activeLoadTasksToken === myLoadSeq) {
+          window._isTerminalTasksLoading = false;
+      }
   }
 }
 

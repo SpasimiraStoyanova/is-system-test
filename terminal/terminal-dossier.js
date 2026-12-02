@@ -431,7 +431,7 @@ function renderTermWorkList() {
         let statusBadge = '';
         if (status === 'Брак') {
             statusBadge = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:2px 8px; border-radius:6px; font-size:0.75em; font-weight:800;">🔴 Брак</span>`;
-        } else if (status === 'Авто-приключена') {
+        } else if (status === 'Авто-приключена' || status === 'Авто приключена') {
             statusBadge = `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:6px; font-size:0.75em; font-weight:800;">🕒 Авто</span>`;
         } else {
             statusBadge = `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:2px 8px; border-radius:6px; font-size:0.75em; font-weight:800;">🟢 Отчетено</span>`;
