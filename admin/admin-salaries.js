@@ -1047,6 +1047,7 @@ function renderSalariesLayout() {
                     <button type="button" class="btn-primary" onclick="openBonusRulesModal()" style="padding:7px 13px; font-size:0.86em; background:#4f46e5;">⚙️ Правила</button>
                     <button type="button" class="btn-primary" onclick="openPositionLevelMatrixModal()" style="padding:7px 13px; font-size:0.86em; background:#7c3aed;">📋 Матрица Нива</button>
                     <button type="button" class="btn-primary" onclick="exportSalariesToExcel()" style="padding:7px 13px; font-size:0.86em; background:#059669;">📥 Excel</button>
+                    ${(typeof window.canChangeFinancePin === 'function' && window.canChangeFinancePin()) ? `<button type="button" class="btn-primary" onclick="if(window.openChangeFinancePinModal) window.openChangeFinancePinModal()" style="padding:7px 13px; font-size:0.86em; background:#0f766e;" title="Смени финансовата парола">🔑 Смени парола</button>` : ''}
                     <button type="button" class="btn-primary" onclick="if(window.lockFinanceAccess) window.lockFinanceAccess()" style="padding:7px 13px; font-size:0.86em; background:#dc2626;" title="Заключи финансовата информация с ПИН">🔒 Заключи</button>
                     ${isViewer ? '' : `
                     <button type="button" class="btn-primary" onclick="saveMonthlySalariesToDb('Чернова')" style="padding:7px 13px; font-size:0.86em; background:#475569;">💾 Чернова</button>

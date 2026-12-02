@@ -8,7 +8,7 @@ window.isFinancePinUnlocked = false;
 window.isPersonnelFinanceVisible = false;
 window.adminNamesByEmail = window.adminNamesByEmail || {};
 
-const FINANCE_ACCESS_PIN = '141516';
+const FINANCE_PIN_ADMINS = ['sstoyanova.amci@gmail.com', 'ivaylo.avr@gmail.com'];
 
 window.isViewerMode = function () {
     return window.isAdminViewer === true;
@@ -16,6 +16,12 @@ window.isViewerMode = function () {
 
 window.canViewFinance = function () {
     return true;
+};
+
+window.canChangeFinancePin = function () {
+    if (window.isViewerMode()) return false;
+    const email = (typeof window.getAdminEmail === 'function' ? window.getAdminEmail() : '').toLowerCase().trim();
+    return FINANCE_PIN_ADMINS.includes(email);
 };
 
 window.isFinanceUnlocked = function () {
@@ -112,38 +118,149 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
     }
     if (!forcePrompt && window.isFinanceUnlocked()) return true;
 
-    const { value: pin } = await Swal.fire({
-        title: '🔐 Финансов ПИН достъп',
+    const { value: verified } = await Swal.fire({
+        title: '🔐 Финансов ПИН / Парола',
         html: `
             <div style="font-size:0.9em; color:#475569; margin-bottom:10px;">
                 ${actionLabel}
             </div>
-            <input id="swalFinancePinInp" type="text" name="fin_pin_unlock" inputmode="numeric" autocomplete="off" data-lpignore="true" placeholder="Въведете ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800; -webkit-text-security: disc;">
+            <input id="swalFinancePinInp" type="text" name="fin_pin_unlock" autocomplete="off" data-lpignore="true" placeholder="Въведете парола / ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800; -webkit-text-security: disc;">
         `,
         showCancelButton: true,
         confirmButtonText: '🔓 Отключи',
         cancelButtonText: 'Отказ',
         confirmButtonColor: '#4338ca',
+        showLoaderOnConfirm: true,
+        allowOutsideClick: () => !Swal.isLoading(),
         didOpen: () => {
             const inp = document.getElementById('swalFinancePinInp');
             if (inp) inp.focus();
         },
-        preConfirm: () => {
+        preConfirm: async () => {
             const val = String(document.getElementById('swalFinancePinInp')?.value || '').trim();
-            if (val !== FINANCE_ACCESS_PIN) {
-                Swal.showValidationMessage('❌ Грешен ПИН код!');
+            if (!val) {
+                Swal.showValidationMessage('Моля, въведете финансовия ПИН / парола.');
                 return false;
             }
-            return val;
+            try {
+                const { data, error } = await client.rpc('verify_finance_pin', { p_pin: val });
+                if (error) {
+                    const msg = String(error.message || '');
+                    if (error.code === 'PGRST202' || error.code === '42883' || msg.includes('verify_finance_pin')) {
+                        Swal.showValidationMessage('⚠️ Първо изпълнете SQL скрипта setup_finance_pin.sql в Supabase.');
+                    } else {
+                        Swal.showValidationMessage('Грешка при проверка: ' + msg);
+                    }
+                    return false;
+                }
+                if (data !== true) {
+                    Swal.showValidationMessage('❌ Грешен ПИН / парола!');
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                Swal.showValidationMessage('Грешка при проверка: ' + (err.message || err));
+                return false;
+            }
         }
     });
 
-    if (pin === FINANCE_ACCESS_PIN) {
+    if (verified === true) {
         window.isFinancePinUnlocked = true;
         window.applyFinanceVisibilityGuards();
         return true;
     }
     return false;
+};
+
+window.openChangeFinancePinModal = async function () {
+    if (!window.canChangeFinancePin()) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire('🔒 Ограничен достъп', 'Само оторизираните администратори могат да сменят финансовата парола.', 'warning');
+        }
+        return;
+    }
+
+    const res = await Swal.fire({
+        title: '🔑 Смени финансова парола',
+        width: 440,
+        html: `
+            <div style="text-align:left; font-size:0.9em; display:flex; flex-direction:column; gap:10px;">
+                <div style="background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; border-radius:8px; padding:8px 10px; font-size:0.84em; font-weight:700;">
+                    🛡️ Паролата се пази само като криптиран хеш в Supabase (не присъства никъде в кода).
+                </div>
+                <div>
+                    <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Текуща финансова парола / ПИН:</label>
+                    <input id="swalFinOldPin" type="text" name="fin_old_pin" autocomplete="off" data-lpignore="true" placeholder="••••••" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em; -webkit-text-security: disc;">
+                </div>
+                <div>
+                    <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Нова парола / ПИН (поне 4 символа):</label>
+                    <input id="swalFinNewPin1" type="text" name="fin_new_pin_1" autocomplete="off" data-lpignore="true" placeholder="Минимум 4 символа" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em; -webkit-text-security: disc;">
+                </div>
+                <div>
+                    <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Повторете новата парола / ПИН:</label>
+                    <input id="swalFinNewPin2" type="text" name="fin_new_pin_2" autocomplete="off" data-lpignore="true" placeholder="Повторете новата парола" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em; -webkit-text-security: disc;">
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: '💾 Запази новата парола',
+        cancelButtonText: 'Отказ',
+        confirmButtonColor: '#0f766e',
+        showLoaderOnConfirm: true,
+        allowOutsideClick: () => !Swal.isLoading(),
+        didOpen: () => {
+            const oldInp = document.getElementById('swalFinOldPin');
+            if (oldInp) oldInp.focus();
+        },
+        preConfirm: async () => {
+            const oldPin = String(document.getElementById('swalFinOldPin')?.value || '').trim();
+            const new1 = String(document.getElementById('swalFinNewPin1')?.value || '').trim();
+            const new2 = String(document.getElementById('swalFinNewPin2')?.value || '').trim();
+
+            if (!oldPin) {
+                Swal.showValidationMessage('Въведете текущата финансова парола.');
+                return false;
+            }
+            if (new1.length < 4) {
+                Swal.showValidationMessage('Новата парола трябва да е поне 4 символа.');
+                return false;
+            }
+            if (new1 !== new2) {
+                Swal.showValidationMessage('Двете нови пароли не съвпадат!');
+                return false;
+            }
+
+            try {
+                const { data, error } = await client.rpc('change_finance_pin', {
+                    p_old_pin: oldPin,
+                    p_new_pin: new1
+                });
+                if (error) {
+                    Swal.showValidationMessage('Грешка: ' + error.message);
+                    return false;
+                }
+                if (!data || data.ok !== true) {
+                    Swal.showValidationMessage('❌ ' + ((data && data.error) || 'Неуспешна промяна.'));
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                Swal.showValidationMessage('Грешка: ' + (err.message || err));
+                return false;
+            }
+        }
+    });
+
+    if (res.isConfirmed && res.value === true) {
+        Swal.fire({
+            icon: 'success',
+            title: '✅ Финансовата парола е сменена!',
+            text: 'Новата парола влиза в сила веднага при следващо отключване.',
+            timer: 2200,
+            showConfirmButton: false
+        });
+    }
 };
 
 window.togglePersonnelFinanceColumns = async function () {
@@ -1568,70 +1685,70 @@ function renderMoreAdminTableRows(chunkSize = ADMIN_TABLE_PAGE_SIZE) {
 }
 
 function buildDynamicTableRow(item, trueIndex, config) {
-        const row = document.createElement('tr');
-        if (currentTab === 'chekiraniya') {
-            let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(item['Време']); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
-            const noteUpper = String(item['Бележка'] || '').toUpperCase();
-            const locLower = String(item['Локация'] || '').toLowerCase();
-            const isLocIssue = noteUpper.includes('ИЗВЪН ОБЕКТА') || noteUpper.includes('ЛИПСВА') || noteUpper.includes('GPS') || noteUpper.includes('ОБХВАТ') || noteUpper.includes('ГРЕШКА ЛОКАЦИЯ') || noteUpper.includes('НЕПРАВИЛНО ЧЕКИРАНЕ') || locLower.includes('отказан') || locLower.includes('обхват') || locLower.includes('таймаут');
-            if (isLate || isLocIssue) { row.style.backgroundColor = '#fef2f2'; row.style.borderLeft = '5px solid #ef4444'; }
-            else if (item['Действие'] === 'Авто излизане') { row.style.backgroundColor = '#fffbeb'; row.style.borderLeft = '5px solid #f59e0b'; }
-            else if (item['Действие'] === 'Проверка локация') { row.style.backgroundColor = '#faf5ff'; row.style.borderLeft = '5px solid #a855f7'; }
+    const row = document.createElement('tr');
+    if (currentTab === 'chekiraniya') {
+        let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(item['Време']); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
+        const noteUpper = String(item['Бележка'] || '').toUpperCase();
+        const locLower = String(item['Локация'] || '').toLowerCase();
+        const isLocIssue = noteUpper.includes('ИЗВЪН ОБЕКТА') || noteUpper.includes('ЛИПСВА') || noteUpper.includes('GPS') || noteUpper.includes('ОБХВАТ') || noteUpper.includes('ГРЕШКА ЛОКАЦИЯ') || noteUpper.includes('НЕПРАВИЛНО ЧЕКИРАНЕ') || locLower.includes('отказан') || locLower.includes('обхват') || locLower.includes('таймаут');
+        if (isLate || isLocIssue) { row.style.backgroundColor = '#fef2f2'; row.style.borderLeft = '5px solid #ef4444'; }
+        else if (item['Действие'] === 'Авто излизане') { row.style.backgroundColor = '#fffbeb'; row.style.borderLeft = '5px solid #f59e0b'; }
+        else if (item['Действие'] === 'Проверка локация') { row.style.backgroundColor = '#faf5ff'; row.style.borderLeft = '5px solid #a855f7'; }
+    }
+    if (currentTab === 'personal') {
+        if (item['Статус'] === 'Блокиран') { row.style.backgroundColor = '#fef2f2'; row.style.color = '#991b1b'; }
+    }
+    if (currentTab === 'sklad_inventory') {
+        if (typeof item['Общо'] === 'number' && item['Общо'] < 0) {
+            row.style.backgroundColor = '#fff7ed';
+            row.style.borderLeft = '5px solid #ea580c';
         }
-        if (currentTab === 'personal') {
-            if (item['Статус'] === 'Блокиран') { row.style.backgroundColor = '#fef2f2'; row.style.color = '#991b1b'; }
+    }
+
+    if (!config.readOnlyTab) {
+        const tdCheck = document.createElement('td'); tdCheck.style.textAlign = 'center';
+        const isChecked = selectedIndices.has(trueIndex) ? 'checked' : '';
+        tdCheck.innerHTML = `<input type="checkbox" class="row-checkbox row-cb" data-index="${trueIndex}" onchange="toggleRowSelection(event, ${trueIndex})" ${isChecked}>`;
+        row.appendChild(tdCheck);
+    }
+
+    config.fields.forEach(f => {
+        if (f.hideOnAdd || f.hideInTable || isPersonalFinanceFieldHidden(f)) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
+
+        if (currentTab === 'personal' && f.name === 'Статус') {
+            if (val === 'Активен') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
+            else td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🛑 ${val}</span>`;
+            row.appendChild(td); return;
         }
-        if (currentTab === 'sklad_inventory') {
-            if (typeof item['Общо'] === 'number' && item['Общо'] < 0) {
-                row.style.backgroundColor = '#fff7ed';
-                row.style.borderLeft = '5px solid #ea580c';
+
+        if (currentTab === 'personal' && f.name === 'Ниво') {
+            if (val) {
+                const lvlBadge = document.createElement('span');
+                lvlBadge.style.cssText = 'background:#f5f3ff; color:#5b21b6; border:1px solid #ddd6fe; padding:3px 9px; border-radius:10px; font-weight:700; font-size:0.86em; display:inline-block;';
+                lvlBadge.textContent = val;
+                td.appendChild(lvlBadge);
+            } else {
+                td.innerHTML = '<span style="color:#94a3b8; font-size:0.86em;">—</span>';
             }
+            row.appendChild(td); return;
         }
 
-        if (!config.readOnlyTab) {
-            const tdCheck = document.createElement('td'); tdCheck.style.textAlign = 'center';
-            const isChecked = selectedIndices.has(trueIndex) ? 'checked' : '';
-            tdCheck.innerHTML = `<input type="checkbox" class="row-checkbox row-cb" data-index="${trueIndex}" onchange="toggleRowSelection(event, ${trueIndex})" ${isChecked}>`;
-            row.appendChild(tdCheck);
-        }
+        if (currentTab === 'plan' && f.name === 'produced_info') {
+            let done = item['__doneQty'] !== undefined ? item['__doneQty'] : 0;
+            let target = item['__targetQty'] !== undefined ? item['__targetQty'] : (parseFloat(item['Целево количество']) || 0);
+            let remain = item['__remainQty'] !== undefined ? item['__remainQty'] : Math.max(0, target - done);
 
-        config.fields.forEach(f => {
-            if (f.hideOnAdd || f.hideInTable || isPersonalFinanceFieldHidden(f)) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
-
-            if (currentTab === 'personal' && f.name === 'Статус') {
-                if (val === 'Активен') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
-                else td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🛑 ${val}</span>`;
-                row.appendChild(td); return;
+            let badge = '';
+            if (done > target) {
+                let surplus = done - target;
+                badge = `<span style="color:#15803d; font-weight:800; background:#f0fdf4; border:1px solid #bbf7d0; padding:2px 7px; border-radius:8px; font-size:0.82em;" title="Свръхизпълнение с ${surplus} бр.">🟢 +${surplus} свръх</span>`;
+            } else if (remain > 0) {
+                badge = `<span style="color:#ea580c; font-weight:800; background:#fff7ed; border:1px solid #fed7aa; padding:2px 7px; border-radius:8px; font-size:0.82em;" title="Остават ${remain} бр. за изработка">⏳ -${remain} ост.</span>`;
+            } else {
+                badge = `<span style="color:#15803d; font-weight:800; background:#f0fdf4; border:1px solid #bbf7d0; padding:2px 7px; border-radius:8px; font-size:0.82em;" title="Планът е изпълнен на 100%">✅ Изпълнен</span>`;
             }
 
-            if (currentTab === 'personal' && f.name === 'Ниво') {
-                if (val) {
-                    const lvlBadge = document.createElement('span');
-                    lvlBadge.style.cssText = 'background:#f5f3ff; color:#5b21b6; border:1px solid #ddd6fe; padding:3px 9px; border-radius:10px; font-weight:700; font-size:0.86em; display:inline-block;';
-                    lvlBadge.textContent = val;
-                    td.appendChild(lvlBadge);
-                } else {
-                    td.innerHTML = '<span style="color:#94a3b8; font-size:0.86em;">—</span>';
-                }
-                row.appendChild(td); return;
-            }
-
-            if (currentTab === 'plan' && f.name === 'produced_info') {
-                let done = item['__doneQty'] !== undefined ? item['__doneQty'] : 0;
-                let target = item['__targetQty'] !== undefined ? item['__targetQty'] : (parseFloat(item['Целево количество']) || 0);
-                let remain = item['__remainQty'] !== undefined ? item['__remainQty'] : Math.max(0, target - done);
-
-                let badge = '';
-                if (done > target) {
-                    let surplus = done - target;
-                    badge = `<span style="color:#15803d; font-weight:800; background:#f0fdf4; border:1px solid #bbf7d0; padding:2px 7px; border-radius:8px; font-size:0.82em;" title="Свръхизпълнение с ${surplus} бр.">🟢 +${surplus} свръх</span>`;
-                } else if (remain > 0) {
-                    badge = `<span style="color:#ea580c; font-weight:800; background:#fff7ed; border:1px solid #fed7aa; padding:2px 7px; border-radius:8px; font-size:0.82em;" title="Остават ${remain} бр. за изработка">⏳ -${remain} ост.</span>`;
-                } else {
-                    badge = `<span style="color:#15803d; font-weight:800; background:#f0fdf4; border:1px solid #bbf7d0; padding:2px 7px; border-radius:8px; font-size:0.82em;" title="Планът е изпълнен на 100%">✅ Изпълнен</span>`;
-                }
-
-                td.innerHTML = `
+            td.innerHTML = `
                     <div style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
                         <span style="font-weight:800; color:#1e293b; font-size:1.02em;">${done}</span>
                         <span style="color:#94a3b8; font-size:0.85em;">/</span>
@@ -1639,51 +1756,51 @@ function buildDynamicTableRow(item, trueIndex, config) {
                         ${badge}
                     </div>
                 `;
-                td.style.minWidth = '170px';
-                row.appendChild(td); return;
+            td.style.minWidth = '170px';
+            row.appendChild(td); return;
+        }
+
+        if (currentTab === 'plan' && f.name === 'progress_bar') {
+            let pct = item['__pct'] !== undefined ? item['__pct'] : 0;
+            let done = item['__doneQty'] !== undefined ? item['__doneQty'] : 0;
+            let target = item['__targetQty'] !== undefined ? item['__targetQty'] : (parseFloat(item['Целево количество']) || 0);
+            let lastOp = item['__lastOp'] ? ` | Последна оп.: ${item['__lastOp']}` : '';
+
+            let barColor = 'linear-gradient(90deg, #10b981, #059669)';
+            let badgeBg = '#dcfce7';
+            let badgeColor = '#15803d';
+            let badgeBorder = '#bbf7d0';
+
+            if (pct >= 100) {
+                barColor = 'linear-gradient(90deg, #10b981, #059669)';
+                badgeBg = '#dcfce7';
+                badgeColor = '#15803d';
+                badgeBorder = '#bbf7d0';
+            } else if (pct >= 70) {
+                barColor = 'linear-gradient(90deg, #3b82f6, #2563eb)';
+                badgeBg = '#dbeafe';
+                badgeColor = '#1d4ed8';
+                badgeBorder = '#bfdbfe';
+            } else if (pct >= 35) {
+                barColor = 'linear-gradient(90deg, #f59e0b, #d97706)';
+                badgeBg = '#fef3c7';
+                badgeColor = '#b45309';
+                badgeBorder = '#fde68a';
+            } else if (pct > 0) {
+                barColor = 'linear-gradient(90deg, #f97316, #ea580c)';
+                badgeBg = '#ffedd5';
+                badgeColor = '#c2410c';
+                badgeBorder = '#fed7aa';
+            } else {
+                barColor = '#e2e8f0';
+                badgeBg = '#f1f5f9';
+                badgeColor = '#64748b';
+                badgeBorder = '#e2e8f0';
             }
 
-            if (currentTab === 'plan' && f.name === 'progress_bar') {
-                let pct = item['__pct'] !== undefined ? item['__pct'] : 0;
-                let done = item['__doneQty'] !== undefined ? item['__doneQty'] : 0;
-                let target = item['__targetQty'] !== undefined ? item['__targetQty'] : (parseFloat(item['Целево количество']) || 0);
-                let lastOp = item['__lastOp'] ? ` | Последна оп.: ${item['__lastOp']}` : '';
+            let fillWidth = Math.min(100, Math.max(0, pct));
 
-                let barColor = 'linear-gradient(90deg, #10b981, #059669)';
-                let badgeBg = '#dcfce7';
-                let badgeColor = '#15803d';
-                let badgeBorder = '#bbf7d0';
-
-                if (pct >= 100) {
-                    barColor = 'linear-gradient(90deg, #10b981, #059669)';
-                    badgeBg = '#dcfce7';
-                    badgeColor = '#15803d';
-                    badgeBorder = '#bbf7d0';
-                } else if (pct >= 70) {
-                    barColor = 'linear-gradient(90deg, #3b82f6, #2563eb)';
-                    badgeBg = '#dbeafe';
-                    badgeColor = '#1d4ed8';
-                    badgeBorder = '#bfdbfe';
-                } else if (pct >= 35) {
-                    barColor = 'linear-gradient(90deg, #f59e0b, #d97706)';
-                    badgeBg = '#fef3c7';
-                    badgeColor = '#b45309';
-                    badgeBorder = '#fde68a';
-                } else if (pct > 0) {
-                    barColor = 'linear-gradient(90deg, #f97316, #ea580c)';
-                    badgeBg = '#ffedd5';
-                    badgeColor = '#c2410c';
-                    badgeBorder = '#fed7aa';
-                } else {
-                    barColor = '#e2e8f0';
-                    badgeBg = '#f1f5f9';
-                    badgeColor = '#64748b';
-                    badgeBorder = '#e2e8f0';
-                }
-
-                let fillWidth = Math.min(100, Math.max(0, pct));
-
-                td.innerHTML = `
+            td.innerHTML = `
                     <div style="display:flex; align-items:center; gap:8px; min-width:130px; max-width:180px;" title="Цел: ${target} бр. | Изработени: ${done} бр. (${pct}%)${lastOp}">
                         <div style="flex:1; background:#e2e8f0; border-radius:10px; height:12px; position:relative; overflow:hidden; box-shadow:inset 0 1px 2px rgba(0,0,0,0.08);">
                             <div style="width:${fillWidth}%; height:100%; background:${barColor}; border-radius:10px; transition:width 0.3s ease;"></div>
@@ -1693,194 +1810,194 @@ function buildDynamicTableRow(item, trueIndex, config) {
                         </span>
                     </div>
                 `;
-                td.style.minWidth = '140px';
-                row.appendChild(td); return;
-            }
+            td.style.minWidth = '140px';
+            row.appendChild(td); return;
+        }
 
-            if (currentTab === 'plan' && f.name === 'Статус') {
-                let sStyle = 'background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;';
-                if (val === 'Завършен') sStyle = 'background:#dcfce7; color:#15803d; border:1px solid #bbf7d0;';
-                else if (val && val.includes('Опакован')) sStyle = 'background:#fef3c7; color:#b45309; border:1px solid #fde68a;';
-                else if (val && val.includes('Изпратен')) sStyle = 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;';
-                td.innerHTML = `<span style="${sStyle} padding:4px 10px; border-radius:20px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${val}</span>`;
-                row.appendChild(td); return;
-            }
+        if (currentTab === 'plan' && f.name === 'Статус') {
+            let sStyle = 'background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;';
+            if (val === 'Завършен') sStyle = 'background:#dcfce7; color:#15803d; border:1px solid #bbf7d0;';
+            else if (val && val.includes('Опакован')) sStyle = 'background:#fef3c7; color:#b45309; border:1px solid #fde68a;';
+            else if (val && val.includes('Изпратен')) sStyle = 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;';
+            td.innerHTML = `<span style="${sStyle} padding:4px 10px; border-radius:20px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${val}</span>`;
+            row.appendChild(td); return;
+        }
 
-            if (currentTab === 'otcheti' && f.name === 'Статус') {
-                let hasPendingDisc = (typeof globalMaterialRequests !== 'undefined') && globalMaterialRequests.some(r =>
-                    r.status === 'Чакаща' &&
-                    r.part_name === item['ID Детайл'] &&
-                    r.notes && r.notes.includes('"type":"discrepancy"')
-                );
-                if (hasPendingDisc) {
-                    td.innerHTML = `<span style="background:#fff7ed; color:#c2410c; border:1.5px solid #fed7aa; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.82em;" title="Има чакащо доотчитане от предходна операция">⚠️ Отчетено (Чака доотчитане)</span>`;
-                    row.style.borderLeft = '5px solid #ea580c';
-                    row.style.backgroundColor = '#fffbeb';
-                    row.appendChild(td);
-                    return;
-                }
-                if (String(val || '').trim().toLowerCase() === 'брак') {
-                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:3px 9px; border-radius:12px; font-weight:800; font-size:0.84em;">🗑️ Брак</span>`;
-                    row.style.borderLeft = '4px solid #ef4444';
-                    row.style.backgroundColor = '#fef2f2';
-                    row.appendChild(td);
-                    return;
-                }
+        if (currentTab === 'otcheti' && f.name === 'Статус') {
+            let hasPendingDisc = (typeof globalMaterialRequests !== 'undefined') && globalMaterialRequests.some(r =>
+                r.status === 'Чакаща' &&
+                r.part_name === item['ID Детайл'] &&
+                r.notes && r.notes.includes('"type":"discrepancy"')
+            );
+            if (hasPendingDisc) {
+                td.innerHTML = `<span style="background:#fff7ed; color:#c2410c; border:1.5px solid #fed7aa; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.82em;" title="Има чакащо доотчитане от предходна операция">⚠️ Отчетено (Чака доотчитане)</span>`;
+                row.style.borderLeft = '5px solid #ea580c';
+                row.style.backgroundColor = '#fffbeb';
+                row.appendChild(td);
+                return;
             }
+            if (String(val || '').trim().toLowerCase() === 'брак') {
+                td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:3px 9px; border-radius:12px; font-weight:800; font-size:0.84em;">🗑️ Брак</span>`;
+                row.style.borderLeft = '4px solid #ef4444';
+                row.style.backgroundColor = '#fef2f2';
+                row.appendChild(td);
+                return;
+            }
+        }
 
-            if ((f.name === 'Време' || f.name === 'Дата') && val) { try { let pVal = val; if (!pVal.endsWith('Z') && !pVal.includes('+')) pVal += 'Z'; td.innerHTML = `<b>${new Date(pVal).toLocaleString('bg-BG')}</b>`; } catch (e) { td.innerText = val; } row.appendChild(td); return; }
-            if (currentTab === 'chekiraniya' && f.name === 'Действие') {
-                if (val === 'Влизане') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
-                else if (val === 'Излизане') td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🔴 ${val}</span>`;
-                else if (val === 'Авто излизане') td.innerHTML = `<span style="background:#fef3c7; color:#b45309; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🕒 ${val}</span>`;
-                else if (val === 'Проверка локация') td.innerHTML = `<span style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">📍 ${val}</span>`;
-                else td.innerText = val; row.appendChild(td); return;
-            }
-            if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = val.replace(/\s/g, ''); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
-            if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${val}</b>`; row.appendChild(td); return; }
-            if (typeof val === 'string' && val.startsWith('http')) { td.innerHTML = `<a href="${val}" target="_blank" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
-            if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
-                let safeVal = String(val).replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-                let encVal = encodeURIComponent(String(val));
-                td.innerHTML = `<button data-part="${encVal}" onclick="if(typeof openResolverTreeFromBtn==='function'){openResolverTreeFromBtn(this)}else{openResolverTree('${safeVal}')}" style="background:none; border:none; color:#2563eb; font-weight:900; text-decoration:underline; cursor:pointer; font-size:1em; padding:0; text-align:left;" title="🔍 Виж къде се влага или рецепта на материала">${val}</button>`;
-                if (item['__packaged_info']) td.innerHTML += item['__packaged_info'];
+        if ((f.name === 'Време' || f.name === 'Дата') && val) { try { let pVal = val; if (!pVal.endsWith('Z') && !pVal.includes('+')) pVal += 'Z'; td.innerHTML = `<b>${new Date(pVal).toLocaleString('bg-BG')}</b>`; } catch (e) { td.innerText = val; } row.appendChild(td); return; }
+        if (currentTab === 'chekiraniya' && f.name === 'Действие') {
+            if (val === 'Влизане') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
+            else if (val === 'Излизане') td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🔴 ${val}</span>`;
+            else if (val === 'Авто излизане') td.innerHTML = `<span style="background:#fef3c7; color:#b45309; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🕒 ${val}</span>`;
+            else if (val === 'Проверка локация') td.innerHTML = `<span style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">📍 ${val}</span>`;
+            else td.innerText = val; row.appendChild(td); return;
+        }
+        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = val.replace(/\s/g, ''); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
+        if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${val}</b>`; row.appendChild(td); return; }
+        if (typeof val === 'string' && val.startsWith('http')) { td.innerHTML = `<a href="${val}" target="_blank" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
+        if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
+            let safeVal = String(val).replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let encVal = encodeURIComponent(String(val));
+            td.innerHTML = `<button data-part="${encVal}" onclick="if(typeof openResolverTreeFromBtn==='function'){openResolverTreeFromBtn(this)}else{openResolverTree('${safeVal}')}" style="background:none; border:none; color:#2563eb; font-weight:900; text-decoration:underline; cursor:pointer; font-size:1em; padding:0; text-align:left;" title="🔍 Виж къде се влага или рецепта на материала">${val}</button>`;
+            if (item['__packaged_info']) td.innerHTML += item['__packaged_info'];
+            row.appendChild(td); return;
+        }
+        if (currentTab === 'sklad_inventory' && (f.name === 'Общо' || f.name === 'Свободни') && typeof val === 'number' && val < 0) {
+            td.innerHTML = `<span style="background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca; padding:2px 8px; border-radius:10px; font-weight:800; display:inline-block;" title="Дефицит: следващата операция е отчела повече бройки, чака се доотчитане тук">⚠️ ${val} бр. (Дефицит)</span>`;
+            row.appendChild(td); return;
+        }
+        if (currentTab === 'sklad_inventory' && f.name === 'Минимално количество/Буфер' && typeof val === 'number' && val < 0) {
+            td.innerHTML = `<span style="color:#dc2626; font-weight:bold;">${val}</span>`;
+            row.appendChild(td); return;
+        }
+        if (currentTab === 'sklad' && f.name === 'Остатък') {
+            let ost = parseFloat(val) || 0;
+            let minStock = parseFloat(item['Минимално количество']) || 0;
+            if (minStock > 0 && ost <= minStock) {
+                td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.9em;" title="⚠️ Критична наличност: остатъкът (${ost}) е под или на буфера (${minStock})">⚠️ ${ost} (Критично)</span>`;
                 row.appendChild(td); return;
             }
-            if (currentTab === 'sklad_inventory' && (f.name === 'Общо' || f.name === 'Свободни') && typeof val === 'number' && val < 0) {
-                td.innerHTML = `<span style="background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca; padding:2px 8px; border-radius:10px; font-weight:800; display:inline-block;" title="Дефицит: следващата операция е отчела повече бройки, чака се доотчитане тук">⚠️ ${val} бр. (Дефицит)</span>`;
-                row.appendChild(td); return;
-            }
-            if (currentTab === 'sklad_inventory' && f.name === 'Минимално количество/Буфер' && typeof val === 'number' && val < 0) {
-                td.innerHTML = `<span style="color:#dc2626; font-weight:bold;">${val}</span>`;
-                row.appendChild(td); return;
-            }
-            if (currentTab === 'sklad' && f.name === 'Остатък') {
-                let ost = parseFloat(val) || 0;
-                let minStock = parseFloat(item['Минимално количество']) || 0;
-                if (minStock > 0 && ost <= minStock) {
-                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.9em;" title="⚠️ Критична наличност: остатъкът (${ost}) е под или на буфера (${minStock})">⚠️ ${ost} (Критично)</span>`;
-                    row.appendChild(td); return;
-                }
-            }
-            if (currentTab === 'factory_tools' && f.name === 'calibration_due') {
-                if (!val) {
-                    td.innerHTML = '<span style="color:#94a3b8; font-size:0.85em;">Не е въведен</span>';
+        }
+        if (currentTab === 'factory_tools' && f.name === 'calibration_due') {
+            if (!val) {
+                td.innerHTML = '<span style="color:#94a3b8; font-size:0.85em;">Не е въведен</span>';
+            } else {
+                let today = new Date(); today.setHours(0, 0, 0, 0);
+                let due = new Date(val); due.setHours(0, 0, 0, 0);
+                let diffDays = Math.ceil((due - today) / (1000 * 60 * 60 * 24));
+                if (diffDays < 0) {
+                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="🚨 Просрочена проверка с ${Math.abs(diffDays)} дни!">🚨 Изтекъл (${val})</span>`;
+                } else if (diffDays <= 30) {
+                    td.innerHTML = `<span style="background:#fef3c7; color:#b45309; border:1.5px solid #fde68a; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="⚠️ Наближава срокът за замерване (остават ${diffDays} дни)">⚠️ След ${diffDays} дни (${val})</span>`;
                 } else {
-                    let today = new Date(); today.setHours(0, 0, 0, 0);
-                    let due = new Date(val); due.setHours(0, 0, 0, 0);
-                    let diffDays = Math.ceil((due - today) / (1000 * 60 * 60 * 24));
-                    if (diffDays < 0) {
-                        td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="🚨 Просрочена проверка с ${Math.abs(diffDays)} дни!">🚨 Изтекъл (${val})</span>`;
-                    } else if (diffDays <= 30) {
-                        td.innerHTML = `<span style="background:#fef3c7; color:#b45309; border:1.5px solid #fde68a; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="⚠️ Наближава срокът за замерване (остават ${diffDays} дни)">⚠️ След ${diffDays} дни (${val})</span>`;
-                    } else {
-                        td.innerHTML = `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:3px 8px; border-radius:12px; font-weight:700; font-size:0.85em;">🟢 До ${val} (${diffDays} дни)</span>`;
-                    }
+                    td.innerHTML = `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:3px 8px; border-radius:12px; font-weight:700; font-size:0.85em;">🟢 До ${val} (${diffDays} дни)</span>`;
                 }
+            }
+            row.appendChild(td); return;
+        }
+        if (currentTab === 'equipment_protocols' && f.name === 'status') {
+            let stStyle = 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;';
+            let stIcon = '📄';
+            if (val === 'Чака подпис') {
+                stStyle = 'background:#fff7ed; color:#c2410c; border:1.5px solid #fed7aa;';
+                stIcon = '⏳';
+            } else if (val === 'Приет') {
+                stStyle = 'background:#f0fdf4; color:#15803d; border:1.5px solid #bbf7d0;';
+                stIcon = '🟢';
+            } else if (val === 'Върнат') {
+                stStyle = 'background:#eff6ff; color:#1d4ed8; border:1.5px solid #bfdbfe;';
+                stIcon = '🔄';
+            } else if (val === 'Бракуван') {
+                stStyle = 'background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca;';
+                stIcon = '🗑️';
+            }
+            td.innerHTML = `<span style="${stStyle} padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${stIcon} ${val}</span>`;
+            row.appendChild(td); return;
+        }
+        if (currentTab === 'equipment_protocols' && f.name === 'signed_at') {
+            if (!val) {
+                td.innerHTML = '<span style="color:#94a3b8; font-style:italic; font-size:0.85em;">Не е подписан</span>';
+            } else {
+                try {
+                    let pVal = val; if (!pVal.endsWith('Z') && !pVal.includes('+')) pVal += 'Z';
+                    td.innerHTML = `<span style="color:#15803d; font-weight:700; font-size:0.88em;">🔒 ${new Date(pVal).toLocaleString('bg-BG')}</span>`;
+                } catch (e) {
+                    td.innerText = val;
+                }
+            }
+            row.appendChild(td); return;
+        }
+        if (f.name === 'pack_size') {
+            if (!val || String(val).trim() === '' || String(val).trim() === 'null') {
+                td.innerHTML = '<span style="color:#94a3b8; font-weight:bold;">—</span>';
                 row.appendChild(td); return;
             }
-            if (currentTab === 'equipment_protocols' && f.name === 'status') {
-                let stStyle = 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;';
-                let stIcon = '📄';
-                if (val === 'Чака подпис') {
-                    stStyle = 'background:#fff7ed; color:#c2410c; border:1.5px solid #fed7aa;';
-                    stIcon = '⏳';
-                } else if (val === 'Приет') {
-                    stStyle = 'background:#f0fdf4; color:#15803d; border:1.5px solid #bbf7d0;';
-                    stIcon = '🟢';
-                } else if (val === 'Върнат') {
-                    stStyle = 'background:#eff6ff; color:#1d4ed8; border:1.5px solid #bfdbfe;';
-                    stIcon = '🔄';
-                } else if (val === 'Бракуван') {
-                    stStyle = 'background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca;';
-                    stIcon = '🗑️';
-                }
-                td.innerHTML = `<span style="${stStyle} padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${stIcon} ${val}</span>`;
-                row.appendChild(td); return;
-            }
-            if (currentTab === 'equipment_protocols' && f.name === 'signed_at') {
-                if (!val) {
-                    td.innerHTML = '<span style="color:#94a3b8; font-style:italic; font-size:0.85em;">Не е подписан</span>';
-                } else {
-                    try {
-                        let pVal = val; if (!pVal.endsWith('Z') && !pVal.includes('+')) pVal += 'Z';
-                        td.innerHTML = `<span style="color:#15803d; font-weight:700; font-size:0.88em;">🔒 ${new Date(pVal).toLocaleString('bg-BG')}</span>`;
-                    } catch (e) {
-                        td.innerText = val;
-                    }
-                }
-                row.appendChild(td); return;
-            }
-            if (f.name === 'pack_size') {
-                if (!val || String(val).trim() === '' || String(val).trim() === 'null') {
+            if (currentTab === 'nomenklatura') {
+                const isMaterial = item && item['Тип'] && String(item['Тип']).trim().toLowerCase() === 'материал';
+                if (!isMaterial) {
                     td.innerHTML = '<span style="color:#94a3b8; font-weight:bold;">—</span>';
                     row.appendChild(td); return;
                 }
-                if (currentTab === 'nomenklatura') {
-                    const isMaterial = item && item['Тип'] && String(item['Тип']).trim().toLowerCase() === 'материал';
-                    if (!isMaterial) {
-                        td.innerHTML = '<span style="color:#94a3b8; font-weight:bold;">—</span>';
-                        row.appendChild(td); return;
-                    }
-                }
-                let cleanVal = String(val).trim();
-                let displayVal = /^\d+(\.\d+)?$/.test(cleanVal) ? `${cleanVal} бр.` : cleanVal;
-                td.innerHTML = `<span style="background:#f0fdf4; color:#166534; border:1px solid #bbf7d0; padding:2px 8px; border-radius:10px; font-weight:800; font-size:0.88em; display:inline-flex; align-items:center; gap:4px;" title="Опаковка / Разфасовка">📦 ${displayVal}</span>`;
-                row.appendChild(td); return;
             }
-            if (currentTab === 'tooling_sklad' && f.name === 'quantity') {
-                let q = parseFloat(val) || 0;
-                let pack = parseFloat(item['pack_size']) || 10;
-                let boxesStr = '';
-                if (pack > 1 && q > 0) {
-                    let b = (q % pack === 0) ? (q / pack) : (q / pack).toFixed(1);
-                    boxesStr = ` <small style="color:#64748b; font-weight:600;">(${b} ${b == 1 ? 'кут.' : 'кутии'})</small>`;
-                }
-                td.innerHTML = `<b>${q}</b> бр.${boxesStr}`;
-                row.appendChild(td); return;
+            let cleanVal = String(val).trim();
+            let displayVal = /^\d+(\.\d+)?$/.test(cleanVal) ? `${cleanVal} бр.` : cleanVal;
+            td.innerHTML = `<span style="background:#f0fdf4; color:#166534; border:1px solid #bbf7d0; padding:2px 8px; border-radius:10px; font-weight:800; font-size:0.88em; display:inline-flex; align-items:center; gap:4px;" title="Опаковка / Разфасовка">📦 ${displayVal}</span>`;
+            row.appendChild(td); return;
+        }
+        if (currentTab === 'tooling_sklad' && f.name === 'quantity') {
+            let q = parseFloat(val) || 0;
+            let pack = parseFloat(item['pack_size']) || 10;
+            let boxesStr = '';
+            if (pack > 1 && q > 0) {
+                let b = (q % pack === 0) ? (q / pack) : (q / pack).toFixed(1);
+                boxesStr = ` <small style="color:#64748b; font-weight:600;">(${b} ${b == 1 ? 'кут.' : 'кутии'})</small>`;
             }
-            td.innerText = val;
-            if (currentTab === 'plan' && f.name === 'Вътрешно име' && item['__packaged_info']) {
-                td.innerHTML = val + item['__packaged_info'];
-            }
-            row.appendChild(td);
-        });
-        if (!config.readOnlyTab) {
-            const tdActions = document.createElement('td'); tdActions.style.textAlign = 'center';
-            let extraActionBtns = '';
-            if (currentTab === 'sklad_inventory') {
-                let encodedCode = encodeURIComponent(String(item['ID Детайл'] || '').trim()).replace(/'/g, '%27');
-                extraActionBtns = `
+            td.innerHTML = `<b>${q}</b> бр.${boxesStr}`;
+            row.appendChild(td); return;
+        }
+        td.innerText = val;
+        if (currentTab === 'plan' && f.name === 'Вътрешно име' && item['__packaged_info']) {
+            td.innerHTML = val + item['__packaged_info'];
+        }
+        row.appendChild(td);
+    });
+    if (!config.readOnlyTab) {
+        const tdActions = document.createElement('td'); tdActions.style.textAlign = 'center';
+        let extraActionBtns = '';
+        if (currentTab === 'sklad_inventory') {
+            let encodedCode = encodeURIComponent(String(item['ID Детайл'] || '').trim()).replace(/'/g, '%27');
+            extraActionBtns = `
                     <button type="button" class="action-btn" onclick="window.open('traceability.html?search=${encodedCode}', '_blank')" title="🕵️ Детектив и пълен дневник на движенията в склада" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px;">🕵️</button>
                 `;
-            }
-            if (currentTab === 'sklad') {
-                let safeCode = String(item['ID Детайл'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-                extraActionBtns = `
+        }
+        if (currentTab === 'sklad') {
+            let safeCode = String(item['ID Детайл'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            extraActionBtns = `
                     <button type="button" class="action-btn" onclick="openCreateMaterialOrderModal('${safeCode}')" title="🛒 Поръчай материал (бърза поръчка &amp; бланка)" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-right:4px; font-weight:bold;">🛒</button>
                     <button type="button" class="action-btn" onclick="openMaterialDossier('${safeCode}')" title="📜 Картон на материала (История на движенията)" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; margin-right:4px;">📜</button>
                 `;
-            }
-            if (currentTab === 'factory_tools') {
-                let safeCode = String(item['tool_code'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-                let safeName = String(item['tool_name'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-                extraActionBtns = `
+        }
+        if (currentTab === 'factory_tools') {
+            let safeCode = String(item['tool_code'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let safeName = String(item['tool_name'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            extraActionBtns = `
                     <button type="button" class="action-btn" onclick="openToolCalibrationModal(${item.id || 'null'}, '${safeCode}', '${safeName}')" title="📏 Ново замерване с еталони / Проверка" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; margin-right:4px; font-weight:bold;">📏</button>
                     <button type="button" class="action-btn" onclick="openToolCalibrationHistoryModal('${safeCode}', '${safeName}')" title="📋 Метрологичен дневник / История на замерванията" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px; font-weight:bold;">📋</button>
                 `;
-            }
-            if (currentTab === 'equipment_protocols') {
-                extraActionBtns = `
+        }
+        if (currentTab === 'equipment_protocols') {
+            extraActionBtns = `
                     <button type="button" class="action-btn" onclick="openEquipmentProtocolViewModal(${item.id})" title="👁️ Преглед на протокола и зачислените вещи" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-right:4px; font-weight:bold;">👁️</button>
                 `;
-            }
-            const editDeleteBtns = window.isViewerMode()
-                ? ''
-                : `<button class="action-btn btn-edit" onclick="openEditModal(${trueIndex})" title="Редактирай">✏️</button><button class="action-btn btn-delete" onclick="deleteItem(${trueIndex})" title="Изтрий">🗑️</button>`;
-            tdActions.innerHTML = `${extraActionBtns}${editDeleteBtns}`;
-            row.appendChild(tdActions);
         }
-        return row;
+        const editDeleteBtns = window.isViewerMode()
+            ? ''
+            : `<button class="action-btn btn-edit" onclick="openEditModal(${trueIndex})" title="Редактирай">✏️</button><button class="action-btn btn-delete" onclick="deleteItem(${trueIndex})" title="Изтрий">🗑️</button>`;
+        tdActions.innerHTML = `${extraActionBtns}${editDeleteBtns}`;
+        row.appendChild(tdActions);
+    }
+    return row;
 }
 
 function filterTable() {
@@ -4212,9 +4329,9 @@ window.openMaterialDossier = async function (materialCode) {
                                 </thead>
                                 <tbody>
                                     ${porList.map(p => {
-                                        const isReceived = (p['Статус'] === 'Прието');
-                                        const dateStr = p['Дата на приемане'] || p['Дата на поръчка'] || '—';
-                                        return `
+                const isReceived = (p['Статус'] === 'Прието');
+                const dateStr = p['Дата на приемане'] || p['Дата на поръчка'] || '—';
+                return `
                                             <tr style="border-bottom:1px solid #f8fafc;">
                                                 <td style="padding:4px 6px; color:#475569;">${dateStr}</td>
                                                 <td style="padding:4px 6px; font-weight:600; color:#1e293b;">${p['Доставчик'] || '—'}</td>
@@ -4226,7 +4343,7 @@ window.openMaterialDossier = async function (materialCode) {
                                                 </td>
                                             </tr>
                                         `;
-                                    }).join('')}
+            }).join('')}
                                 </tbody>
                             </table>
                         ` : '<div style="color:#94a3b8; font-size:0.85em; text-align:center; padding:8px;">Няма регистрирани поръчки в таб Поръчки материали.</div>'}
