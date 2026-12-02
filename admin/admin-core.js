@@ -79,6 +79,7 @@ window.lockFinanceAccess = function (silent = false) {
     window.applyFinanceVisibilityGuards();
 
     if (currentTab === 'personal') {
+        globalColumnFilters = {};
         const thead = document.getElementById('tableHead');
         if (thead) thead.innerHTML = '';
         if (typeof filterTable === 'function') filterTable();
@@ -117,7 +118,7 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
             <div style="font-size:0.9em; color:#475569; margin-bottom:10px;">
                 ${actionLabel}
             </div>
-            <input id="swalFinancePinInp" type="password" inputmode="numeric" autocomplete="off" placeholder="Въведете ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800;">
+            <input id="swalFinancePinInp" type="text" name="fin_pin_unlock" inputmode="numeric" autocomplete="off" data-lpignore="true" placeholder="Въведете ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800; -webkit-text-security: disc;">
         `,
         showCancelButton: true,
         confirmButtonText: '🔓 Отключи',
@@ -159,6 +160,7 @@ window.togglePersonnelFinanceColumns = async function () {
     const ok = await window.promptUnlockFinancePin('Показване на колони „Ниво“ и „Базов бонус (€)“');
     if (!ok) return;
     window.isPersonnelFinanceVisible = true;
+    globalColumnFilters = {};
     window.applyFinanceVisibilityGuards();
     const thead = document.getElementById('tableHead');
     if (thead) thead.innerHTML = '';
@@ -1457,7 +1459,10 @@ function renderDynamicTable(itemsToRender = null) {
             th.appendChild(labelDiv);
 
             const filterInput = document.createElement('input');
-            filterInput.type = 'text';
+            filterInput.type = 'search';
+            filterInput.autocomplete = 'off';
+            filterInput.setAttribute('data-lpignore', 'true');
+            filterInput.name = 'colfilter_' + currentTab + '_' + f.name;
             filterInput.placeholder = '🔍 Филтър...';
             filterInput.style.width = '100%';
             filterInput.style.boxSizing = 'border-box';

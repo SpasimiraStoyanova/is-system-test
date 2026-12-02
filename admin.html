@@ -21,7 +21,7 @@
   <script src="admin/admin-notif.js?v=6" defer></script>
   <script src="admin/admin-personnel.js?v=15" defer></script>
   <script src="admin/admin-archives.js?v=4" defer></script>
-  <script src="admin/admin-core.js?v=65" defer></script>
+  <script src="admin/admin-core.js?v=66" defer></script>
   <script src="admin/admin-resolver.js?v=9" defer></script>
   <script src="admin/admin-salaries.js?v=15" defer></script>
   <script src="admin/admin-transform.js?v=4" defer></script>
@@ -52,7 +52,7 @@
       <div id="adminGlobalAlertBanner" style="display: none; margin-bottom: 12px; width: 100%;"></div>
       <div class="controls-row">
         <div class="search-box">
-          <input type="text" id="searchInput" oninput="filterTable()" placeholder="🔍 Бързо търсене в таблицата...">
+          <input type="search" id="searchInput" autocomplete="off" data-lpignore="true" oninput="filterTable()" placeholder="🔍 Бързо търсене в таблицата...">
           <button type="button" class="btn-quick-refresh" onclick="switchTab(currentTab, true)"
             title="Опресни данните от базата (F5)">🔄</button>
         </div>
