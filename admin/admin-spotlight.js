@@ -414,8 +414,10 @@
         // 2. Склад Готов Продукт & WIP (Междинни операции)
         let gpQty = 0;
         let wipOps = [];
+        let spotInvRows = [];
         (spotlightCache.inventory || []).forEach(r => {
             if (targetKeys.has(normSpotStr(r['ID Детайл']))) {
+                spotInvRows.push(r);
                 let op = String(r['Операция'] || '').trim();
                 let q = parseFloat(r['Количество']) || 0;
                 if (normSpotStr(op) === 'готов продукт') {
@@ -570,6 +572,28 @@
             targetKeys.has(String(b['ID Родител'] || '').trim().toLowerCase())
         );
 
+        // 7. Заложени буфери по операции (на живо от sklad_bufferi)
+        const bufLookupCodes = Array.from(new Set([formalCode, cleanCode].filter(Boolean)));
+        let spotBufRows = [];
+        if (bufLookupCodes.length > 0) {
+            const bufResults = await Promise.all(
+                bufLookupCodes.map(c => client.from('sklad_bufferi').select('*').ilike('ID Детайл', c))
+            );
+            const seenBufKey = new Set();
+            bufResults.forEach(res => {
+                ((res && res.data) || []).forEach(b => {
+                    const k = `${String(b['ID Детайл'] || '').trim().toLowerCase()}___${String(b['Операция'] || '').trim().toLowerCase()}`;
+                    if (!seenBufKey.has(k)) {
+                        seenBufKey.add(k);
+                        spotBufRows.push(b);
+                    }
+                });
+            });
+        }
+        const spotBufferHtml = (typeof window.buildPartBufferSectionHtml === 'function' && (spotBufRows.some(b => (parseFloat(b['Буфер']) || 0) > 0) || routeOps.length > 0 || spotInvRows.length > 0))
+            ? window.buildPartBufferSectionHtml(spotBufRows, routeOps, spotInvRows)
+            : '';
+
         let planCardQty = directPlanQty > 0 ? (bomPlanQty > 0 ? `${directPlanQty} + ${bomPlanQty}` : directPlanQty) : bomPlanQty;
         let planCardSub = directPlanQty > 0
             ? `${activePlans[0]['Месец']} ${activePlans[0]['Година']}` + (bomPlanQty > 0 ? ` (+ по БОМ в ${planDemandEntries.length} изд.)` : '')
@@ -627,7 +651,7 @@
                         <div style="font-size:1.6em; font-weight:900; color:#d97706; margin:4px 0;">
                             ${rawStock !== null ? rawStock : '—'} <span style="font-size:0.6em;">${rawUnit}</span>
                         </div>
-                        <div style="font-size:0.75em; color:#92400e;">${rawStock !== null ? 'Налични материали' : 'Не е суровина'}</div>
+                        <div style="font-size:0.75em; color:#92400e;">${rawStock !== null ? (parseFloat(rawMaterial['Минимално количество']) > 0 ? 'Мин. буфер: ' + parseFloat(rawMaterial['Минимално количество']).toLocaleString('bg-BG') + ' ' + rawUnit : 'Налични материали') : 'Не е суровина'}</div>
                     </div>
 
                     <div style="background:#faf5ff; border:1.5px solid #e9d5ff; border-radius:10px; padding:12px; text-align:center;">
@@ -706,6 +730,8 @@
                         </div>
                     </div>
                 ` : ''}
+
+                ${spotBufferHtml}
 
                 <!-- Технологичен маршрут (Операции & Машини) -->
                 <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden;">

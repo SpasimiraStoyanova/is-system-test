@@ -4095,6 +4095,66 @@ window.forceReloadTerminals = async function () {
     });
 };
 
+window.buildPartBufferSectionHtml = function (bufRows, routeRows, invRows) {
+    const activeBufs = (bufRows || []).filter(b => (parseFloat(b['Буфер']) || 0) > 0);
+    if (activeBufs.length === 0) {
+        return `<div style="font-size:0.8em; color:#64748b; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:6px; padding:6px 10px; margin-bottom:12px;">🛡️ Заложен буфер по операции: <b>няма активен буфер (0 бр.)</b></div>`;
+    }
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const opOrderMap = {};
+    (routeRows || []).forEach(r => {
+        const opL = String(r['Име на операция'] || '').trim().toLowerCase();
+        const num = parseInt(r['№ Операция'], 10);
+        if (opL && !isNaN(num) && !(opL in opOrderMap)) opOrderMap[opL] = num;
+    });
+    const invByOp = {};
+    (invRows || []).forEach(r => {
+        const opL = String(r['Операция'] || 'готов продукт').trim().toLowerCase();
+        invByOp[opL] = (invByOp[opL] || 0) + (parseFloat(r['Количество']) || 0);
+    });
+    const sorted = activeBufs.slice().sort((a, b) => {
+        const aL = String(a['Операция'] || '').trim().toLowerCase();
+        const bL = String(b['Операция'] || '').trim().toLowerCase();
+        const oa = (aL in opOrderMap) ? opOrderMap[aL] : 99999;
+        const ob = (bL in opOrderMap) ? opOrderMap[bL] : 99999;
+        if (oa !== ob) return oa - ob;
+        return aL.localeCompare(bL, 'bg');
+    });
+    return `
+        <div style="margin-bottom:12px; border:1px solid #86efac; border-radius:8px; overflow:hidden; background:#f0fdf4;">
+            <div style="background:#dcfce7; padding:6px 10px; font-weight:800; font-size:0.82em; color:#166534; border-bottom:1px solid #bbf7d0;">
+                🛡️ Заложен буфер по операции (${sorted.length})
+            </div>
+            <div style="padding:6px 10px; display:flex; flex-direction:column; gap:5px;">
+                ${sorted.map(b => {
+                    const opRaw = String(b['Операция'] || 'готов продукт').trim();
+                    const opL = opRaw.toLowerCase();
+                    const opNum = opOrderMap[opL];
+                    const bufQty = parseFloat(b['Буфер']) || 0;
+                    const scrapPct = parseFloat(b['% Брак']) || 0;
+                    const stockQty = invByOp[opL] || 0;
+                    const statusHtml = stockQty >= bufQty
+                        ? `<span style="color:#15803d; font-weight:700;">🟢 Налични: ${stockQty.toLocaleString('bg-BG')} бр. (покрит)</span>`
+                        : `<span style="color:#c2410c; font-weight:700;">⚠️ Налични: ${stockQty.toLocaleString('bg-BG')} бр. (недостиг ${(bufQty - stockQty).toLocaleString('bg-BG')} бр.)</span>`;
+                    return `
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:0.82em; background:#ffffff; border:1px solid #bbf7d0; border-radius:6px; padding:5px 8px;">
+                            <div>
+                                ${opNum ? `<span style="color:#4338ca; font-weight:800; margin-right:4px;">Оп. ${opNum}:</span>` : ''}
+                                <span style="font-weight:800; color:#1e293b;">${esc(opRaw)}</span>
+                                ${scrapPct > 0 ? `<span style="margin-left:6px; font-size:0.9em; color:#b45309; font-weight:700;">(+${scrapPct}% брак)</span>` : ''}
+                            </div>
+                            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                                <span style="background:#16a34a; color:#ffffff; padding:2px 8px; border-radius:999px; font-weight:800;">Буфер: ${bufQty.toLocaleString('bg-BG')} бр.</span>
+                                ${statusHtml}
+                            </div>
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        </div>
+    `;
+};
+
 window.openMaterialDossier = async function (materialCode) {
     if (!materialCode) return;
     const cleanCode = String(materialCode).trim();
@@ -4109,9 +4169,10 @@ window.openMaterialDossier = async function (materialCode) {
     });
 
     try {
-        const [skRes, invRes, routeRes, porRes, bomRes, nomRes] = await Promise.all([
+        const [skRes, invRes, bufRes, routeRes, porRes, bomRes, nomRes] = await Promise.all([
             client.from('sklad').select('*').ilike('ID Детайл', cleanCode),
             client.from('inventory').select('*').ilike('ID Детайл', cleanCode),
+            client.from('sklad_bufferi').select('*').ilike('ID Детайл', cleanCode),
             client.from('marshruti').select('*').ilike('Код на детайла', cleanCode),
             client.from('porachki_materiali').select('*').ilike('Материал', cleanCode).order('Дата на поръчка', { ascending: false }),
             client.from('bom').select('*').ilike('ID Компонент', cleanCode),
@@ -4120,6 +4181,7 @@ window.openMaterialDossier = async function (materialCode) {
 
         const skItem = (skRes.data && skRes.data.length > 0) ? skRes.data[0] : null;
         const invRows = invRes.data || [];
+        const bufRows = bufRes.data || [];
         const routeRows = (routeRes.data || []).slice().sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
         const porList = porRes.data || [];
         const bomParents = bomRes.data || [];
@@ -4157,7 +4219,7 @@ window.openMaterialDossier = async function (materialCode) {
             }
         });
 
-        const isManufacturedPart = !skItem && (invRows.length > 0 || routeRows.length > 0);
+        const isManufacturedPart = !skItem && (invRows.length > 0 || routeRows.length > 0 || bufRows.length > 0);
 
         let kpiHtml = '';
         let historySectionHtml = '';
@@ -4253,6 +4315,7 @@ window.openMaterialDossier = async function (materialCode) {
 
             const invStockTotal = invRows.reduce((s, r) => s + (parseFloat(r['Количество']) || 0), 0);
             const invBreakdown = invRows.map(r => `${r['Операция'] || 'готов продукт'}: <b>${parseFloat(r['Количество']) || 0} бр.</b>`).join(' &bull; ');
+            const bufferSectionHtml = window.buildPartBufferSectionHtml(bufRows, routeRows, invRows);
 
             kpiHtml = `
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; margin-bottom:10px; text-align:center;">
@@ -4274,7 +4337,8 @@ window.openMaterialDossier = async function (materialCode) {
                         <div style="font-size:1.3em; font-weight:900; color:#1e40af;">${invStockTotal.toLocaleString('bg-BG')} бр.</div>
                     </div>
                 </div>
-                ${invBreakdown ? `<div style="font-size:0.8em; color:#475569; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:5px 10px; margin-bottom:12px;">🏭 Разбивка в Склад Детайли: ${invBreakdown}</div>` : ''}
+                ${invBreakdown ? `<div style="font-size:0.8em; color:#475569; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:5px 10px; margin-bottom:10px;">🏭 Разбивка в Склад Детайли: ${invBreakdown}</div>` : ''}
+                ${bufferSectionHtml}
             `;
 
             const recentEvents = [];
@@ -4382,7 +4446,7 @@ window.openMaterialDossier = async function (materialCode) {
                     <div style="background:${isCritical ? '#fef2f2' : '#eff6ff'}; border:1.5px solid ${isCritical ? '#fca5a5' : '#bfdbfe'}; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:${isCritical ? '#b91c1c' : '#1d4ed8'}; font-weight:800;">ТЕКУЩ ОСТАТЪК</div>
                         <div style="font-size:1.3em; font-weight:900; color:${isCritical ? '#dc2626' : '#1e40af'};">${stockQty.toLocaleString('bg-BG')} ${unit}</div>
-                        ${isCritical ? '<div style="font-size:0.7em; color:#b91c1c; font-weight:bold;">⚠️ Под минимум!</div>' : ''}
+                        ${minQty > 0 ? `<div style="font-size:0.7em; color:${isCritical ? '#b91c1c' : '#475569'}; font-weight:bold;">${isCritical ? '⚠️ Под минимум' : '🛡️ Мин. буфер'}: ${minQty.toLocaleString('bg-BG')} ${unit}</div>` : ''}
                     </div>
                 </div>
             `;
