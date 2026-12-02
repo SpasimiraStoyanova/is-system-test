@@ -60,11 +60,11 @@ const materialsColumns = [
     { data: 'лв/кг с ДДС', title: 'лв/кг с ДДС' }
 ];
 
-// Initialize Handsontables
+// Initialize pure JS Excel-like grids
 // Фиксирани ширини на колоните на Номенклатурата (без автоматично измерване, което стискаше колоните)
 const nomColWidths = { 0: 260, 1: 130, 15: 220, 16: 90 };
 
-const hotNom = new Handsontable(document.getElementById('grid-nom'), {
+const hotNom = new AccountingGrid(document.getElementById('grid-nom'), {
     data: [],
     columns: nomColumns,
     rowHeaders: true,
@@ -83,8 +83,7 @@ const hotNom = new Handsontable(document.getElementById('grid-nom'), {
         rows: [],
         indicators: false
     },
-    dropdownMenu: true,
-    licenseKey: 'non-commercial-and-evaluation'
+    dropdownMenu: true
 });
 
 let searchNomDebounceTimer = null;
@@ -186,7 +185,7 @@ function executeSearchNom(query) {
     }
 }
 
-const hotData = new Handsontable(document.getElementById('grid-data'), {
+const hotData = new AccountingGrid(document.getElementById('grid-data'), {
     data: [],
     columns: dataColumns,
     rowHeaders: true,
@@ -194,11 +193,10 @@ const hotData = new Handsontable(document.getElementById('grid-data'), {
     minSpareRows: 50,
     contextMenu: true,
     stretchH: 'all',
-    width: '100%',
-    licenseKey: 'non-commercial-and-evaluation'
+    width: '100%'
 });
 
-const hotPlan = new Handsontable(document.getElementById('grid-plan'), {
+const hotPlan = new AccountingGrid(document.getElementById('grid-plan'), {
     data: [],
     columns: planColumns,
     rowHeaders: true,
@@ -206,11 +204,10 @@ const hotPlan = new Handsontable(document.getElementById('grid-plan'), {
     minSpareRows: 50,
     contextMenu: true,
     stretchH: 'all',
-    width: '100%',
-    licenseKey: 'non-commercial-and-evaluation'
+    width: '100%'
 });
 
-const hotMaterials = new Handsontable(document.getElementById('grid-materials'), {
+const hotMaterials = new AccountingGrid(document.getElementById('grid-materials'), {
     data: [],
     columns: materialsColumns,
     rowHeaders: true,
@@ -218,18 +215,16 @@ const hotMaterials = new Handsontable(document.getElementById('grid-materials'),
     minSpareRows: 20,
     contextMenu: true,
     stretchH: 'all',
-    width: '100%',
-    licenseKey: 'non-commercial-and-evaluation'
+    width: '100%'
 });
 
 // Renderers for formatted and clean empty cell display
 function currencyRenderer(instance, td, row, col, prop, value, cellProperties) {
-    Handsontable.renderers.NumericRenderer.apply(this, arguments);
     if (value !== null && value !== undefined && value !== '') {
         let num = parseFloat(value);
         if (!isNaN(num)) {
             td.innerText = '$' + num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            td.className = td.className + ' htRight';
+            td.classList.add('htRight');
             return;
         }
     }
@@ -237,12 +232,11 @@ function currencyRenderer(instance, td, row, col, prop, value, cellProperties) {
 }
 
 function percentRenderer(instance, td, row, col, prop, value, cellProperties) {
-    Handsontable.renderers.NumericRenderer.apply(this, arguments);
     if (value !== null && value !== undefined && value !== '') {
         let num = parseFloat(value);
         if (!isNaN(num)) {
             td.innerText = (num * 100).toFixed(2) + '%';
-            td.className = td.className + ' htCenter';
+            td.classList.add('htCenter');
             return;
         }
     }
@@ -250,12 +244,11 @@ function percentRenderer(instance, td, row, col, prop, value, cellProperties) {
 }
 
 function weightRenderer(instance, td, row, col, prop, value, cellProperties) {
-    Handsontable.renderers.NumericRenderer.apply(this, arguments);
     if (value !== null && value !== undefined && value !== '') {
         let num = parseFloat(value);
         if (!isNaN(num)) {
             td.innerText = num.toFixed(3);
-            td.className = td.className + ' htRight';
+            td.classList.add('htRight');
             return;
         }
     }
@@ -285,8 +278,8 @@ const invoiceColumns = [
     { data: 'al_price_3', renderer: currencyRenderer, readOnly: false }
 ];
 
-const hotInvoice = new Handsontable(document.getElementById('grid-invoice'), {
-    data: Handsontable.helper.createEmptySpreadsheetData(30, 20),
+const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
+    data: AccountingGrid.createEmptyRows(30),
     columns: invoiceColumns,
     rowHeaders: false,
     colHeaders: true,
@@ -331,8 +324,7 @@ const hotInvoice = new Handsontable(document.getElementById('grid-invoice'), {
         } else {
             saveActiveInvoiceDraft();
         }
-    },
-    licenseKey: 'non-commercial-and-evaluation'
+    }
 });
 
 // ==========================================
@@ -410,7 +402,7 @@ window.clearActiveInvoiceDraft = function() {
     }).then(result => {
         if (result.isConfirmed) {
             localStorage.removeItem('acc_active_invoice_draft');
-            hotInvoice.loadData(Handsontable.helper.createEmptySpreadsheetData(30, 20));
+            hotInvoice.loadData(AccountingGrid.createEmptyRows(30));
             document.getElementById('invoice-total').innerText = '0.00';
             Swal.fire({
                 icon: 'success',
@@ -452,8 +444,11 @@ async function saveData(tableName, hotInstance) {
                 const allRows = [];
                 for (let i = 0; i < allCount; i++) allRows.push(i);
                 hiddenRowsPlugin.showRows(allRows);
-                hotNom.render();
             }
+            if (typeof hotNom.clearAllColumnFilters === 'function') {
+                hotNom.clearAllColumnFilters();
+            }
+            hotNom.render();
         }
 
         // Get all data, filter out empty rows
@@ -1201,7 +1196,7 @@ window.restoreArchivedInvoice = function(id) {
         if (document.getElementById('invoice-rate')) document.getElementById('invoice-rate').value = item.rate_usd_eur || '';
         if (document.getElementById('invoice-total')) document.getElementById('invoice-total').innerText = (parseFloat(item.total_usd) || 0).toFixed(2);
 
-        // Load rows into Handsontable
+        // Load rows into AccountingGrid
         hotInvoice.loadData(item.invoice_rows || []);
 
         // Switch tab

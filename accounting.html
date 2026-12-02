@@ -7,8 +7,6 @@
     
     <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.3/css/all.min.css">
-    <!-- Handsontable CSS -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/handsontable/dist/handsontable.full.min.css">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     
@@ -16,10 +14,10 @@
     <script src="https://cdn.jsdelivr.net/npm/popper.js@1.16.1/dist/umd/popper.min.js"></script>
     <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/js/bootstrap.min.js"></script>
 
-    <!-- Handsontable for Excel-like Grid -->
-    <script src="https://cdn.jsdelivr.net/npm/handsontable/dist/handsontable.full.min.js"></script>
     <!-- SheetJS for Excel export -->
     <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
+    <!-- Pure JS Excel-like Grid (Zero external license) -->
+    <script src="accounting-grid.js?v=1"></script>
     
     <style>
         body { padding: 20px; background-color: #f4f6f9; color: #333; }
@@ -27,37 +25,141 @@
         .nav-tabs .nav-link.active { font-weight: bold; color: #0056b3; }
         .action-bar { padding: 10px 0; display: flex; gap: 10px; align-items: center; }
         
-        /* Force light theme for the grid (override extensions) */
-        .hot-container { background: #fff !important; }
-        .hot-container .handsontable, .hot-container .ht_master .wtHolder { background: #fff !important; }
-        .hot-container .handsontable th { 
-            background-color: #f0f0f0 !important; 
-            color: #333 !important; 
-            white-space: normal !important; 
-            word-wrap: break-word !important;
+        /* Pure JS Excel-like Grid styles */
+        .acc-grid-host { position: relative; background: #fff !important; }
+        .acc-grid-scroll { width: 100%; height: 100%; overflow: auto; outline: none; background: #fff !important; }
+        .acc-grid-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; color: #111; background: #fff; }
+        .acc-grid-table.has-col-widths { width: max-content; min-width: 100%; table-layout: fixed; }
+        .acc-grid-table th.acc-col-header {
+            position: sticky;
+            top: 0;
+            z-index: 4;
+            background-color: #f0f0f0 !important;
+            color: #333 !important;
+            border-right: 1px solid #cbd5e1;
+            border-bottom: 1px solid #94a3b8;
+            padding: 5px 6px;
+            font-weight: 700;
+            text-align: center;
             vertical-align: middle;
-            line-height: 1.2 !important;
-        }
-        .hot-container .handsontable th .relative {
             white-space: normal !important;
+            word-wrap: break-word !important;
+            line-height: 1.2 !important;
+            user-select: none;
         }
-        .hot-container .handsontable tbody tr:nth-child(odd) td {
-            background-color: #ffffff !important;
-            color: #000 !important;
+        .acc-header-wrap { display: flex; align-items: center; justify-content: center; gap: 4px; position: relative; padding-right: 8px; }
+        .acc-header-title { flex: 1; }
+        .acc-col-filter-btn {
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            color: #475569;
+            border-radius: 3px;
+            font-size: 11px;
+            line-height: 1;
+            padding: 2px 4px;
+            cursor: pointer;
+            flex-shrink: 0;
         }
-        .hot-container .handsontable tbody tr:nth-child(even) td {
-            background-color: #e6f7ff !important;
-            color: #000 !important;
+        .acc-col-filter-btn.active { background: #2563eb; color: #fff; border-color: #1d4ed8; }
+        .acc-col-resizer { position: absolute; right: -5px; top: -4px; bottom: -4px; width: 7px; cursor: col-resize; }
+        .acc-grid-table th.acc-row-header {
+            position: sticky;
+            left: 0;
+            z-index: 3;
+            width: 42px;
+            min-width: 42px;
+            background: #f1f5f9 !important;
+            color: #475569 !important;
+            border-right: 1px solid #cbd5e1;
+            border-bottom: 1px solid #e2e8f0;
+            text-align: center;
+            font-weight: 600;
+            font-size: 12px;
+            cursor: pointer;
+            user-select: none;
         }
-        .hot-container .handsontable .htDimmed { color: #000 !important; }
-        #grid-nom .handsontable td { white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis; }
+        .acc-grid-table th.acc-corner-header { z-index: 6 !important; left: 0; top: 0; }
+        .acc-grid-table tbody tr:nth-child(odd) td { background-color: #ffffff; color: #000; }
+        .acc-grid-table tbody tr:nth-child(even) td { background-color: #e6f7ff; color: #000; }
+        .acc-grid-table td {
+            border-right: 1px solid #e2e8f0;
+            border-bottom: 1px solid #e2e8f0;
+            padding: 3px 6px;
+            vertical-align: middle;
+            cursor: cell;
+            user-select: none;
+        }
+        .acc-grid-table td.htDimmed { color: #000 !important; background-color: #f8fafc !important; }
+        .acc-grid-table td.htRight { text-align: right; }
+        .acc-grid-table td.htCenter { text-align: center; }
+        .acc-grid-table.htCenter td, .acc-grid-table.htCenter th { text-align: center; }
+        .acc-grid-table.htCenter td.htRight { text-align: right; }
+        .acc-grid-table.htMiddle td, .acc-grid-table.htMiddle th { vertical-align: middle; }
+        .acc-grid-table td.acc-cell-selected { background-color: #dbeafe !important; }
+        .acc-grid-table td.acc-cell-active { outline: 2px solid #2563eb; outline-offset: -2px; background-color: #eff6ff !important; }
+        .acc-cell-editor {
+            width: 100%;
+            min-height: 22px;
+            border: none;
+            outline: none;
+            padding: 0 2px;
+            font: inherit;
+            background: #ffffff;
+            color: #000;
+            box-sizing: border-box;
+        }
+        #grid-nom .acc-grid-table td { white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis; }
 
-        /* Handsontable search result highlight */
-        .handsontable td.htSearchResult {
+        /* Search result highlight */
+        .acc-grid-table td.htSearchResult {
             background-color: #fef08a !important;
             color: #0f172a !important;
             font-weight: 800 !important;
         }
+
+        /* Context Menu & Filter Popover */
+        .acc-context-menu, .acc-filter-popover {
+            position: fixed;
+            z-index: 9999;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            box-shadow: 0 10px 25px rgba(15, 23, 42, 0.16);
+            padding: 6px;
+            min-width: 210px;
+        }
+        .acc-context-item {
+            display: block;
+            width: 100%;
+            text-align: left;
+            background: transparent;
+            border: none;
+            padding: 6px 10px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #1e293b;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .acc-context-item:hover { background: #eff6ff; color: #1d4ed8; }
+        .acc-context-item.danger:hover { background: #fef2f2; color: #dc2626; }
+        .acc-filter-title { font-weight: 800; font-size: 12px; color: #1e293b; margin-bottom: 6px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
+        .acc-filter-sort-btn {
+            display: block;
+            width: 100%;
+            text-align: left;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 4px;
+            padding: 5px 8px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #334155;
+            margin-bottom: 4px;
+            cursor: pointer;
+        }
+        .acc-filter-sort-btn:hover { background: #e0f2fe; border-color: #7dd3fc; }
+
         #invoice-print-area * { color: #000 !important; }
         #invoice-print-area input { outline: none; background: transparent; font-family: inherit; }
 
@@ -73,16 +175,13 @@
                 width: max-content !important; 
                 zoom: 0.55; 
             }
-            #grid-invoice, .hot-container { height: auto !important; overflow: visible !important; border: none !important; }
-            
-            /* Allow Handsontable to expand fully for printing */
-            .handsontable .wtHolder { height: auto !important; width: auto !important; overflow: visible !important; }
-            .ht_master .wtHolder { overflow: visible !important; }
-            .handsontable table { width: 100% !important; }
+            #grid-invoice, .hot-container, .acc-grid-scroll { height: auto !important; overflow: visible !important; border: none !important; }
+            .acc-grid-table th.acc-col-header, .acc-grid-table th.acc-row-header { position: static !important; }
+            .acc-grid-table { width: 100% !important; }
             
             /* Print zebra stripes clearly */
-            .hot-container .handsontable tbody tr:nth-child(odd) td { background-color: #ffffff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-            .hot-container .handsontable tbody tr:nth-child(even) td { background-color: #e6f7ff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .acc-grid-table tbody tr:nth-child(odd) td { background-color: #ffffff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .acc-grid-table tbody tr:nth-child(even) td { background-color: #e6f7ff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         }
     </style>
 </head>
@@ -276,7 +375,7 @@
     </div>
 
     <!-- Init script -->
-    <script src="accounting.js?v=5"></script>
+    <script src="accounting.js?v=6"></script>
 
 </body>
 </html>
