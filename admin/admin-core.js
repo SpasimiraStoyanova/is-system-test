@@ -134,7 +134,15 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
         allowOutsideClick: () => !Swal.isLoading(),
         didOpen: () => {
             const inp = document.getElementById('swalFinancePinInp');
-            if (inp) inp.focus();
+            if (inp) {
+                inp.focus();
+                inp.addEventListener('keydown', (ev) => {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        Swal.clickConfirm();
+                    }
+                });
+            }
         },
         preConfirm: async () => {
             const val = String(document.getElementById('swalFinancePinInp')?.value || '').trim();
@@ -211,7 +219,33 @@ window.openChangeFinancePinModal = async function () {
         allowOutsideClick: () => !Swal.isLoading(),
         didOpen: () => {
             const oldInp = document.getElementById('swalFinOldPin');
-            if (oldInp) oldInp.focus();
+            const new1Inp = document.getElementById('swalFinNewPin1');
+            const new2Inp = document.getElementById('swalFinNewPin2');
+            if (oldInp) {
+                oldInp.focus();
+                oldInp.addEventListener('keydown', (ev) => {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        if (new1Inp) new1Inp.focus();
+                    }
+                });
+            }
+            if (new1Inp) {
+                new1Inp.addEventListener('keydown', (ev) => {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        if (new2Inp) new2Inp.focus();
+                    }
+                });
+            }
+            if (new2Inp) {
+                new2Inp.addEventListener('keydown', (ev) => {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        Swal.clickConfirm();
+                    }
+                });
+            }
         },
         preConfirm: async () => {
             const oldPin = String(document.getElementById('swalFinOldPin')?.value || '').trim();
