@@ -136,6 +136,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
 
     const reports = repRes.data || [];
     const opDoneMap = {};
+    const opScrapMap = {};
     const opInProgressAny = {};
     reports.forEach(rep => {
         if (normalizeStr(rep['ID Детайл']) !== partNorm) return;
@@ -144,12 +145,15 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
         const q = parseFloat(rep['Количество']) || 0;
         if (st === 'Отчетено' || st === 'Изпратено') {
             opDoneMap[opN] = (opDoneMap[opN] || 0) + q;
+        } else if (st === 'Брак') {
+            opScrapMap[opN] = (opScrapMap[opN] || 0) + q;
         } else if (st === 'Започната') {
             opInProgressAny[opN] = (opInProgressAny[opN] || 0) + q;
         }
     });
 
     const doneQty = opDoneMap[curOpNorm] || 0;
+    const scrapQty = opScrapMap[curOpNorm] || 0;
     const inProgQty = opInProgressAny[curOpNorm] || 0;
     const totalTarget = Number(taskData.totalNeed || 0);
     const shortage = Math.max(0, totalTarget - doneQty);
@@ -162,7 +166,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
         const prevRoute = compRoutes[rIdx - 1];
         const prevOpNorm = normalizeStr(prevRoute['Име на операция'] || prevRoute.op_name);
         const donePrev = opDoneMap[prevOpNorm] || 0;
-        livePrevOpStock = Math.max(0, donePrev - (doneQty + inProgQty));
+        livePrevOpStock = Math.max(0, donePrev - (doneQty + scrapQty + inProgQty));
         if (livePrevOpStock < limit) limit = livePrevOpStock;
     }
 
@@ -228,7 +232,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
                 probaChildAvail = Math.max(0, myProbaInv[probiReadyKey]);
             }
             const skladAvail = freshSkladMap[cNorm] || 0;
-            const sets = Math.floor((probaChildAvail + skladAvail) / child.qty);
+            const sets = Math.floor(((probaChildAvail + skladAvail) / child.qty) + 1e-9);
             if (sets < minSets) minSets = sets;
         });
         if (minSets < limit) limit = minSets;
@@ -248,7 +252,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
                 ? (parseFloat(rootNom['Разходна норма']) || 1)
                 : (compRecord ? (parseFloat(compRecord.material_norm) || 1) : 1);
             const skladAvail = freshSkladMap[matNormCode] || 0;
-            const sets = Math.floor(skladAvail / matNorm);
+            const sets = Math.floor((skladAvail / matNorm) + 1e-9);
             if (sets < limit) limit = sets;
         }
     }
@@ -331,7 +335,7 @@ async function fetchLiveTaskStockLimits(taskData) {
                 wipAvail = freshStock[cCode + '_' + lastChildOp] || 0;
             }
             const skladAvail = freshSkladMap[cCode] || 0;
-            const sets = Math.floor((wipAvail + skladAvail) / mult);
+            const sets = Math.floor(((wipAvail + skladAvail) / mult) + 1e-9);
             if (sets < minSets) minSets = sets;
         });
         if (minSets < limit) limit = minSets;
@@ -351,7 +355,7 @@ async function fetchLiveTaskStockLimits(taskData) {
                     wipAvail = freshStock[parentCode + '_' + lastChildOp] || 0;
                 }
                 const skladAvail = freshSkladMap[parentCode] || 0;
-                const sets = Math.floor((wipAvail + skladAvail) / matNorm);
+                const sets = Math.floor(((wipAvail + skladAvail) / matNorm) + 1e-9);
                 if (sets < limit) limit = sets;
             }
         }
@@ -359,6 +363,30 @@ async function fetchLiveTaskStockLimits(taskData) {
 
     if (limit === Infinity) return null;
     if (limit < 0) limit = 0;
+
+    if (taskData.siblingReservedQty > 0 && taskData.tasksLoadedAtIso) {
+        let remainingReserve = taskData.siblingReservedQty;
+        try {
+            const { data: recentReps } = await client
+                .from('otcheti')
+                .select('"ID План", Количество, Статус')
+                .ilike('ID Детайл', String(taskData.name || '').trim())
+                .ilike('Операция', String(taskData.op || '').trim())
+                .gte('Дата', taskData.tasksLoadedAtIso)
+                .in('Статус', ['Отчетено', 'Изпратено', 'Брак'])
+                .limit(50);
+            let doneOnPlanSinceLoad = 0;
+            (recentReps || []).forEach(r => {
+                const pid = String(r['ID План'] || '').trim();
+                if (pid && pid !== 'БУФЕРИ' && !pid.startsWith('PROBA_')) {
+                    doneOnPlanSinceLoad += (parseFloat(r['Количество']) || 0);
+                }
+            });
+            remainingReserve = Math.max(0, remainingReserve - doneOnPlanSinceLoad);
+        } catch (e) {}
+        limit = Math.max(0, limit - remainingReserve);
+    }
+
     if (String(taskData.id || '').endsWith('_scrap') && taskData.scrapAllowance > 0) {
         limit = Math.min(limit, taskData.scrapAllowance);
     }
@@ -899,7 +927,9 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
                         reported_qty: val,
                         reported_machine: (currentMachine && currentMachine !== 'ВСИЧКИ') ? currentMachine : (taskData.machine || 'Обща'),
                         prev_op_stock: prevStock,
-                        missing_qty: missingQty,
+                        missing_qty: (rootOrigin.isChild && rootOrigin.anomaly && rootOrigin.anomaly.missingQty) ? rootOrigin.anomaly.missingQty : missingQty,
+                        parent_missing_qty: missingQty,
+                        child_multiplier: rootOrigin.multiplier || 1,
                         upstream_op_num: rootOrigin.anomaly.upstreamOp.opNum,
                         upstream_op_name: rootOrigin.anomaly.upstreamOp.opName,
                         upstream_machine: rootOrigin.anomaly.upstreamOp.machine,
@@ -1188,6 +1218,38 @@ async function reportScrap(taskId, btn) {
             const bomOp = b['Влага се на Оп. №'] ? (parseFloat(b['Влага се на Оп. №']) || 0) : 0;
             return !(curOpNum > 0 && bomOp > 0 && bomOp > curOpNum);
         });
+        if (taskData.isProba && taskData.probaId) {
+            try {
+                const { data: probaComps } = await client
+                    .from('probi_components')
+                    .select('part_code, parent_part_code, qty_per_unit, is_new, custom_routes')
+                    .eq('proba_id', taskData.probaId);
+                if (Array.isArray(probaComps) && probaComps.length > 0) {
+                    const probaMap = {};
+                    probaComps.forEach(pc => { probaMap[_norm(pc.part_code)] = pc; });
+                    children = children.map(c => {
+                        const matched = probaMap[_norm(c['ID Компонент'])];
+                        return matched ? { ...c, _probaCustomRoutes: matched.is_new ? matched.custom_routes : null } : c;
+                    });
+                    probaComps
+                        .filter(pc => pc.parent_part_code && candidateParentNorms.has(_norm(pc.parent_part_code)))
+                        .forEach(pc => {
+                            const pcNorm = _norm(pc.part_code);
+                            if (!children.some(ex => _norm(ex['ID Компонент']) === pcNorm)) {
+                                children.push({
+                                    'ID Родител': taskNameRaw,
+                                    'ID Компонент': pc.part_code,
+                                    'Количество': pc.qty_per_unit || 1,
+                                    'Влага се на Оп. №': 0,
+                                    _probaCustomRoutes: pc.is_new ? pc.custom_routes : null
+                                });
+                            }
+                        });
+                }
+            } catch (pcErr) {
+                console.warn('probi_components scrap lookup notice:', pcErr);
+            }
+        }
         if (children.length > 0) {
             let checkboxHtml = '<div style="text-align:left; margin-top:15px; font-size:14px; max-height: 250px; overflow-y: auto;"><p style="color:#e74c3c; font-weight:bold; margin-bottom:12px;">Кои компоненти вътре бяха счупени?<br><span style="font-size: 0.8em; color: #64748b;">(Отмаркирайте спасените детайли)</span></p>';
             children.forEach(c => {
@@ -1246,7 +1308,9 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             if (!scrappedChildrenNames.includes(cName)) {
                 let cNorm = _norm(cName);
                 let cRoutes = [];
-                if (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail) {
+                if (Array.isArray(child._probaCustomRoutes) && child._probaCustomRoutes.length > 0) {
+                    cRoutes = child._probaCustomRoutes.slice().sort((a, b) => (parseInt(a.op_num || a['№ Операция']) || 0) - (parseInt(b.op_num || b['№ Операция']) || 0));
+                } else if (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail) {
                     cRoutes = globalRoutesByDetail[normalizeStr(cName)]
                         || globalRoutesByDetail[cName]
                         || globalRoutesByDetail[Object.keys(globalRoutesByDetail).find(k => _norm(k) === cNorm)]
@@ -1265,7 +1329,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
                     savedMaterials.push({ name: cName, qty: qty });
                 }
 
-                let opToLog = isMat ? "Склад Материали" : (cRoutes.length > 0 ? String(cRoutes[cRoutes.length - 1]['Име на операция']).trim() : "Склад Материали");
+                let opToLog = isMat ? "Склад Материали" : (cRoutes.length > 0 ? String(cRoutes[cRoutes.length - 1]['Име на операция'] || cRoutes[cRoutes.length - 1].op_name).trim() : "Склад Материали");
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
             } else {
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt });
@@ -1275,26 +1339,10 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         const { error } = await client.from('otcheti').insert(inserts);
         if (error) throw error;
 
-        // За спасените суровини/материали: възстановяваме ги в Склад Материали (sklad)
-        // и гарантираме, че НЕ остават в Склад Готови Детайли (inventory)
+        // Забележка: За спасените суровини SQL тригерът process_inventory_on_otchet() сам възстановява
+        // наличността в sklad (чрез записа "СИСТЕМА (Спасен)"), затова НЕ правим втори ръчен update на sklad.
         if (savedMaterials.length > 0) {
             for (let mat of savedMaterials) {
-                try {
-                    const { data: skRows } = await client.from('sklad').select('ID Детайл, Изразходено, Остатък').ilike('ID Детайл', mat.name).limit(1);
-                    if (skRows && skRows.length > 0) {
-                        let curUsed = parseFloat(skRows[0]['Изразходено']) || 0;
-                        let curRem = parseFloat(skRows[0]['Остатък']) || 0;
-                        let newUsed = Math.max(0, curUsed - mat.qty);
-                        let newRem = curRem + mat.qty;
-                        await client.from('sklad').update({
-                            'Изразходено': newUsed,
-                            'Остатък': newRem
-                        }).eq('ID Детайл', skRows[0]['ID Детайл']);
-                    }
-                } catch (skErr) {
-                    console.warn('Грешка при възстановяване на материал в sklad:', skErr);
-                }
-
                 try {
                     await client.from('inventory').delete().ilike('ID Детайл', mat.name);
                 } catch (invErr) {

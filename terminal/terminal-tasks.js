@@ -383,6 +383,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
   window._loadTasksSeq = (window._loadTasksSeq || 0) + 1;
   const myLoadSeq = window._loadTasksSeq;
   const loadStartedAt = Date.now();
+  window._lastTasksLoadIso = new Date(loadStartedAt).toISOString();
   window._activeLoadTasksToken = myLoadSeq;
   window._isTerminalTasksLoading = true;
   try {
@@ -806,7 +807,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           }
           const skladAvail = getSkladQty(parentCode);
           const matAvail = wipAvail + skladAvail;
-          const sets = Math.floor(matAvail / matNorm);
+          const sets = Math.floor((matAvail / matNorm) + 1e-9);
 
           const locTexts = [];
           if (wipAvail > 0) {
@@ -944,7 +945,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                   wipAvail = physicalStock[cCode + '_' + lastChildOp] || 0;
                               }
                               let childAvail = wipAvail + skladAvail;
-                              let sets = Math.floor(childAvail / multiplier);
+                              let sets = Math.floor((childAvail / multiplier) + 1e-9);
                               if (sets < minSets) minSets = sets;
                               if (sets < rawMinSets) rawMinSets = sets;
                               if (sets < totalShortage) { blockingReasons.push(`${cCode} (${childAvail} налични)`); }
@@ -1198,17 +1199,21 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                   prevOpName: prevOpName,
                                   prevOpStock: prevOpStock,
                                   prevMachine: prevMachine,
-                                  prevOperator: prevOperator
+                                  prevOperator: prevOperator,
+                                  siblingReservedQty: reservedByEarlierCards,
+                                  tasksLoadedAtIso: window._lastTasksLoadIso || new Date().toISOString()
                               });
                               
                               if (hasLimit) {
                                   maxAllowed -= shortage;
                                   displayMaxAllowed -= shortage;
+                                  reservedByEarlierCards += shortage;
                                   if (maxAllowed < 0) maxAllowed = 0;
                                   if (displayMaxAllowed < 0) displayMaxAllowed = 0;
                               }
                           };
 
+                          let reservedByEarlierCards = 0;
                           pushTask(pureShortage, '_blue', pNameForCardBase, false, planOriginalBom[code] || 0);
                           if (scrapShortage > 0) {
                               pushTask(scrapShortage, '_scrap', pNameForCardBase, true, 0);
@@ -1407,6 +1412,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
 
                           // Събираме отчетите за този детайл в тази проба
                           let opDoneMap = {};
+                          let opScrapMap = {};
                           let opTakenByMe = {};
                           let opInProgressAny = {};
 
@@ -1418,6 +1424,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                   let qty = parseFloat(rep['Количество']) || 0;
                                   if (st === 'Отчетено' || st === 'Изпратено') {
                                       opDoneMap[opNorm] = (opDoneMap[opNorm] || 0) + qty;
+                                  } else if (st === 'Брак') {
+                                      opScrapMap[opNorm] = (opScrapMap[opNorm] || 0) + qty;
                                   } else if (st === 'Започната') {
                                       opInProgressAny[opNorm] = (opInProgressAny[opNorm] || 0) + qty;
                                       if (String(rep['Оператор']).trim() === currentOperator.trim()) {
@@ -1464,7 +1472,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                           let prevOpName = String(prevRoute['Име на операция'] || prevRoute.op_name).trim();
                                           let prevOpNorm = normalizeStr(prevOpName);
                                           let donePrev = opDoneMap[prevOpNorm] || 0;
-                                          let alreadyClaimedOrDoneThis = doneQty + (opInProgressAny[opNameNorm] || 0);
+                                          let alreadyClaimedOrDoneThis = doneQty + (opScrapMap[opNameNorm] || 0) + (opInProgressAny[opNameNorm] || 0);
                                           let availFromPrev = Math.max(0, donePrev - alreadyClaimedOrDoneThis);
 
                                           if (availFromPrev < maxAllowed) maxAllowed = availFromPrev;
@@ -1547,7 +1555,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                               }
 
                                               let totalChildAvail = probaChildAvail + skladAvail;
-                                              let sets = Math.floor(totalChildAvail / cMult);
+                                              let sets = Math.floor((totalChildAvail / cMult) + 1e-9);
                                               if (sets < minSets) minSets = sets;
                                               if (sets < shortage) {
                                                   blockingReasons.push(`${cCode} (${totalChildAvail} налични)`);
@@ -2381,6 +2389,22 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                     childReqQty
                 );
                 if (childAnomaly) {
+                    const lastCNum = parseInt(lastCRoute['№ Операция']) || cRoutes.length * 10;
+                    const lastCName = String(lastCRoute['Име на операция']).trim();
+                    const lastCMach = lastCRoute['Машина'] || 'Обща';
+                    const lastCStock = stockMap[defChildWithRoute.norm + '_' + normalizeStr(lastCName)] || 0;
+                    const hasLastInInterm = childAnomaly.intermediateOps.some(o =>
+                        parseInt(o.opNum) === lastCNum && normalizeStr(o.opName) === normalizeStr(lastCName)
+                    );
+                    if (!hasLastInInterm && parseInt(childAnomaly.upstreamOp.opNum) !== lastCNum) {
+                        childAnomaly.intermediateOps.push({
+                            index: cRoutes.length - 1,
+                            opNum: lastCNum,
+                            opName: lastCName,
+                            machine: lastCMach,
+                            availStock: lastCStock
+                        });
+                    }
                     const cChain = [
                         `${defChildWithRoute.code} (Оп. ${childAnomaly.upstreamOp.opNum} ${childAnomaly.upstreamOp.opName} / ${childAnomaly.upstreamOp.machine})`,
                         ...childAnomaly.intermediateOps.map(o => `${defChildWithRoute.code} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)
@@ -2390,6 +2414,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                         rootOpNum: childAnomaly.upstreamOp.opNum,
                         rootOpName: childAnomaly.upstreamOp.opName,
                         rootMachine: childAnomaly.upstreamOp.machine,
+                        multiplier: defChildWithRoute.multiplier,
                         isChild: true,
                         isRaw: false,
                         isAnomaly: true,
@@ -2921,13 +2946,21 @@ window.autoResolveAndonForTask = async function(taskData, val) {
 
                     const reqTargetOpNum = parseInt(tObj.target_op_num || req.target_op_num) || 0;
                     if (tPart && normalizeStr(tPart) === taskPartNorm && (reqTargetOpNum === 0 || reqTargetOpNum === taskOpNum)) {
-                        
+                        const origMissingQty = parseFloat(tObj.missing_qty) || 0;
+                        const resolvedQtyNum = Math.max(0, parseFloat(val) || 0);
+                        const remainingAfterThis = Math.max(0, origMissingQty - resolvedQtyNum);
+
                         // КАСКАДНО ДООТЧИТАНЕ: Ако има следващи операции по веригата, прехвърляме щафетата напред!
                         if (tObj.phase === 'reconciliation_cascade' && tObj.remaining_cascade_ops && tObj.remaining_cascade_ops.length > 0) {
                             const nextCascadeOp = tObj.remaining_cascade_ops[0];
                             const remaining = tObj.remaining_cascade_ops.slice(1);
+                            const cascadeStepQty = origMissingQty > 0 ? Math.min(origMissingQty, resolvedQtyNum) : resolvedQtyNum;
+                            const partialWarn = (origMissingQty > 0 && remainingAfterThis > 0)
+                                ? ` (Внимание: отчетени ${resolvedQtyNum} от ${origMissingQty} бр., остават ${remainingAfterThis} бр. на Оп. ${taskOpNum})`
+                                : '';
                             const updatedNotes = {
                                 ...tObj,
+                                missing_qty: cascadeStepQty || origMissingQty,
                                 current_reconcile_op: nextCascadeOp,
                                 remaining_cascade_ops: remaining,
                                 target_op_num: nextCascadeOp.opNum,
@@ -2935,9 +2968,10 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                                 target_machine: nextCascadeOp.machine,
                                 last_resolved_op: taskOpNum,
                                 last_resolved_by: currentOperator || 'Оператор',
-                                last_resolved_qty: val
+                                last_resolved_qty: resolvedQtyNum,
+                                partial_unreconciled_qty: remainingAfterThis > 0 ? remainingAfterThis : 0
                             };
-                            const updatedReasons = `Разминаване в отчетите: Оп. ${taskOpNum} (${taskData.op}) беше доотчетена от ${currentOperator || 'Оператор'}. Остава доотчитане на Оп. ${nextCascadeOp.opNum} (${nextCascadeOp.opName}) на ${nextCascadeOp.machine} за изравняване на дефицита!`;
+                            const updatedReasons = `Разминаване в отчетите: Оп. ${taskOpNum} (${taskData.op}) беше доотчетена (${resolvedQtyNum} бр.) от ${currentOperator || 'Оператор'}. Остава доотчитане на Оп. ${nextCascadeOp.opNum} (${nextCascadeOp.opName}) на ${nextCascadeOp.machine}!${partialWarn}`;
 
                             await client
                                 .from('material_requests')
@@ -2952,7 +2986,25 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                             continue;
                         }
 
-                        // Ако няма повече междинни операции, дефицитът е напълно занулен!
+                        if (origMissingQty > 0 && remainingAfterThis > 0) {
+                            const partialNotes = {
+                                ...tObj,
+                                missing_qty: remainingAfterThis,
+                                last_resolved_op: taskOpNum,
+                                last_resolved_by: currentOperator || 'Оператор',
+                                last_resolved_qty: resolvedQtyNum
+                            };
+                            await client
+                                .from('material_requests')
+                                .update({
+                                    reasons: `Частично доотчитане: отчетени ${resolvedQtyNum} от ${origMissingQty} бр. от ${currentOperator || 'Оператор'}. Остават още ${remainingAfterThis} бр. за доотчитане на ${tPart} (Оп. ${taskOpNum} ${taskData.op})!`,
+                                    notes: JSON.stringify(partialNotes)
+                                })
+                                .eq('id', req.id);
+                            continue;
+                        }
+
+                        // Ако няма повече междинни операции и бройките са изравнени, дефицитът е напълно занулен!
                         await client
                             .from('material_requests')
                             .update({

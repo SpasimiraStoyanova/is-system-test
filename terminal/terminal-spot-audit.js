@@ -623,13 +623,23 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                 const nextOp = intermediateOps[0];
                 const remainingOps = intermediateOps.slice(1);
 
-                const { data: existingReqs } = await client
+                const { data: pendingList } = await client
                     .from('material_requests')
                     .select('*')
                     .ilike('part_name', partName.trim())
                     .eq('status', 'Чакаща')
                     .order('created_at', { ascending: false })
-                    .limit(1);
+                    .limit(20);
+
+                const existingReqs = (pendingList || []).filter(r => {
+                    try {
+                        const n = JSON.parse(r.notes || '{}');
+                        return n.type === 'discrepancy' && (n.phase === 'spot_audit_pending' || !n.phase);
+                    } catch (e) { return false; }
+                });
+                const fallbackDiscReqs = existingReqs.length > 0 ? existingReqs : (pendingList || []).filter(r => {
+                    try { return JSON.parse(r.notes || '{}').type === 'discrepancy'; } catch (e) { return false; }
+                });
 
                 const targetCascadePart = auditNotes.audit_target_part || (audit && audit.part_code) || partName;
                 const nextNotes = {
@@ -670,7 +680,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
 
                 const nextReasons = `Разминаване в отчетите: Ревизията на Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди ${evaluation.reportedQty} бр. при очаквани ${evaluation.expectedQty} бр. (${cascadeQty} бр. са преминали транзит). Моля, доотчетете ${cascadeQty} бр. на Оп. ${nextOp.opNum} (${nextOp.opName}) на ${nextOp.machine}!${extraTxt}`;
 
-                if (existingReqs && existingReqs.length > 0) {
+                if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
                     await client
                         .from('material_requests')
                         .update({
@@ -681,7 +691,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                             reasons: nextReasons,
                             notes: JSON.stringify(nextNotes)
                         })
-                        .eq('id', existingReqs[0].id);
+                        .eq('id', fallbackDiscReqs[0].id);
                 } else {
                     await client
                         .from('material_requests')
@@ -722,13 +732,20 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
 
             const alertReasons = `🚨 Внимание: Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди физическа наличност от ${evaluation.reportedQty} бр. (очаквани ${evaluation.expectedQty} бр.)! Грешка при отчет на Оп. ${reportedOpNum} (${reportedOpName}) - надписани ${rawMissingQty} бр. Сигнал към Началник смяна.`;
 
-            const { data: existingReqs } = await client
+            const { data: pendingList } = await client
                 .from('material_requests')
                 .select('*')
                 .ilike('part_name', partName.trim())
                 .eq('status', 'Чакаща')
                 .order('created_at', { ascending: false })
-                .limit(1);
+                .limit(20);
+
+            const existingReqs = (pendingList || []).filter(r => {
+                try {
+                    const n = JSON.parse(r.notes || '{}');
+                    return n.type === 'discrepancy';
+                } catch (e) { return false; }
+            });
 
             if (existingReqs && existingReqs.length > 0) {
                 await client
@@ -741,6 +758,23 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                         notes: JSON.stringify(alertNotes)
                     })
                     .eq('id', existingReqs[0].id);
+            } else {
+                await client
+                    .from('material_requests')
+                    .insert([{
+                        task_id: 'overrep_' + Date.now(),
+                        part_name: partName,
+                        op_name: reportedOpName,
+                        machine: reportedMachine || 'Обща',
+                        operator: worker,
+                        status: 'Чакаща',
+                        reasons: alertReasons,
+                        target_part: partName,
+                        target_op_num: String(reportedOpNum),
+                        target_op_name: reportedOpName,
+                        target_machine: reportedMachine || 'Склад',
+                        notes: JSON.stringify(alertNotes)
+                    }]);
             }
         }
     } catch(err) {

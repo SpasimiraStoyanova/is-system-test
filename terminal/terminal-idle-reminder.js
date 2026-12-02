@@ -166,9 +166,9 @@ async function checkIdleWorkerReminder() {
         return;
     }
 
-    // 3. Проверка на СИНИТЕ ЗАДАЧИ за неговото работно място
-    // Филтрираме регулярните задачи (без зелени буферни карти и без проби)
-    const blueTasks = globalTasks.filter(t => (!t.isGreenCard && !t.isProba && !t.isBuffer) || t.type === 'СИНЯ');
+    // 3. Проверка на РЕГУЛЯРНИТЕ ПЛАНОВИ ЗАДАЧИ за избраните машини
+    // (без зелени буферни карти, дори на междинна операция с type === 'СИНЯ', и без проби)
+    const blueTasks = globalTasks.filter(t => !t.isGreenCard && !t.isProba && !t.isBuffer);
     if (blueTasks.length === 0) {
         // Няма заложени сини задачи за това работно място -> НЕ безпокоим работника!
         return;
@@ -239,6 +239,16 @@ async function checkIdleWorkerReminder() {
             }
         } catch (e) {
             console.warn('Грешка при четене на последния отчет:', e);
+        }
+
+        // Отчитаме и времето на последно потвърждение ("РАЗБРАХ") от базата (read_at), за да важи между всички табове
+        if (latestReminder && latestReminder.read_at) {
+            const readMs = parseReminderUtcMs(latestReminder.read_at);
+            if (!isNaN(readMs) && readMs >= startOfTodayMs) {
+                if (!lastFinishedTime || readMs > lastFinishedTime) {
+                    lastFinishedTime = readMs;
+                }
+            }
         }
 
         // Проверяваме и локално записано време за старт на престоя в браузъра (САМО ЗА ДНЕС!)
@@ -439,9 +449,23 @@ function showBlockingIdleTaskReminder(reminder) {
     }).then(async (result) => {
         if (result.isConfirmed) {
             await acknowledgeIdleTaskReminder(reminder.id);
+        } else {
+            // Ако друг модал е затворил прозореца, не оставяме блокиращ флаг без видим модал
+            window.pendingIdleTaskReminder = null;
         }
     });
 }
+
+try {
+    window.addEventListener('storage', (e) => {
+        if (e.key === 'mes_idle_ack_id' && window.pendingIdleTaskReminder) {
+            if (String(window.pendingIdleTaskReminder.id) === String(e.newValue)) {
+                window.pendingIdleTaskReminder = null;
+                try { if (typeof Swal !== 'undefined' && Swal.isVisible()) Swal.close(); } catch (err) {}
+            }
+        }
+    });
+} catch (e) {}
 
 /**
  * Отбелязва напомнянето като ПРОЧЕТЕНО в базата:
@@ -452,7 +476,10 @@ function showBlockingIdleTaskReminder(reminder) {
 async function acknowledgeIdleTaskReminder(reminderId) {
     const nowIso = new Date().toISOString();
     window.pendingIdleTaskReminder = null; // Отключваме проверката локално
-    try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) {}
+    try {
+        localStorage.setItem('mes_last_task_idle_start', String(Date.now()));
+        localStorage.setItem('mes_idle_ack_id', String(reminderId));
+    } catch (e) {}
 
     try {
         // 1. Обновяване в task_reminders

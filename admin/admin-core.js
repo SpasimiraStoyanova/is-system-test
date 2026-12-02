@@ -1580,6 +1580,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                     planMap[p.id] = m ? `${m} (${p['Вътрешно име']})` : p['Вътрешно име'];
                 });
                 rows.forEach(r => {
+                    if (r._rawPlanId === undefined) r._rawPlanId = r['ID План'];
                     if (r['ID План'] && planMap[r['ID План']]) {
                         r['ID План'] = planMap[r['ID План']];
                     }
@@ -1973,6 +1974,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
                     if (!r.notes || !r.notes.includes('"type":"discrepancy"')) return false;
                     try {
                         const nObj = JSON.parse(r.notes);
+                        if (nObj.phase === 'over_reporting_detected') return false;
                         if (nObj.reported_by_op_name && rowOpNorm) {
                             const repOpNorm = String(nObj.reported_by_op_name).trim().toLowerCase();
                             if (repOpNorm !== rowOpNorm) return false;
@@ -2515,7 +2517,8 @@ function buildForm(data = null) {
             input.type = f.type === 'number' ? 'number' : 'text';
             input.id = 'inp_' + f.name;
             if (f.type === 'number') input.step = 'any';
-            if (data && data[f.name] !== undefined && data[f.name] !== null) input.value = data[f.name];
+            if (data && currentTab === 'otcheti' && f.name === 'ID План' && data._rawPlanId !== undefined) input.value = data._rawPlanId;
+            else if (data && data[f.name] !== undefined && data[f.name] !== null) input.value = data[f.name];
             else if (f.def !== undefined) input.value = typeof f.def === 'function' ? f.def() : f.def;
         }
 
@@ -3052,12 +3055,19 @@ async function saveForm(e) {
                     let tName = 'inventory';
                     let opName = op.trim().toLowerCase();
                     if (opName === 'готов детайл') opName = 'готов продукт';
-                    let cleanDet = det.toLowerCase();
+                    let cleanDet = det.trim();
 
-                    let query = client.from(tName).select('Количество').eq('ID Детайл', cleanDet).eq('Операция', opName);
+                    let query = client.from(tName).select('*').ilike('ID Детайл', cleanDet).ilike('Операция', opName);
                     let { data: currData } = await query;
 
-                    let currentStock = currData && currData.length > 0 ? parseFloat(currData[0]['Количество']) || 0 : 0;
+                    let currentStock = 0;
+                    let exactDet = cleanDet;
+                    let exactOp = opName;
+                    if (currData && currData.length > 0) {
+                        currentStock = parseFloat(currData[0]['Количество']) || 0;
+                        exactDet = currData[0]['ID Детайл'];
+                        exactOp = currData[0]['Операция'];
+                    }
                     let newTotal = currentStock + diff;
 
                     if (newTotal < 0) {
@@ -3065,19 +3075,27 @@ async function saveForm(e) {
                         throw new Error(`Недостатъчна наличност! Опитвате се да извадите повече бройки, отколкото има в склада (Налични: ${currentStock}).`);
                     }
 
-                    let payload = { "ID Детайл": cleanDet, "Операция": opName, "Количество": newTotal };
+                    if (currData && currData.length > 0) {
+                        let { error: updInvErr } = await client
+                            .from(tName)
+                            .update({ "Количество": newTotal })
+                            .eq('ID Детайл', exactDet)
+                            .eq('Операция', exactOp);
+                        if (updInvErr) throw updInvErr;
+                    } else {
+                        let payload = { "ID Детайл": exactDet, "Операция": exactOp, "Количество": newTotal };
+                        let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
+                        if (upsertErr) throw upsertErr;
+                    }
 
-                    let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
-                    if (upsertErr) throw upsertErr;
-
-                    let auditNewData = { "ID Детайл": cleanDet, "Операция": opName, "Разлика": diff, "Ново Количество": newTotal };
+                    let auditNewData = { "ID Детайл": exactDet, "Операция": exactOp, "Разлика": diff, "Ново Количество": newTotal };
 
                     await insertAdminAuditLog({ table_name: tName, action_type: 'UPDATE', old_data: { "Количество": oldQty }, new_data: auditNewData });
 
                     let otchetiPayload = {
                         "ID План": null,
-                        "ID Детайл": cleanDet,
-                        "Операция": opName,
+                        "ID Детайл": exactDet,
+                        "Операция": exactOp,
                         "Количество": diff,
                         "Статус": "Отчетено",
                         "Оператор": `СИСТЕМА (Корекция наличност) — ${getAdminDisplayName()}`,
@@ -3226,6 +3244,17 @@ async function saveForm(e) {
                 let otchetiPayload = { "ID План": null, "ID Детайл": detailID, "Операция": selectedOp, "Количество": -qtyToDeduct, "Статус": "Отчетено", "Оператор": `СИСТЕМА (Експедиция) — ${getAdminDisplayName()}`, "Дата": new Date().toISOString() };
                 const { error: otchetiErr } = await client.from('otcheti').insert([otchetiPayload]);
                 if (otchetiErr) throw otchetiErr;
+
+                // Маркираме опакованите кашони за този план като 'Изпратено', за да не се приспадат двойно като 'Запазени'
+                if (isEditMode && globalRows[editingIndex] && globalRows[editingIndex].id !== undefined) {
+                    const shipPlanId = String(globalRows[editingIndex].id);
+                    const { error: updPackErr } = await client.from('otcheti')
+                        .update({ 'Статус': 'Изпратено' })
+                        .eq('ID План', shipPlanId)
+                        .ilike('Операция', '%Опаковане%')
+                        .eq('Статус', 'Отчетено');
+                    if (updPackErr) console.warn('Грешка при актуализиране на Опаковане при експедиция:', updPackErr);
+                }
             }
         }
 

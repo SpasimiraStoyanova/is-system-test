@@ -611,14 +611,11 @@ function calculateAllMachineTasks() {
         otchetiMap[key] = (otchetiMap[key] || 0) + (parseFloat(r['Количество']) || 0);
     });
 
-    // 4. Pre-aggregate inventory stock by Detail + Operation
-    let stockMap = {};
-    rawInventory.forEach(inv => {
-        let code = normalize(inv['ID Детайл']);
-        let op = normalize(inv['Операция']);
-        let key = code + '||' + op;
-        let qty = parseFloat(inv['Количество']) || parseFloat(inv['Общо']) || parseFloat(inv['Свободни']) || 0;
-        stockMap[key] = (stockMap[key] || 0) + qty;
+    // 4. Raw material & stock map are populated after routesByDetail so 'готов продукт' resolves cleanly
+    let skladMap = {};
+    (rawSklad || []).forEach(s => {
+        let sc = normalize(s['ID Детайл']);
+        if (sc) skladMap[sc] = (skladMap[sc] || 0) + (parseFloat(s['Остатък']) || 0);
     });
 
     // 5. Load saved priorities and machine transfers
@@ -682,6 +679,19 @@ function calculateAllMachineTasks() {
     });
     Object.keys(routesByDetail).forEach(code => {
         routesByDetail[code].sort((a,b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
+    });
+
+    // 6.5. Pre-aggregate inventory stock by Detail + Operation (normalizing 'готов продукт')
+    let stockMap = {};
+    rawInventory.forEach(inv => {
+        let code = normalize(inv['ID Детайл']);
+        let op = normalize(inv['Операция']);
+        if (op === 'готов продукт' && routesByDetail[code] && routesByDetail[code].length > 0) {
+            op = normalize(routesByDetail[code][routesByDetail[code].length - 1]['Име на операция']);
+        }
+        let key = code + '||' + op;
+        let qty = parseFloat(inv['Количество']) || parseFloat(inv['Общо']) || parseFloat(inv['Свободни']) || 0;
+        stockMap[key] = (stockMap[key] || 0) + qty;
     });
 
     // 7. Calculate tasks for EACH machine
@@ -753,11 +763,50 @@ function calculateAllMachineTasks() {
                 availableFromPrev = stockMap[rawStockKey] || 0;
             }
 
+            // Check BOM & raw material availability for this operation
+            let hasBomBlock = false;
+            let detailBomChildren = (rawBom || []).filter(b => normalize(b['ID Родител']) === detailCode);
+            let relevantBomChildren = detailBomChildren.filter(c => {
+                let bOpNum = c['Влага се на Оп. №'] ? parseFloat(c['Влага се на Оп. №']) : 0;
+                if (bOpNum > 0) return bOpNum === opNum;
+                return isFirstOp;
+            });
+            relevantBomChildren.forEach(child => {
+                let cCode = normalize(child['ID Компонент']);
+                let mult = parseFloat(child['Количество']) || 1;
+                let cRoutes = routesByDetail[cCode] || [];
+                let wipAvail = 0;
+                if (cRoutes.length > 0) {
+                    let lastCOp = normalize(cRoutes[cRoutes.length - 1]['Име на операция']);
+                    wipAvail = stockMap[cCode + '||' + lastCOp] || 0;
+                }
+                let skladAvail = skladMap[cCode] || 0;
+                if (Math.floor(((wipAvail + skladAvail) / mult) + 1e-9) < 1) {
+                    hasBomBlock = true;
+                }
+            });
+            if (isFirstOp && nomItem && nomItem['ID Родител'] && normalize(nomItem['ID Родител']) !== '') {
+                let pCode = normalize(nomItem['ID Родител']);
+                if (!relevantBomChildren.some(c => normalize(c['ID Компонент']) === pCode)) {
+                    let matNorm = parseFloat(nomItem['Разходна норма']) || 1;
+                    let pRoutes = routesByDetail[pCode] || [];
+                    let wipAvail = 0;
+                    if (pRoutes.length > 0) {
+                        let lastPOp = normalize(pRoutes[pRoutes.length - 1]['Име на операция']);
+                        wipAvail = stockMap[pCode + '||' + lastPOp] || 0;
+                    }
+                    let skladAvail = skladMap[pCode] || 0;
+                    if (Math.floor(((wipAvail + skladAvail) / matNorm) + 1e-9) < 1) {
+                        hasBomBlock = true;
+                    }
+                }
+            }
+
             // Determine status
             let status = 'waiting';
             if (remainQty <= 0) {
                 status = 'completed';
-            } else if (isFirstOp || availableFromPrev > 0) {
+            } else if ((isFirstOp || availableFromPrev > 0) && !hasBomBlock) {
                 status = 'ready';
             }
 
@@ -1947,6 +1996,7 @@ async function loadCheckedInWorkers() {
         const [chekiraniyaRes, personalRes] = await Promise.all([
             client.from('chekiraniya')
                 .select('*')
+                .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
                 .gte('Време', todayIso)
                 .order('Време', { ascending: false }),
             client.from('personal').select('Имейл, Име')
@@ -2209,12 +2259,12 @@ async function loadSpotAuditHistory() {
 
 function updateSpotAuditBadges() {
     let pending = rawSpotAudits.filter(a => a.status === 'PENDING').length;
-    let diff = rawSpotAudits.filter(a => a.status === 'DISCREPANCY').length;
+    let diff = rawSpotAudits.filter(a => a.status === 'DISCREPANCY' || a.status === 'TRANSIT_CONFIRMED').length;
     let match = rawSpotAudits.filter(a => a.status === 'MATCH').length;
     let total = rawSpotAudits.length;
 
     // Непрочетени отговори от работници
-    let unreadDiff = rawSpotAudits.filter(a => a.status === 'DISCREPANCY' && isAuditUnread(a)).length;
+    let unreadDiff = rawSpotAudits.filter(a => (a.status === 'DISCREPANCY' || a.status === 'TRANSIT_CONFIRMED') && isAuditUnread(a)).length;
     let unreadMatch = rawSpotAudits.filter(a => a.status === 'MATCH' && isAuditUnread(a)).length;
     let unreadTotal = unreadDiff + unreadMatch;
 
@@ -2292,7 +2342,7 @@ function renderSpotAuditHistoryTable() {
 
     let list = rawSpotAudits;
     if (currentAuditFilter === 'pending') list = list.filter(a => a.status === 'PENDING');
-    else if (currentAuditFilter === 'diff') list = list.filter(a => a.status === 'DISCREPANCY');
+    else if (currentAuditFilter === 'diff') list = list.filter(a => a.status === 'DISCREPANCY' || a.status === 'TRANSIT_CONFIRMED');
     else if (currentAuditFilter === 'match') list = list.filter(a => a.status === 'MATCH');
 
     if (list.length === 0) {
@@ -2324,6 +2374,14 @@ function renderSpotAuditHistoryTable() {
             statusHtml = `<span class="audit-status-badge audit-status-diff">🔴 Разминаване (${diffSign}${diffVal})${unreadTag}</span>`;
             reportedText = `<b style="color:#dc2626;">${a.reported_qty} бр.</b>`;
             diffText = `<b style="color:#dc2626;">${diffSign}${diffVal} бр.</b>`;
+        } else if (a.status === 'TRANSIT_CONFIRMED') {
+            let diffVal = parseFloat(a.difference_qty) || 0;
+            let diffSign = diffVal > 0 ? '+' : '';
+            let isUnread = isAuditUnread(a);
+            let unreadTag = isUnread ? `<span style="background:#fef3c7; color:#b45309; font-size:0.7em; font-weight:900; padding:2px 6px; border-radius:4px; margin-left:5px; border:1px solid #fde68a;">НОВО</span>` : '';
+            statusHtml = `<span class="audit-status-badge" style="background:#f0fdf4; color:#15803d; border:1px solid #86efac;">🟢 Потвърден транзит (Т)${unreadTag}</span>`;
+            reportedText = `<b style="color:#15803d;">${a.reported_qty} бр.</b>`;
+            diffText = `<span style="color:#b45309; font-weight:800;">${diffVal === 0 ? 'Транзит' : (diffSign + diffVal + ' бр.')}</span>`;
         } else if (a.status === 'CANCELLED') {
             statusHtml = `<span class="audit-status-badge" style="background:#f1f5f9; color:#64748b;">⚪ Анулирана</span>`;
         }
@@ -2527,7 +2585,7 @@ function initSpotAuditsAdminRealtime() {
         spotAuditAdminChannel = client.channel('spot-audits-admin-realtime')
             .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'spot_audits' }, (payload) => {
                 const newRow = payload.new || {};
-                if (newRow && (newRow.status === 'MATCH' || newRow.status === 'DISCREPANCY')) {
+                if (newRow && (newRow.status === 'MATCH' || newRow.status === 'DISCREPANCY' || newRow.status === 'TRANSIT_CONFIRMED')) {
                     onSpotAuditAnswerReceived(newRow);
                 }
             })
@@ -2580,7 +2638,9 @@ async function loadIdleRemindersHistory() {
     if (!client) return;
 
     try {
-        const todayStr = new Date().toISOString().split('T')[0];
+        const nowLocal = new Date();
+        const pad2 = n => String(n).padStart(2, '0');
+        const todayStr = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
         const { data, error } = await client
             .from('task_reminders')
             .select('*')
@@ -2785,7 +2845,10 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
     try {
         const pad2 = n => String(n).padStart(2, '0');
         const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
-        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+        const startOfDayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+        const startOfDay = startOfDayDate.toISOString();
+        const startOfDayMs = startOfDayDate.getTime();
+        const since36hIso = new Date(now.getTime() - 36 * 60 * 60 * 1000).toISOString();
         const parseCentralUtcMs = (dStr) => {
             if (!dStr) return NaN;
             let s = String(dStr).trim();
@@ -2795,13 +2858,23 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
             return new Date(s).getTime();
         };
 
-        // 1. Взимаме днешните чекирания от chekiraniya
-        const [chekiraniyaRes, remindersRes, workerMacRes, reportsRes] = await Promise.all([
-            client.from('chekiraniya').select('Име, Имейл, Действие, Време').gte('Време', startOfDay).order('Време', { ascending: false }),
+        // 1. Взимаме днешните чекирания + свежи наличности (за да не ползва остаряла карта в паметта)
+        const [chekiraniyaRes, remindersRes, workerMacRes, reportsRes, livePlans, liveInv, liveSklad, liveOtcheti] = await Promise.all([
+            client.from('chekiraniya').select('Име, Имейл, Действие, Време').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).gte('Време', startOfDay).order('Време', { ascending: false }),
             client.from('task_reminders').select('*').eq('reminder_date', todayStr),
             client.from('worker_machines').select('*'),
-            client.from('otcheti').select('"ID Детайл", "Операция", "Оператор", "Статус", "Дата"').gte('Дата', startOfDay)
+            client.from('otcheti').select('"ID Детайл", "Операция", "Оператор", "Статус", "Дата"').gte('Дата', since36hIso).order('Дата', { ascending: false }).limit(500),
+            fetchAllRows('plan', '*').catch(() => null),
+            fetchAllRows('inventory', '*').catch(() => null),
+            fetchAllRows('sklad', '*').catch(() => null),
+            fetchAllRows('otcheti', '*', q => q.in('Статус', ['Отчетено', 'Готов продукт'])).catch(() => null)
         ]);
+
+        if (Array.isArray(livePlans) && livePlans.length > 0) rawPlans = livePlans;
+        if (Array.isArray(liveInv)) rawInventory = liveInv;
+        if (Array.isArray(liveSklad)) rawSklad = liveSklad;
+        if (Array.isArray(liveOtcheti)) rawReports = liveOtcheti;
+        calculateAllMachineTasks();
 
         const chekiraniyaData = chekiraniyaRes.data || [];
         const existingReminders = remindersRes.data || [];
@@ -2839,16 +2912,25 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
         for (let worker of activeWorkers) {
             // Намираме напомнянията за този работник за днес (сортирани по sent_at низходящо):
             const workerReminders = existingReminders.filter(r => r.worker_email.trim().toLowerCase() === worker.email);
-            workerReminders.sort((a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime());
+            workerReminders.sort((a, b) => (parseCentralUtcMs(b.sent_at) || 0) - (parseCentralUtcMs(a.sent_at) || 0));
             const lastReminder = workerReminders[0] || null;
 
-            // Кулдаун: ако е изпратено напомняне преди по-малко от 10 минути -> изчакваме
+            // Ако вече има активно непрочетено напомняне (SENT без read_at) -> не пускаме дублирано!
+            if (lastReminder && lastReminder.status === 'SENT' && !lastReminder.read_at) {
+                continue;
+            }
+
+            // Кулдаун: минимум 10 мин. както от sent_at, така и от read_at ("РАЗБРАХ")!
             if (lastReminder && lastReminder.sent_at) {
                 const sentMs = parseCentralUtcMs(lastReminder.sent_at);
                 if (!isNaN(sentMs) && (now.getTime() - sentMs) < 10 * 60 * 1000) continue;
             }
+            if (lastReminder && lastReminder.read_at) {
+                const readMs = parseCentralUtcMs(lastReminder.read_at);
+                if (!isNaN(readMs) && (now.getTime() - readMs) < 10 * 60 * 1000) continue;
+            }
 
-            // Б. Има ли текущо активна (започната и незавършена) задача в момента (на която и да е машина)?
+            // Б. Има ли текущо активна (започната и незавършена) задача в момента (вкл. пренесена от вчера)?
             const wNameLower = worker.name.toLowerCase();
             const workerReports = todayReports
                 .filter(rep => {
@@ -2867,7 +2949,8 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                     latestPairStatus[pairKey] = st;
                     if (st === 'Започната') hasActiveTaskNow = true;
                 }
-                if (!lastFinished && ['Отчетено', 'Брак', 'Прекъсната', 'Авто-приключена', 'Авто приключена'].includes(st)) {
+                const repMs = parseCentralUtcMs(rep['Дата']);
+                if (!lastFinished && !isNaN(repMs) && repMs >= startOfDayMs && ['Отчетено', 'Брак', 'Прекъсната', 'Авто-приключена', 'Авто приключена'].includes(st)) {
                     lastFinished = rep;
                 }
             });

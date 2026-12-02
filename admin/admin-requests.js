@@ -323,15 +323,37 @@ window.refreshAdminPlanningBadge = function() {
     }
 };
 
+let _lastPendingReqPhaseMap = {};
+
 function updatePlanningBadgesAndBanner() {
     const pendingRequests = globalMaterialRequests.filter(r => r.status === 'Чакаща');
     const count = pendingRequests.length;
 
-    // Звуков сигнал и Toast при нова заявка
-    if (!isFirstReqLoad && lastKnownPendingCount >= 0 && count > lastKnownPendingCount) {
+    const currentPhaseMap = {};
+    let newlyChangedOrAddedReq = null;
+    pendingRequests.forEach(r => {
+        let phase = 'default';
+        let subKey = '';
+        try {
+            const n = JSON.parse(r.notes || '{}');
+            if (n.phase) phase = n.phase;
+            if (n.target_op_num) subKey = String(n.target_op_num);
+        } catch (e) {}
+        const sig = `${phase}|${subKey}`;
+        currentPhaseMap[r.id] = sig;
+        if (!newlyChangedOrAddedReq && !isFirstReqLoad) {
+            if (!(r.id in _lastPendingReqPhaseMap) || _lastPendingReqPhaseMap[r.id] !== sig) {
+                newlyChangedOrAddedReq = r;
+            }
+        }
+    });
+
+    // Звуков сигнал и Toast при нова заявка или смяна на фаза (напр. ревизия -> каскада / надписани бройки)
+    if (!isFirstReqLoad && ((lastKnownPendingCount >= 0 && count > lastKnownPendingCount) || newlyChangedOrAddedReq)) {
         playNotificationChime();
-        showAdminRequestToast(pendingRequests[0]);
+        showAdminRequestToast(newlyChangedOrAddedReq || pendingRequests[0]);
     }
+    _lastPendingReqPhaseMap = currentPhaseMap;
     lastKnownPendingCount = count;
     isFirstReqLoad = false;
 
