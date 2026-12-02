@@ -2335,7 +2335,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
         }
 
         const deeper = window.traceRootDeficitOrigin(partName, prevOpNum, prevOpName, missingQty, visited);
-        if (deeper) {
+        if (deeper && !deeper.isFallback) {
             if (!deeper.intermediate) {
                 deeper.intermediate = {
                     part: partName,
@@ -2590,6 +2590,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
         rootMachine: 'Склад',
         isChild: false,
         isRaw: true,
+        isFallback: true,
         chain: [`${partName} (Склад)`],
         intermediate: null,
         reason: `Липсват заготовки/материали за ${partName} в Склад`
@@ -3222,10 +3223,12 @@ async function checkTerminalAndonAlerts() {
             
             let tMachine = req.target_machine || '';
             let tPhase = '';
+            let tIntermMachine = '';
             try {
                 const tObj = JSON.parse(req.notes || '{}');
                 if (tObj.target_machine) tMachine = tObj.target_machine;
                 if (tObj.phase) tPhase = tObj.phase;
+                if (tObj.intermediate_machine) tIntermMachine = tObj.intermediate_machine;
             } catch(e) {}
 
             // ВАЖНО: Докато тече експресна ревизия (spot_audit_pending) или ако е установен надпис,
@@ -3236,7 +3239,11 @@ async function checkTerminalAndonAlerts() {
                 return false;
             }
 
-            return machineMatchesTarget(currentMachine, tMachine);
+            if (machineMatchesTarget(currentMachine, tMachine)) return true;
+            if ((tMachine === 'Склад' || tMachine === 'Склад Материали') && tIntermMachine) {
+                return machineMatchesTarget(currentMachine, tIntermMachine);
+            }
+            return false;
         });
 
         if (myAlerts.length === 0) {
@@ -3254,10 +3261,15 @@ async function checkTerminalAndonAlerts() {
         const alertItem = myAlerts[0];
         let tObj = {};
         try { tObj = JSON.parse(alertItem.notes || '{}'); } catch(e) {}
-        
-        const targetPart = tObj.target_part || alertItem.target_part || alertItem.part_name;
-        const targetOpNum = tObj.target_op_num || alertItem.target_op_num || '';
-        const targetOpName = tObj.target_op_name || alertItem.target_op_name || '';
+
+        const rawTargetMachine = tObj.target_machine || alertItem.target_machine || '';
+        const matchedViaInterm = !machineMatchesTarget(currentMachine, rawTargetMachine)
+            && (rawTargetMachine === 'Склад' || rawTargetMachine === 'Склад Материали')
+            && Boolean(tObj.intermediate_machine);
+
+        const targetPart = (matchedViaInterm && tObj.intermediate_part) ? tObj.intermediate_part : (tObj.target_part || alertItem.target_part || alertItem.part_name);
+        const targetOpNum = matchedViaInterm ? (tObj.intermediate_op_num || '') : (tObj.target_op_num || alertItem.target_op_num || '');
+        const targetOpName = matchedViaInterm ? (tObj.intermediate_op_name || '') : (tObj.target_op_name || alertItem.target_op_name || '');
         const reqOperator = alertItem.operator || 'Колега от цеха';
         const reqMachine = alertItem.machine || 'работно място';
         const reqOp = alertItem.op_name || '';
