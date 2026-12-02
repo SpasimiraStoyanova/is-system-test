@@ -795,6 +795,7 @@ function initializeApp() {
         if (res.data) globalActivePlansForDropdown = res.data;
     });
     buildNavbar(); loadCurrentTableData(); runInvisibleAutoCheckout(); loadFormDatalists();
+    if (typeof window.initAdminRealtimeWatcher === 'function') window.initAdminRealtimeWatcher();
     if (typeof checkNewTerminalMaintenanceLogs === 'function') checkNewTerminalMaintenanceLogs();
 }
 
@@ -992,7 +993,60 @@ function exportCurrentTableToExcel() {
 // ==========================================
 const adminTabCache = {};
 const adminCacheTimestamps = {};
-const ADMIN_CACHE_TTL_MS = 2.5 * 60 * 1000; // 2.5 минути валидност
+const ADMIN_CACHE_TTL_MS = 2.5 * 60 * 1000; // 2.5 минути валидност за по-статичните табове
+const ADMIN_LIVE_NO_CACHE_TABS = new Set(['sklad_inventory', 'sklad']);
+
+function hasAnyOpenAdminModal() {
+    if (typeof Swal !== 'undefined' && Swal.isVisible()) return true;
+    return Array.from(document.querySelectorAll('.modal-backdrop')).some(el => {
+        const st = el.style && el.style.display;
+        return st && st !== 'none';
+    });
+}
+
+window.initAdminRealtimeWatcher = function () {
+    if (window._adminRealtimeWatcherInit || typeof client === 'undefined' || typeof client.channel !== 'function') return;
+    window._adminRealtimeWatcherInit = true;
+    const LIVE_REFRESH_TABS = new Set(['sklad_inventory', 'sklad', 'otcheti', 'brak']);
+    let refreshTimer = null;
+
+    const scheduleInvalidateAndRefresh = (tabsToInvalidate, shouldAutoRefreshCurrent) => {
+        (tabsToInvalidate || []).forEach(t => window.invalidateAdminCache(t));
+        if (!shouldAutoRefreshCurrent || !LIVE_REFRESH_TABS.has(currentTab)) return;
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+            if (!LIVE_REFRESH_TABS.has(currentTab)) return;
+            if (hasAnyOpenAdminModal() || (selectedIndices && selectedIndices.size > 0)) return;
+            loadCurrentTableData(true, true);
+        }, 350);
+    };
+
+    try {
+        window._adminRealtimeChannel = client
+            .channel('admin-live-sync')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'otcheti' }, (payload) => {
+                const row = (payload && (payload.new || payload.old)) || {};
+                const st = String(row['Статус'] || '').trim().toLowerCase();
+                if (st === 'започната' || st === 'прекъсната') {
+                    scheduleInvalidateAndRefresh(['otcheti'], currentTab === 'otcheti');
+                } else {
+                    scheduleInvalidateAndRefresh(['sklad_inventory', 'sklad', 'otcheti', 'brak', 'plan'], true);
+                }
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory' }, () => {
+                scheduleInvalidateAndRefresh(['sklad_inventory', 'plan'], currentTab === 'sklad_inventory');
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'sklad' }, () => {
+                scheduleInvalidateAndRefresh(['sklad'], currentTab === 'sklad');
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'sklad_bufferi' }, () => {
+                scheduleInvalidateAndRefresh(['sklad_inventory'], currentTab === 'sklad_inventory');
+            })
+            .subscribe();
+    } catch (err) {
+        console.warn('Admin realtime watcher init warning:', err);
+    }
+};
 
 window.invalidateAdminCache = function (tabKey = null) {
     if (tabKey) {
@@ -1206,10 +1260,13 @@ async function deleteSelectedItems() {
     }
 }
 
-async function loadCurrentTableData(forceRefresh = false) {
+async function loadCurrentTableData(forceRefresh = false, silent = false) {
     const config = tableConfigs[currentTab];
-    selectedIndices.clear(); updateMassActionBar();
+    if (!silent) {
+        selectedIndices.clear(); updateMassActionBar();
+    }
     const requestedTab = currentTab;
+    const loadSeq = (window._adminLoadTableSeq = (window._adminLoadTableSeq || 0) + 1);
     try {
         ['probiContainer', 'audit3sContainer', 'salariesContainer', 'roomsInventoryContainer'].forEach(cid => {
             const el = document.getElementById(cid);
@@ -1266,9 +1323,10 @@ async function loadCurrentTableData(forceRefresh = false) {
             return;
         }
 
-        // ⚡ Бърз път: Проверка за валиден локален кеш (мигновено показване)
+        // ⚡ Бърз път: Проверка за валиден локален кеш (без кеш за живите складови табове)
         const now = Date.now();
-        if (!forceRefresh && adminTabCache[currentTab] && (now - (adminCacheTimestamps[currentTab] || 0) < ADMIN_CACHE_TTL_MS)) {
+        const bypassCache = forceRefresh || ADMIN_LIVE_NO_CACHE_TABS.has(currentTab);
+        if (!bypassCache && adminTabCache[currentTab] && (now - (adminCacheTimestamps[currentTab] || 0) < ADMIN_CACHE_TTL_MS)) {
             document.getElementById('loadingLayout').style.display = 'none';
             document.getElementById('mainTable').style.display = 'table';
             globalRows = adminTabCache[currentTab];
@@ -1276,8 +1334,10 @@ async function loadCurrentTableData(forceRefresh = false) {
             return;
         }
 
-        document.getElementById('loadingLayout').style.display = 'block';
-        document.getElementById('mainTable').style.display = 'none';
+        if (!silent) {
+            document.getElementById('loadingLayout').style.display = 'block';
+            document.getElementById('mainTable').style.display = 'none';
+        }
 
         let query;
         let otchetiPlanPromise = null;
@@ -1628,12 +1688,19 @@ async function loadCurrentTableData(forceRefresh = false) {
             });
         }
 
-        if (currentTab !== requestedTab) return;
+        if (currentTab !== requestedTab || loadSeq !== window._adminLoadTableSeq) return;
         // ⚡ Записваме в локалния кеш
         adminTabCache[requestedTab] = rows;
         adminCacheTimestamps[requestedTab] = Date.now();
+        if (silent && (hasAnyOpenAdminModal() || (selectedIndices && selectedIndices.size > 0))) return;
         globalRows = rows; filterTable();
-    } catch (err) { document.getElementById('loadingLayout').innerHTML = '❌ Грешка: ' + err.message; }
+    } catch (err) {
+        if (!silent) {
+            document.getElementById('loadingLayout').innerHTML = '❌ Грешка: ' + err.message;
+        } else {
+            console.warn('Silent table refresh error:', err);
+        }
+    }
 }
 
 function renderDynamicTable(itemsToRender = null) {
@@ -2654,12 +2721,12 @@ function openAddModal() { if (window.isViewerMode()) return window.showViewerRea
 function openEditModal(index) { if (window.isViewerMode()) return window.showViewerReadOnlyAlert(); isEditMode = true; editingIndex = index; document.getElementById('modalTitle').innerHTML = '✏️ Редакция: ' + tableConfigs[currentTab].label.replace(/[^а-яА-Я ]/g, '').trim(); buildForm(globalRows[index]); document.getElementById('modalBackdrop').style.display = 'flex'; }
 function closeModal() { document.getElementById('modalBackdrop').style.display = 'none'; }
 
-async function fetchAll(table, orderCol) {
+async function fetchAll(table, orderCol, selectCols = '*') {
     let allData = [];
     let from = 0;
     const step = 1000;
     while (true) {
-        let query = client.from(table).select('*').range(from, from + step - 1);
+        let query = client.from(table).select(selectCols).range(from, from + step - 1);
         if (orderCol) query = query.order(orderCol, { ascending: true });
         let { data, error } = await query;
         if (error || !data || data.length === 0) break;
@@ -2672,11 +2739,16 @@ async function fetchAll(table, orderCol) {
 
 async function computeSkladData() {
     const table = 'inventory';
-    const [invRes, nomRes, bufferRes, routeRes] = await Promise.all([
-        fetchAll(table),
-        fetchAll('Номенклатура'),
-        fetchAll('sklad_bufferi'),
-        fetchAll('marshruti')
+    const [invRes, nomRes, bufferRes, routeRes, pRes] = await Promise.all([
+        fetchAll(table, null, '"ID Детайл", "Операция", "Количество"'),
+        fetchAll('Номенклатура', null, '"ID Детайл", "Вътрешно име", "Местоположение"'),
+        fetchAll('sklad_bufferi', null, '"ID Детайл", "Буфер", "% Брак", "Операция"'),
+        fetchAll('marshruti', null, '"Код на детайла", "Име на операция", "№ Операция", "Инструкция за оставяне"'),
+        client.from('otcheti')
+            .select('"ID Детайл", "Количество", "Операция"')
+            .ilike('Операция', '%Опаковане%')
+            .eq('Статус', 'Отчетено')
+            .limit(100000)
     ]);
 
     let bufferMap = {};
@@ -2726,13 +2798,7 @@ async function computeSkladData() {
         });
     }
 
-    let packingData = [];
-    let pRes = await client.from('otcheti')
-        .select('*')
-        .ilike('Операция', '%Опаковане%')
-        .eq('Статус', 'Отчетено')
-        .limit(100000);
-    if (pRes.data) packingData = pRes.data;
+    let packingData = (pRes && pRes.data) ? pRes.data : [];
 
     let packedByDetail = {};
     let packedDetailsByBox = {};
