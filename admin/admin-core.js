@@ -1964,11 +1964,25 @@ function buildDynamicTableRow(item, trueIndex, config) {
         }
 
         if (currentTab === 'otcheti' && f.name === 'Статус') {
-            let hasPendingDisc = (typeof globalMaterialRequests !== 'undefined') && globalMaterialRequests.some(r =>
-                r.status === 'Чакаща' &&
-                r.part_name === item['ID Детайл'] &&
-                r.notes && r.notes.includes('"type":"discrepancy"')
-            );
+            const rowStLower = String(item['Статус'] || '').trim().toLowerCase();
+            const rowQtyNum = Number(item['Количество']) || 0;
+            const rowOpNorm = String(item['Операция'] || '').trim().toLowerCase();
+            let hasPendingDisc = (rowStLower === 'отчетено' && rowQtyNum > 0) &&
+                (typeof globalMaterialRequests !== 'undefined') && globalMaterialRequests.some(r => {
+                    if (r.status !== 'Чакаща' || r.part_name !== item['ID Детайл']) return false;
+                    if (!r.notes || !r.notes.includes('"type":"discrepancy"')) return false;
+                    try {
+                        const nObj = JSON.parse(r.notes);
+                        if (nObj.reported_by_op_name && rowOpNorm) {
+                            const repOpNorm = String(nObj.reported_by_op_name).trim().toLowerCase();
+                            if (repOpNorm !== rowOpNorm) return false;
+                        }
+                        if (nObj.reported_qty !== undefined && nObj.reported_qty !== null) {
+                            if (Math.abs(rowQtyNum - (Number(nObj.reported_qty) || 0)) > 0.0001) return false;
+                        }
+                    } catch (e) {}
+                    return true;
+                });
             if (hasPendingDisc) {
                 td.innerHTML = `<span style="background:#fff7ed; color:#c2410c; border:1.5px solid #fed7aa; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.82em;" title="Има чакащо доотчитане от предходна операция">⚠️ Отчетено (Чака доотчитане)</span>`;
                 row.style.borderLeft = '5px solid #ea580c';

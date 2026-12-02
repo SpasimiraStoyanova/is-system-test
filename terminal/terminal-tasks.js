@@ -2371,6 +2371,36 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
 
         if (defChildWithRoute) {
             const cRoutes = defChildWithRoute.routes;
+            const childReqQty = missingQty * defChildWithRoute.multiplier;
+            if (!traceBomDeep && cRoutes.length > 1 && typeof window.findRouteBufferAnomaly === 'function') {
+                const lastCRoute = cRoutes[cRoutes.length - 1];
+                const childAnomaly = window.findRouteBufferAnomaly(
+                    defChildWithRoute.code,
+                    lastCRoute['№ Операция'],
+                    lastCRoute['Име на операция'],
+                    childReqQty
+                );
+                if (childAnomaly) {
+                    const cChain = [
+                        `${defChildWithRoute.code} (Оп. ${childAnomaly.upstreamOp.opNum} ${childAnomaly.upstreamOp.opName} / ${childAnomaly.upstreamOp.machine})`,
+                        ...childAnomaly.intermediateOps.map(o => `${defChildWithRoute.code} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)
+                    ];
+                    return {
+                        rootPart: defChildWithRoute.code,
+                        rootOpNum: childAnomaly.upstreamOp.opNum,
+                        rootOpName: childAnomaly.upstreamOp.opName,
+                        rootMachine: childAnomaly.upstreamOp.machine,
+                        isChild: true,
+                        isRaw: false,
+                        isAnomaly: true,
+                        anomaly: childAnomaly,
+                        chain: cChain,
+                        intermediate: childAnomaly.intermediateOps[0] || null,
+                        intermediateOps: childAnomaly.intermediateOps,
+                        reason: `Намерен остатък от ${childAnomaly.upstreamOp.availStock} бр. на ${defChildWithRoute.code} — Оп. ${childAnomaly.upstreamOp.opNum} (${childAnomaly.upstreamOp.opName})`
+                    };
+                }
+            }
             let targetChildOp = cRoutes[0];
             let targetIdx = 0;
             for (let i = cRoutes.length - 1; i >= 0; i--) {
@@ -3172,26 +3202,31 @@ async function checkTerminalAndonAlerts() {
                     отчете <b style="color: #16a34a; font-size: 1.1em;">${tObj.reported_qty || ''} бр.</b> от детайл <b style="color:#0369a1;">${reportedPart}</b>, 
                     но в системата ${missingTargetInfo} <b>${tObj.prev_qty || 0} бр.</b> (недостиг: <b>${tObj.missing_qty || ''} бр.</b>)!
                     <br><br>
-                    👉 <b>Към вас:</b> Моля, ако имате изработени детайли, доотчетете си бройките на ${targetOpActionLabel} на терминала!
+                    👉 <b>Към вас:</b> Моля, проверете физическата наличност на ${targetOpActionLabel}.<br>
+                    <span style="font-size:0.86em; color:#9a3412;">⚠️ Сигналът не доотчита автоматично, за да не изпише грешно суровина/детайли от склада. Ако наистина имате изработени бройки, отчетете ги през нормалната задача на машината или направете корекция в Админ панела.</span>
                 `;
             }
+
+            const directReconcileBtnHtml = (tObj.phase === 'reconciliation_cascade')
+                ? `<button type="button" class="andon-ack-btn" onclick="openDirectReconcileModal(${alertItem.id})" style="background: #16a34a; font-weight: 900; font-size: 0.95em; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
+                            📝 ДООТЧЕТИ ${tObj.missing_qty || 10} бр. ТУК
+                        </button>`
+                : '';
 
             banner.innerHTML = `
                 <div class="terminal-andon-alert" style="border-left: 6px solid #ea580c; background: #fff7ed;">
                     <div class="andon-header">
                         <div class="andon-title" style="color: #c2410c;">
                             <span>🔔</span>
-                            <span>РАЗМИНАВАНЕ В ОТЧЕТИТЕ: НУЖНО ДООТЧИТАНЕ!</span>
+                            <span>РАЗМИНАВАНЕ В ОТЧЕТИТЕ: ${tObj.phase === 'reconciliation_cascade' ? 'НУЖНО ДООТЧИТАНЕ!' : 'ПРОВЕРКА НА НАЛИЧНОСТ'}</span>
                         </div>
-                        <span class="andon-badge" style="background: #ea580c; color: white;">Доотчитане</span>
+                        <span class="andon-badge" style="background: #ea580c; color: white;">${tObj.phase === 'reconciliation_cascade' ? 'Доотчитане' : 'Разминаване'}</span>
                     </div>
                     <div class="andon-body" style="color: #1e293b;">
                         ${bodyText}
                     </div>
                     <div class="andon-actions" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-                        <button type="button" class="andon-ack-btn" onclick="openDirectReconcileModal(${alertItem.id})" style="background: #16a34a; font-weight: 900; font-size: 0.95em; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
-                            📝 ДООТЧЕТИ ${tObj.missing_qty || 10} бр. ТУК
-                        </button>${jumpToTaskBtnHtml}
+                        ${directReconcileBtnHtml}${jumpToTaskBtnHtml}
                         <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${alertItem.id})" style="background: #64748b; font-size: 0.85em;">
                             👌 Скрий сигнала
                         </button>

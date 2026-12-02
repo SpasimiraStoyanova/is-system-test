@@ -261,7 +261,6 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
 async function fetchLiveTaskStockLimits(taskData) {
     if (!taskData || !taskData.hasLimit) return null;
     if (taskData.isProba) return await fetchLiveProbaTaskStockLimits(taskData);
-    if (taskData.isGreenCard) return null; // За Буфери се ползва пълното пресмятане
 
     const [invRes, skladRes] = await Promise.all([
         client.from('inventory').select('"ID Детайл", "Операция", Количество').limit(10000),
@@ -480,6 +479,35 @@ async function claimCurrentTaskDOM(taskId) {
     }
 
     try {
+        if (taskData.hasLimit && navigator.onLine) {
+            try {
+                const live = await fetchLiveTaskStockLimits(taskData);
+                if (live && live.maxAllowed <= 0) {
+                    taskData.maxAllowed = 0;
+                    taskData.realMaxAllowed = 0;
+                    taskData.isBlocked = true;
+                    window._isClaimingTask = false;
+                    if (typeof renderTasks === 'function') renderTasks(globalTasks);
+                    Swal.fire(
+                        '🛑 Блокирана задача',
+                        `В базата в момента липсва наличен материал/заготовка за „${taskData.name}“ (${taskData.op}). Картата беше обновена.`,
+                        'warning'
+                    );
+                    if (typeof loadTasks === 'function') loadTasks(true, true);
+                    return;
+                }
+                if (live && live.maxAllowed > 0) {
+                    taskData.maxAllowed = live.maxAllowed;
+                    taskData.realMaxAllowed = live.maxAllowed;
+                    if (live.hasPrevOp || taskData.hasPrevOp) {
+                        taskData.prevOpStock = live.prevOpStock;
+                    }
+                }
+            } catch (liveErr) {
+                console.warn('Live stock check on claim warning:', liveErr);
+            }
+        }
+
         if (navigator.vibrate) navigator.vibrate(50);
         const nowIso = new Date().toISOString();
         let existingStartTime = null;
@@ -851,12 +879,13 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
             let chainInfo = (rootOrigin.chain && rootOrigin.chain.length > 0) ? ` [Верига: ${rootOrigin.chain.join(' ⬅️ ')}]` : '';
             reasonsText = `Разминаване: отчетени ${val} бр. за ${taskData.name} на ${curOpNum} (${taskData.op}). В склада стои дефицит от -${missingQty} бр. Стартирана автоматична ревизия на Оп. ${targetOpNum} (${targetOpName}) на ${targetMachine}.${chainInfo}`;
 
-            // Създаваме автоматична ревизия (Spot Audit) към машината на Оп. 10
+            // Създаваме автоматична ревизия (Spot Audit) към машината на Оп. 10 / буферната операция
             try {
+                const auditTargetPart = (rootOrigin.isChild && rootOrigin.rootPart) ? rootOrigin.rootPart : taskData.name;
                 const spotData = {
                     target_machine: targetMachine,
                     target_worker: null,
-                    part_code: taskData.name,
+                    part_code: auditTargetPart,
                     operation: targetOpName,
                     expected_qty: rootOrigin.anomaly.upstreamOp.availStock,
                     status: 'PENDING',
@@ -864,6 +893,7 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
                     notes: JSON.stringify({
                         type: 'auto_deficit_check',
                         reported_part: taskData.name,
+                        audit_target_part: auditTargetPart,
                         reported_op_num: taskData.opNum,
                         reported_op_name: taskData.op,
                         reported_qty: val,

@@ -631,6 +631,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     .order('created_at', { ascending: false })
                     .limit(1);
 
+                const targetCascadePart = auditNotes.audit_target_part || (audit && audit.part_code) || partName;
                 const nextNotes = {
                     type: 'discrepancy',
                     phase: 'reconciliation_cascade',
@@ -650,7 +651,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     upstream_machine: upstreamMachine,
                     upstream_confirmed_qty: evaluation.reportedQty,
                     upstream_expected_qty: evaluation.expectedQty,
-                    target_part: partName,
+                    target_part: targetCascadePart,
                     target_op_num: nextOp.opNum,
                     target_op_name: nextOp.opName,
                     target_machine: nextOp.machine,
@@ -673,7 +674,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     await client
                         .from('material_requests')
                         .update({
-                            target_part: partName,
+                            target_part: targetCascadePart,
                             target_op_num: String(nextOp.opNum),
                             target_op_name: nextOp.opName,
                             target_machine: nextOp.machine,
@@ -692,7 +693,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                             operator: worker,
                             status: 'Чакаща',
                             reasons: nextReasons,
-                            target_part: partName,
+                            target_part: targetCascadePart,
                             target_op_num: String(nextOp.opNum),
                             target_op_name: nextOp.opName,
                             target_machine: nextOp.machine,
