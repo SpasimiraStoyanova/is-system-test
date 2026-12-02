@@ -1766,13 +1766,56 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           }
       }
 
-      // Защита: НЕ авто-приключваме поетите от оператора задачи при презареждане или филтриране по машина
-      activeDangling.forEach(r => {
-          let code = normalizeStr(r['ID Детайл']);
-          let op = normalizeStr(r['Операция']);
-          let foundInGlobal = globalTasks.find(t => normalizeStr(t.name) === code && normalizeStr(t.op) === op);
-          // Поетите задачи остават активни в таб 'Поети задачи' докато операторът изрично не ги отчете или прекрати
-      });
+      // Ако поета задача ('Започната') вече няма оставаща нужда (напр. родителят е заприходен в склада или друг я е приключил),
+      // я затваряме чисто в otcheti като 'Авто-приключена', за да не остава висяща в Монитора и Напомнянията.
+      const insertsAutoClose = [];
+      window._autoClosedDanglingSet = window._autoClosedDanglingSet || new Set();
+      let offlinePendingList = [];
+      try { offlinePendingList = JSON.parse(localStorage.getItem('offlineReportsQueue') || '[]'); } catch (e) {}
+
+      if (navigator.onLine && !window._isClaimingTask && Array.isArray(plansRes && plansRes.data) && plansRes.data.length > 0) {
+          activeDangling.forEach(r => {
+              const code = normalizeStr(r['ID Детайл']);
+              const op = normalizeStr(r['Операция']);
+              const foundInGlobal = globalTasks.some(t => normalizeStr(t.name) === code && normalizeStr(t.op) === op && t.isTaken);
+              if (foundInGlobal) return;
+
+              const hasOfflinePending = offlinePendingList.some(q =>
+                  Array.isArray(q.inserts) && q.inserts[0] &&
+                  normalizeStr(q.inserts[0]['ID Детайл']) === code &&
+                  normalizeStr(q.inserts[0]['Операция']) === op
+              );
+              if (hasOfflinePending) return;
+
+              const rawPlanStr = String(r['ID План'] || '').trim();
+              if (rawPlanStr.startsWith('PROBA_') && activeProbiRes && activeProbiRes.error) return;
+
+              const startRef = String(r['Време Старт'] || r['Дата'] || '');
+              const dKey = `${code}___${op}___${startRef}`;
+              if (window._autoClosedDanglingSet.has(dKey)) return;
+
+              const startMs = startRef ? new Date(startRef).getTime() : 0;
+              if (startMs && (Date.now() - startMs) < 3000) return;
+
+              window._autoClosedDanglingSet.add(dKey);
+              insertsAutoClose.push({
+                  "ID План": r['ID План'] || null,
+                  "ID Детайл": r['ID Детайл'],
+                  "Оператор": currentOperator,
+                  "Количество": 0,
+                  "Операция": r['Операция'],
+                  "Статус": "Авто-приключена",
+                  "Дата": new Date().toISOString(),
+                  "Време Старт": r['Време Старт'] || r['Дата'] || new Date().toISOString()
+              });
+          });
+      }
+
+      if (insertsAutoClose.length > 0) {
+          client.from('otcheti').insert(insertsAutoClose).then(res => {
+              if (res && res.error) console.warn('Auto-close dangling Започната error:', res.error);
+          });
+      }
       
       if (shouldAlert) {
           Swal.fire('Задачата е изпълнена', 'Някой друг току-що завърши тази задача!', 'info');
