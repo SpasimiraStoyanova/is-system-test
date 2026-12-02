@@ -627,6 +627,9 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           });
       }
 
+      const prevActiveTask = (activeTaskId !== null && activeTaskId !== undefined && Array.isArray(globalTasks))
+          ? globalTasks.find(t => t.id === activeTaskId)
+          : null;
       globalTasks = [];
 
       let planIdsToProcess = Object.keys(planRoots).sort((a,b) => (groupEarliestId[a] || 0) - (groupEarliestId[b] || 0));
@@ -1064,7 +1067,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                               });
                           }
 
-                          let safeIdBase = (code + '_n' + nodeIndex + '_op' + i).replace(/[^a-zA-Z0-9а-яА-Я_]/g, '_');
+                          let safeCodePart = String(code).replace(/[^a-zA-Z0-9а-яА-Я_]/g, ch => '_' + ch.charCodeAt(0).toString(36));
+                          let safeIdBase = safeCodePart + '_op' + i;
                           let displayName = String(route['Код на детайла']).trim();
                           let displayOpName = String(route['Име на операция']).trim();
                           let nextOpStr = i < routes.length - 1 ? String(routes[i+1]['Име на операция']).trim() : "Готово";
@@ -1717,14 +1721,40 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       });
 
       // AUTO-CLOSE DANGLING TASKS
-      let insertsAutoClose = [];
       let shouldAlert = false;
       
-      if (activeTaskId !== null && activeTaskId !== undefined) {
+      if (activeTaskId !== null && activeTaskId !== undefined && !window._isClaimingTask) {
           let currentlyActive = globalTasks.find(t => t.id === activeTaskId);
-          if (!currentlyActive) {
+          if (!currentlyActive && prevActiveTask) {
+              currentlyActive = globalTasks.find(t =>
+                  t.isTaken &&
+                  normalizeStr(t.name) === normalizeStr(prevActiveTask.name) &&
+                  normalizeStr(t.op) === normalizeStr(prevActiveTask.op)
+              );
+              if (currentlyActive) {
+                  activeTaskId = currentlyActive.id;
+              }
+          }
+          if (!currentlyActive && !(prevActiveTask && prevActiveTask.isEmergencyReconcile)) {
+              if (prevActiveTask && reportsRes && Array.isArray(reportsRes.data)) {
+                  const prevNameNorm = normalizeStr(prevActiveTask.name);
+                  const prevOpNorm = normalizeStr(prevActiveTask.op);
+                  const curOpNorm = normalizeStr(currentOperator);
+                  const startedMs = prevActiveTask.startedAt ? new Date(prevActiveTask.startedAt).getTime() : 0;
+                  const finishedByOther = reportsRes.data.some(r => {
+                      const st = String(r['Статус'] || '').trim();
+                      if (st !== 'Отчетено' && st !== 'Брак') return false;
+                      const repOperatorNorm = normalizeStr(r['Оператор']);
+                      if (!repOperatorNorm || repOperatorNorm === curOpNorm || repOperatorNorm.startsWith('система')) return false;
+                      if (normalizeStr(r['ID Детайл']) !== prevNameNorm || normalizeStr(r['Операция']) !== prevOpNorm) return false;
+                      const repMs = r['Дата'] ? new Date(r['Дата']).getTime() : 0;
+                      return !startedMs || !repMs || repMs >= (startedMs - 5000);
+                  });
+                  if (finishedByOther) {
+                      shouldAlert = true;
+                  }
+              }
               activeTaskId = null;
-              shouldAlert = true;
           }
       }
 
