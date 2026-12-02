@@ -1252,6 +1252,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         }
 
         addLogToHistory('БРАК', val, taskData.id);
+        try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
         const remainingAfterScrap = clearTaskActiveState(taskData.id);
         if (remainingAfterScrap.length === 0 && currentTaskFilter === 'taken') {
             setTaskFilter('ready');
@@ -1309,6 +1310,7 @@ async function forceCancelTask(taskId, taskData, msg) {
         }]);
 
     } catch (e) { console.error(e); }
+    try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
     const remainingAfterCancel = clearTaskActiveState(taskId);
     if (remainingAfterCancel.length === 0 && currentTaskFilter === 'taken') {
         setTaskFilter('ready');

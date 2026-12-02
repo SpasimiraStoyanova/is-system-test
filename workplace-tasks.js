@@ -2783,15 +2783,24 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
 
     isCentralScanningIdle = true;
     try {
-        const todayStr = now.toISOString().split('T')[0];
-        const startOfDay = todayStr + 'T00:00:00.000Z';
+        const pad2 = n => String(n).padStart(2, '0');
+        const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+        const parseCentralUtcMs = (dStr) => {
+            if (!dStr) return NaN;
+            let s = String(dStr).trim();
+            if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
+                s += 'Z';
+            }
+            return new Date(s).getTime();
+        };
 
         // 1. Взимаме днешните чекирания от chekiraniya
         const [chekiraniyaRes, remindersRes, workerMacRes, reportsRes] = await Promise.all([
             client.from('chekiraniya').select('Име, Имейл, Действие, Време').gte('Време', startOfDay).order('Време', { ascending: false }),
             client.from('task_reminders').select('*').eq('reminder_date', todayStr),
             client.from('worker_machines').select('*'),
-            client.from('otcheti').select('Оператор, Статус, Дата').gte('Дата', startOfDay)
+            client.from('otcheti').select('"ID Детайл", "Операция", "Оператор", "Статус", "Дата"').gte('Дата', startOfDay)
         ]);
 
         const chekiraniyaData = chekiraniyaRes.data || [];
@@ -2835,35 +2844,42 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
 
             // Кулдаун: ако е изпратено напомняне преди по-малко от 10 минути -> изчакваме
             if (lastReminder && lastReminder.sent_at) {
-                const diffMs = now.getTime() - new Date(lastReminder.sent_at).getTime();
-                if (diffMs < 10 * 60 * 1000) continue;
+                const sentMs = parseCentralUtcMs(lastReminder.sent_at);
+                if (!isNaN(sentMs) && (now.getTime() - sentMs) < 10 * 60 * 1000) continue;
             }
 
-            // Б. Има ли текущо активна (започната и незавършена) задача в момента?
-            const hasActiveTaskNow = todayReports.some(rep => {
-                if (rep['Статус'] !== 'Започната') return false;
-                const opName = (rep['Оператор'] || '').trim().toLowerCase();
-                const wName = worker.name.toLowerCase();
-                return opName === wName || opName === worker.email;
+            // Б. Има ли текущо активна (започната и незавършена) задача в момента (на която и да е машина)?
+            const wNameLower = worker.name.toLowerCase();
+            const workerReports = todayReports
+                .filter(rep => {
+                    const opName = String(rep['Оператор'] || '').trim().toLowerCase();
+                    return opName === wNameLower || opName === worker.email;
+                })
+                .sort((a, b) => (parseCentralUtcMs(b['Дата']) || 0) - (parseCentralUtcMs(a['Дата']) || 0));
+
+            let hasActiveTaskNow = false;
+            const latestPairStatus = {};
+            let lastFinished = null;
+            workerReports.forEach(rep => {
+                const st = String(rep['Статус'] || '').trim();
+                const pairKey = `${String(rep['ID Детайл'] || '').trim().toLowerCase()}___${String(rep['Операция'] || '').trim().toLowerCase()}`;
+                if (!(pairKey in latestPairStatus)) {
+                    latestPairStatus[pairKey] = st;
+                    if (st === 'Започната') hasActiveTaskNow = true;
+                }
+                if (!lastFinished && ['Отчетено', 'Брак', 'Прекъсната', 'Авто-приключена', 'Авто приключена'].includes(st)) {
+                    lastFinished = rep;
+                }
             });
             if (hasActiveTaskNow) continue;
-
-            // Намираме последния завършен отчет за този работник днес:
-            const workerFinishedReports = todayReports.filter(rep => {
-                if (rep['Статус'] === 'Започната') return false;
-                const opName = (rep['Оператор'] || '').trim().toLowerCase();
-                const wName = worker.name.toLowerCase();
-                return opName === wName || opName === worker.email;
-            });
-            workerFinishedReports.sort((a, b) => new Date(b['Дата']).getTime() - new Date(a['Дата']).getTime());
-            const lastFinished = workerFinishedReports[0] || null;
 
             let shouldRemindCentral = false;
             let centralReason = '';
             let isMorningCentral = false;
 
             if (lastFinished && lastFinished['Дата']) {
-                const finishedDiff = now.getTime() - new Date(lastFinished['Дата']).getTime();
+                const finishedMs = parseCentralUtcMs(lastFinished['Дата']);
+                const finishedDiff = !isNaN(finishedMs) ? (now.getTime() - finishedMs) : 0;
                 if (finishedDiff >= 10 * 60 * 1000) {
                     shouldRemindCentral = true;
                     const mins = Math.floor(finishedDiff / 60000);
@@ -2879,14 +2895,26 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
 
             if (!shouldRemindCentral) continue;
 
-            // В. На коя машина е зачислен?
+            // В. Кои машини са избрани в терминала на служителя?
             const assignedMachine = macMap[worker.email] || null;
             if (!assignedMachine || assignedMachine === 'Обща') {
                 continue;
             }
 
-            // Г. Проверка на задачите за тази машина в machineTasksMap
-            const machineTasks = machineTasksMap[assignedMachine] || [];
+            // Г. Проверка на задачите за избраните в терминала машини в machineTasksMap
+            let machineTasks = [];
+            if (assignedMachine === 'ВСИЧКИ') {
+                Object.keys(machineTasksMap).forEach(mKey => {
+                    machineTasks = machineTasks.concat(machineTasksMap[mKey] || []);
+                });
+            } else {
+                const selectedMachines = assignedMachine.split(',').map(s => s.trim()).filter(Boolean);
+                selectedMachines.forEach(mName => {
+                    if (machineTasksMap[mName]) {
+                        machineTasks = machineTasks.concat(machineTasksMap[mName]);
+                    }
+                });
+            }
             // Филтрираме регулярните сини задачи
             const blueTasks = machineTasks.filter(t => !t.is_green_card && !t.is_proba);
             if (blueTasks.length === 0) continue;

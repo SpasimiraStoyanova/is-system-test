@@ -13,13 +13,32 @@ const IDLE_TEST_ALLOWED_EMAILS = [
     'ivaylo.avr@gmail.com'
 ];
 
+function parseReminderUtcMs(dStr) {
+    if (!dStr) return NaN;
+    if (typeof window.parseSafeUtcDate === 'function') {
+        return window.parseSafeUtcDate(dStr).getTime();
+    }
+    let s = String(dStr).trim();
+    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
+        s += 'Z';
+    }
+    return new Date(s).getTime();
+}
+
+function getLocalDateKey(d = new Date()) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
 /**
  * Синхронизира текущата машина на работника в таблицата worker_machines
  */
 async function syncWorkerMachineToDb() {
     if (!currentEmail || !client) return;
     try {
-        const machineToSave = (currentMachine && currentMachine !== 'ВСИЧКИ') ? currentMachine : 'Обща';
+        const machineToSave = (currentMachine && currentMachine.trim() !== '') ? currentMachine.trim() : 'ВСИЧКИ';
         await client.from('worker_machines').upsert({
             worker_email: currentEmail.trim().toLowerCase(),
             worker_name: currentOperator || currentEmail,
@@ -162,7 +181,7 @@ async function checkIdleWorkerReminder() {
         return;
     }
 
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getLocalDateKey(now);
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
     const startOfTodayIso = startOfToday.toISOString();
     const startOfTodayMs = startOfToday.getTime();
@@ -188,38 +207,35 @@ async function checkIdleWorkerReminder() {
         const reminders = reminderData || [];
         const latestReminder = reminders.length > 0 ? reminders[0] : null;
 
-        // 4.1. Ако има напомняне със статус 'SENT' и без 'read_at' -> показваме блокиращия прозорец
-        // (но само след 08:35 ч., както вече гарантира проверката по-горе)
-        if (latestReminder && latestReminder.status === 'SENT' && !latestReminder.read_at) {
-            showBlockingIdleTaskReminder(latestReminder);
-            isIdleReminderChecking = false;
-            return;
-        }
-
-        // 4.2. Кулдаун между напомняния (минимум 10 минути от последното изпратено напомняне)
-        if (latestReminder && latestReminder.sent_at) {
-            const timeSinceLastReminder = now.getTime() - new Date(latestReminder.sent_at).getTime();
-            if (timeSinceLastReminder < 10 * 60 * 1000) {
-                // Минали са по-малко от 10 минути от предишното напомняне -> изчакваме
-                isIdleReminderChecking = false;
-                return;
-            }
-        }
-
-        // 5. Търсим последния приключен отчет за ДНЕС от таблицата otcheti
+        // 5. Търсим в otcheti за ДНЕС: има ли поета незавършена задача (независимо на коя машина) и кога е последният завършен отчет
+        let hasOpenClaimedTaskInDb = false;
         let lastFinishedTime = null;
         try {
-            const opName = currentOperator || cleanEmail;
+            const opName = (currentOperator || cleanEmail).trim();
             const { data: repData } = await client
                 .from('otcheti')
-                .select('Дата, Статус')
-                .or(`Оператор.eq."${opName}",Оператор.eq."${cleanEmail}"`)
+                .select('"ID Детайл", "Операция", "Дата", "Статус"')
+                .or(`Оператор.eq."${opName.replace(/"/g, '')}",Оператор.eq."${cleanEmail.replace(/"/g, '')}"`)
                 .gte('Дата', startOfTodayIso)
                 .order('Дата', { ascending: false })
-                .limit(1);
+                .limit(100);
 
-            if (repData && repData.length > 0 && repData[0]['Дата']) {
-                lastFinishedTime = new Date(repData[0]['Дата']).getTime();
+            if (repData && repData.length > 0) {
+                const latestStatusByTask = {};
+                repData.forEach(r => {
+                    const st = String(r['Статус'] || '').trim();
+                    const ts = r['Дата'] ? parseReminderUtcMs(r['Дата']) : NaN;
+                    const pairKey = `${String(r['ID Детайл'] || '').trim().toLowerCase()}___${String(r['Операция'] || '').trim().toLowerCase()}`;
+                    if (!(pairKey in latestStatusByTask)) {
+                        latestStatusByTask[pairKey] = st;
+                        if (st === 'Започната') hasOpenClaimedTaskInDb = true;
+                    }
+                    if (!isNaN(ts) && ['Отчетено', 'Брак', 'Прекъсната', 'Авто-приключена', 'Авто приключена'].includes(st)) {
+                        if (!lastFinishedTime || ts > lastFinishedTime) {
+                            lastFinishedTime = ts;
+                        }
+                    }
+                });
             }
         } catch (e) {
             console.warn('Грешка при четене на последния отчет:', e);
@@ -236,6 +252,40 @@ async function checkIdleWorkerReminder() {
             } else {
                 // Времето е от предишен ден – чистим го веднага!
                 try { localStorage.removeItem('mes_last_task_idle_start'); } catch (e) {}
+            }
+        }
+
+        // 5.1. Ако в базата има отворена поета задача (на която и да е от избраните машини) -> не пречим!
+        if (hasOpenClaimedTaskInDb) {
+            if (latestReminder && latestReminder.status === 'SENT') {
+                markTaskClaimedInReminders();
+            }
+            isIdleReminderChecking = false;
+            return;
+        }
+
+        // 5.2. Ако току-що сме отчитали/прекъснали (< 10 мин) -> не показваме старо напомняне
+        if (lastFinishedTime && (now.getTime() - lastFinishedTime) < 10 * 60 * 1000) {
+            if (latestReminder && latestReminder.status === 'SENT') {
+                markTaskClaimedInReminders();
+            }
+            isIdleReminderChecking = false;
+            return;
+        }
+
+        // 5.3. Ако има непрочетено напомняне със статус 'SENT' и без 'read_at' -> показваме блокиращия прозорец
+        if (latestReminder && latestReminder.status === 'SENT' && !latestReminder.read_at) {
+            showBlockingIdleTaskReminder(latestReminder);
+            isIdleReminderChecking = false;
+            return;
+        }
+
+        // 5.4. Кулдаун между напомняния (минимум 10 минути от последното изпратено напомняне)
+        if (latestReminder && latestReminder.sent_at) {
+            const sentMs = parseReminderUtcMs(latestReminder.sent_at);
+            if (!isNaN(sentMs) && (now.getTime() - sentMs) < 10 * 60 * 1000) {
+                isIdleReminderChecking = false;
+                return;
             }
         }
 
@@ -402,6 +452,7 @@ function showBlockingIdleTaskReminder(reminder) {
 async function acknowledgeIdleTaskReminder(reminderId) {
     const nowIso = new Date().toISOString();
     window.pendingIdleTaskReminder = null; // Отключваме проверката локално
+    try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) {}
 
     try {
         // 1. Обновяване в task_reminders
@@ -443,7 +494,7 @@ async function acknowledgeIdleTaskReminder(reminderId) {
 async function markTaskClaimedInReminders() {
     if (!currentEmail || !client) return;
     try {
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getLocalDateKey(new Date());
         const cleanEmail = currentEmail.trim().toLowerCase();
 
         await client
