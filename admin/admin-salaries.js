@@ -1136,7 +1136,9 @@ function renderSalariesLayout() {
                             return `
                                 <tr style="border-bottom:1px solid #f1f5f9;" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='white'">
                                     <td style="padding:9px 10px;">
-                                        <div style="font-weight:800; color:#1e293b;">${salEsc(calc.workerName)}</div>
+                                        ${calc.workerEmail
+                                            ? `<button type="button" data-email="${salEsc(calc.workerEmail)}" onclick="if(typeof openWorkerFolder==='function') openWorkerFolder(this.dataset.email)" style="background:transparent; border:none; padding:0; font-weight:800; color:#1e293b; cursor:pointer; text-align:left; font-size:1em; display:inline-flex; align-items:center; gap:5px;" title="Отвори Лично Досие (${salEsc(calc.workerEmail)})"><span style="text-decoration:underline; text-decoration-color:#cbd5e1; text-underline-offset:2px;">${salEsc(calc.workerName)}</span> <span style="font-size:0.82em; color:#6366f1;">📁</span></button>`
+                                            : `<div style="font-weight:800; color:#1e293b;">${salEsc(calc.workerName)}</div>`}
                                         <div style="font-size:0.78em; color:#64748b; display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin-top:2px;">
                                             <span>${salEsc(calc.position)}</span>
                                             ${calc.workerLevel ? ` • <span style="background:#f3e8ff; color:#6b21a8; border:1px solid #d8b4fe; padding:1px 6px; border-radius:4px; font-weight:800; font-size:0.92em;" title="Скрито за служителя в терминала">${salEsc(calc.workerLevel)}</span>` : ''}

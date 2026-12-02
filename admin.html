@@ -19,11 +19,11 @@
   <script src="admin/admin-config.js?v=21" defer></script>
   <script src="admin/admin-pdf.js?v=2" defer></script>
   <script src="admin/admin-notif.js?v=6" defer></script>
-  <script src="admin/admin-personnel.js?v=16" defer></script>
+  <script src="admin/admin-personnel.js?v=17" defer></script>
   <script src="admin/admin-archives.js?v=4" defer></script>
-  <script src="admin/admin-core.js?v=69" defer></script>
+  <script src="admin/admin-core.js?v=70" defer></script>
   <script src="admin/admin-resolver.js?v=9" defer></script>
-  <script src="admin/admin-salaries.js?v=16" defer></script>
+  <script src="admin/admin-salaries.js?v=17" defer></script>
   <script src="admin/admin-transform.js?v=4" defer></script>
   <script src="admin/admin-calendar.js?v=13" defer></script>
   <script src="admin/admin-report.js?v=5" defer></script>
@@ -139,10 +139,8 @@
               <span>📊 Справки &amp; Финанси</span> <span class="dropdown-caret">▼</span>
             </button>
             <div class="admin-dropdown-menu">
-              <button type="button" class="admin-dropdown-item" onclick="switchTab('personal')"
-                style="font-weight: 800; color: #4338ca;">👥 Персонал &amp; Досиета</button>
-              <button type="button" class="admin-dropdown-item" id="navSalariesBtn" onclick="switchTab('salaries')"
-                style="display: none; font-weight: 800; color: #15803d;">💰 Заплати &amp; Бонуси</button>
+              <button type="button" class="admin-dropdown-item" id="navPersonnelHubBtn" onclick="switchTab('personal')"
+                style="font-weight: 800; color: #4338ca;">👥 Персонал, Досиета &amp; Заплати</button>
               <button type="button" class="admin-dropdown-item" onclick="switchTab('archives')"
                 style="font-weight: 700; color: #334155;">📁 Месечни Архиви</button>
               <button type="button" class="admin-dropdown-item" onclick="switchTab('equipment_protocols')"
@@ -276,6 +274,19 @@
             избраните</button>
           <button class="btn-danger-mass" onclick="deleteSelectedItems()">🗑️ Изтрий маркираните</button>
         </div>
+      </div>
+
+      <!-- Подтабове за обединения раздел Персонал, Досиета & Заплати -->
+      <div id="personnelFinanceSubtabsBar"
+        style="display: none; gap: 8px; margin-bottom: 14px; padding: 10px 14px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; align-items: center; flex-wrap: wrap; box-shadow: 0 2px 4px rgba(15, 23, 42, 0.03);">
+        <button type="button" id="subTabBtnPersonal" onclick="switchTab('personal')"
+          style="padding: 9px 18px; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.94em;">
+          📋 Персонал &amp; Лични Досиета
+        </button>
+        <button type="button" id="subTabBtnSalaries" onclick="switchTab('salaries')"
+          style="padding: 9px 18px; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 0.94em;">
+          💰 Заплати &amp; Бонуси (🔒 с парола)
+        </button>
       </div>
 
       <div class="layout-wrapper">

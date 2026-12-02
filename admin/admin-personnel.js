@@ -200,7 +200,7 @@ async function saveWorkerPassword() {
 
 function closeFolderModal() { 
     document.getElementById('folderModalBackdrop').style.display = 'none'; 
-    if (!window.isPersonnelFinanceVisible) {
+    if (!window.isPersonnelFinanceVisible && (typeof currentTab === 'undefined' || currentTab !== 'salaries')) {
         window.isFinancePinUnlocked = false;
         if (typeof window.applyFinanceVisibilityGuards === 'function') {
             window.applyFinanceVisibilityGuards();
@@ -218,7 +218,7 @@ async function switchFolderTab(tabId) {
             ? await window.promptUnlockFinancePin('Преглед на „Бонуси & Заплата“ в досието', true)
             : false;
         if (!ok) return;
-    } else if (!window.isPersonnelFinanceVisible) {
+    } else if (!window.isPersonnelFinanceVisible && (typeof currentTab === 'undefined' || currentTab !== 'salaries')) {
         window.isFinancePinUnlocked = false;
         if (typeof window.applyFinanceVisibilityGuards === 'function') {
             window.applyFinanceVisibilityGuards();

@@ -1039,6 +1039,29 @@ window.updateOtchetiBrakBtn = function () {
     }
 };
 
+window.updatePersonnelHubSubtabs = function () {
+    const bar = document.getElementById('personnelFinanceSubtabsBar');
+    if (!bar) return;
+    const inHub = (currentTab === 'personal' || currentTab === 'salaries');
+    bar.style.display = inHub ? 'flex' : 'none';
+    if (!inHub) return;
+
+    const btnPers = document.getElementById('subTabBtnPersonal');
+    const btnSal = document.getElementById('subTabBtnSalaries');
+    if (btnPers) {
+        const active = (currentTab === 'personal');
+        btnPers.style.background = active ? '#4338ca' : '#f8fafc';
+        btnPers.style.color = active ? '#ffffff' : '#475569';
+        btnPers.style.border = active ? '1px solid #4338ca' : '1px solid #cbd5e1';
+    }
+    if (btnSal) {
+        const active = (currentTab === 'salaries');
+        btnSal.style.background = active ? '#15803d' : '#f8fafc';
+        btnSal.style.color = active ? '#ffffff' : '#166534';
+        btnSal.style.border = active ? '1px solid #15803d' : '1px solid #bbf7d0';
+    }
+};
+
 window.toggleOtchetiBrakFilter = function () {
     if (currentTab !== 'otcheti') return;
     window.isOtchetiBrakOnly = !window.isOtchetiBrakOnly;
@@ -1122,6 +1145,9 @@ async function switchTab(tabKey, force = false) {
         addBtn.onclick = () => { if (typeof openCreateEquipmentProtocolModal === 'function') openCreateEquipmentProtocolModal(); };
     } else {
         addBtn.onclick = () => openAddModal();
+    }
+    if (typeof window.updatePersonnelHubSubtabs === 'function') {
+        window.updatePersonnelHubSubtabs();
     }
     if (typeof window.updatePersonnelFinanceToolbarBtn === 'function') {
         window.updatePersonnelFinanceToolbarBtn();
