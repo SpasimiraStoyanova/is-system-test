@@ -98,7 +98,7 @@ window.lockFinanceAccess = function (silent = false) {
     }
 };
 
-window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до нива, бонуси и ведомост') {
+window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до нива, бонуси и ведомост', forcePrompt = false) {
     if (!window.canViewFinance()) {
         if (typeof Swal !== 'undefined') {
             await Swal.fire({
@@ -110,7 +110,7 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
         }
         return false;
     }
-    if (window.isFinanceUnlocked()) return true;
+    if (!forcePrompt && window.isFinanceUnlocked()) return true;
 
     const { value: pin } = await Swal.fire({
         title: '🔐 Финансов ПИН достъп',
@@ -157,7 +157,7 @@ window.togglePersonnelFinanceColumns = async function () {
         window.lockFinanceAccess(true);
         return;
     }
-    const ok = await window.promptUnlockFinancePin('Показване на колони „Ниво“ и „Базов бонус (€)“');
+    const ok = await window.promptUnlockFinancePin('Показване на колони „Ниво“ и „Базов бонус (€)“', true);
     if (!ok) return;
     window.isPersonnelFinanceVisible = true;
     globalColumnFilters = {};
@@ -896,6 +896,8 @@ window.toggleOtchetiBrakFilter = function () {
 
 async function switchTab(tabKey, force = false) {
     document.querySelectorAll('.admin-dropdown.open').forEach(el => el.classList.remove('open'));
+    const isSameTab = (currentTab === tabKey);
+
     if (tabKey === 'salaries') {
         if (!window.canViewFinance()) {
             if (typeof Swal !== 'undefined') {
@@ -903,17 +905,23 @@ async function switchTab(tabKey, force = false) {
             }
             return;
         }
-        if (!window.isFinanceUnlocked()) {
-            const ok = await window.promptUnlockFinancePin('Отваряне на модул „Заплати & Бонуси“');
+        const keepUnlockedOnRefresh = isSameTab && force && window.isFinanceUnlocked();
+        if (!keepUnlockedOnRefresh) {
+            const ok = await window.promptUnlockFinancePin('Отваряне на модул „Заплати & Бонуси“', true);
             if (!ok) return;
         }
     }
 
-    if (tabKey !== 'personal') {
+    if (!isSameTab) {
         window.isPersonnelFinanceVisible = false;
+        if (tabKey !== 'salaries') {
+            window.isFinancePinUnlocked = false;
+            if (typeof window.applyFinanceVisibilityGuards === 'function') {
+                window.applyFinanceVisibilityGuards();
+            }
+        }
     }
 
-    const isSameTab = (currentTab === tabKey);
     if (!isSameTab) {
         window.isOtchetiBrakOnly = false;
     }

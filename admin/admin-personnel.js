@@ -200,6 +200,12 @@ async function saveWorkerPassword() {
 
 function closeFolderModal() { 
     document.getElementById('folderModalBackdrop').style.display = 'none'; 
+    if (!window.isPersonnelFinanceVisible) {
+        window.isFinancePinUnlocked = false;
+        if (typeof window.applyFinanceVisibilityGuards === 'function') {
+            window.applyFinanceVisibilityGuards();
+        }
+    }
 }
 
 async function switchFolderTab(tabId) { 
@@ -208,11 +214,14 @@ async function switchFolderTab(tabId) {
             if (typeof Swal !== 'undefined') Swal.fire('🔒 Ограничен достъп', 'Вашият акаунт няма права за преглед на бонуси и заплати.', 'warning');
             return;
         }
-        if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) {
-            const ok = (typeof window.promptUnlockFinancePin === 'function')
-                ? await window.promptUnlockFinancePin('Преглед на „Бонуси & Заплата“ в досието')
-                : false;
-            if (!ok) return;
+        const ok = (typeof window.promptUnlockFinancePin === 'function')
+            ? await window.promptUnlockFinancePin('Преглед на „Бонуси & Заплата“ в досието', true)
+            : false;
+        if (!ok) return;
+    } else if (!window.isPersonnelFinanceVisible) {
+        window.isFinancePinUnlocked = false;
+        if (typeof window.applyFinanceVisibilityGuards === 'function') {
+            window.applyFinanceVisibilityGuards();
         }
     }
     ['att', 'work', 'docs', '3s', 'bonuses', 'equipment'].forEach(id => { 
@@ -473,7 +482,7 @@ async function loadWorkerBonuses() {
                         <div style="font-weight:900; color:#1e293b; font-size:1.1em;">💰 Месечен Статус за Бонуси (Текущ месец)</div>
                         <div style="font-size:0.82em; color:#64748b;">Служител: <b>${workerName}</b> (${worker['Длъжност'] || 'Служител'})</div>
                     </div>
-                    <button type="button" class="btn-primary" onclick="switchTab('salaries')" style="padding:6px 12px; font-size:0.82em; background:#4338ca;">
+                    <button type="button" class="btn-primary" onclick="closeFolderModal(); switchTab('salaries');" style="padding:6px 12px; font-size:0.82em; background:#4338ca;">
                         📊 Отвори цялата Ведомост ➔
                     </button>
                 </div>
