@@ -16,12 +16,12 @@
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
   <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
-  <script src="admin/admin-config.js?v=20" defer></script>
+  <script src="admin/admin-config.js?v=21" defer></script>
   <script src="admin/admin-pdf.js?v=2" defer></script>
   <script src="admin/admin-notif.js?v=6" defer></script>
   <script src="admin/admin-personnel.js?v=15" defer></script>
   <script src="admin/admin-archives.js?v=4" defer></script>
-  <script src="admin/admin-core.js?v=64" defer></script>
+  <script src="admin/admin-core.js?v=65" defer></script>
   <script src="admin/admin-resolver.js?v=9" defer></script>
   <script src="admin/admin-salaries.js?v=15" defer></script>
   <script src="admin/admin-transform.js?v=4" defer></script>
@@ -139,8 +139,15 @@
               <span>📊 Справки &amp; Финанси</span> <span class="dropdown-caret">▼</span>
             </button>
             <div class="admin-dropdown-menu">
+              <button type="button" class="admin-dropdown-item" onclick="switchTab('personal')"
+                style="font-weight: 800; color: #4338ca;">👥 Персонал &amp; Досиета</button>
               <button type="button" class="admin-dropdown-item" id="navSalariesBtn" onclick="switchTab('salaries')"
                 style="display: none; font-weight: 800; color: #15803d;">💰 Заплати &amp; Бонуси</button>
+              <button type="button" class="admin-dropdown-item" onclick="switchTab('archives')"
+                style="font-weight: 700; color: #334155;">📁 Месечни Архиви</button>
+              <button type="button" class="admin-dropdown-item" onclick="switchTab('equipment_protocols')"
+                style="font-weight: 700; color: #334155;">🦺 Приемо-Предавателни Протоколи</button>
+              <div class="admin-dropdown-divider"></div>
               <button type="button" class="admin-dropdown-item" onclick="window.open('traceability.html', '_blank')"
                 style="font-weight: 800; color: #1e3a8a;">🕵️ Инвентарен Детектив (Хронология на бройки)</button>
               <button type="button" class="admin-dropdown-item" onclick="window.open('accounting.html', '_blank')">💼
@@ -236,6 +243,9 @@
             title="Дневник на всички изненадващи проверки на локация">📜 Дневник Проверки</button>
 
           <!-- Универсални постоянни действия: Експорт и Добавяне -->
+          <button type="button" class="btn-primary" id="otchetiBrakFilterBtn" onclick="toggleOtchetiBrakFilter()"
+            style="display: none; background: #fff1f2; color: #be123c; border: 1.5px solid #fda4af; font-weight: 800;"
+            title="Покажи или скрий само редовете със статус Брак">🗑️ Само БРАК</button>
           <button type="button" class="btn-primary" id="togglePersonnelFinanceBtn" onclick="togglePersonnelFinanceColumns()"
             style="display: none; background: #4338ca; box-shadow: 0 2px 4px rgba(67, 56, 202, 0.25); font-weight: 800;"
             title="Покажи или скрий Ниво и Базов бонус (€) с ПИН защита">🔒 Покажи Нива &amp; Бонуси</button>

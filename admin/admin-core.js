@@ -861,7 +861,39 @@ function buildNavbar() {
     });
 }
 
+window.isOtchetiBrakOnly = false;
+
+window.updateOtchetiBrakBtn = function () {
+    const btn = document.getElementById('otchetiBrakFilterBtn');
+    if (!btn) return;
+    const isOtcheti = (currentTab === 'otcheti');
+    btn.style.display = isOtcheti ? 'flex' : 'none';
+    if (!isOtcheti) return;
+
+    const brakCount = (globalRows || []).filter(r => String(r['Статус'] || '').trim().toLowerCase() === 'брак').length;
+    if (window.isOtchetiBrakOnly) {
+        btn.innerText = `📊 Покажи Всички (БРАК: ${brakCount})`;
+        btn.style.background = '#dc2626';
+        btn.style.color = '#ffffff';
+        btn.style.border = '1.5px solid #b91c1c';
+        btn.title = 'Върни пълния списък на отчетите';
+    } else {
+        btn.innerText = `🗑️ Само БРАК (${brakCount})`;
+        btn.style.background = '#fff1f2';
+        btn.style.color = '#be123c';
+        btn.style.border = '1.5px solid #fda4af';
+        btn.title = 'Филтрирай само бракуваните позиции';
+    }
+};
+
+window.toggleOtchetiBrakFilter = function () {
+    if (currentTab !== 'otcheti') return;
+    window.isOtchetiBrakOnly = !window.isOtchetiBrakOnly;
+    if (typeof filterTable === 'function') filterTable();
+};
+
 async function switchTab(tabKey, force = false) {
+    document.querySelectorAll('.admin-dropdown.open').forEach(el => el.classList.remove('open'));
     if (tabKey === 'salaries') {
         if (!window.canViewFinance()) {
             if (typeof Swal !== 'undefined') {
@@ -880,6 +912,9 @@ async function switchTab(tabKey, force = false) {
     }
 
     const isSameTab = (currentTab === tabKey);
+    if (!isSameTab) {
+        window.isOtchetiBrakOnly = false;
+    }
     currentTab = tabKey; buildNavbar(); document.getElementById('searchInput').value = '';
     selectedIndices.clear(); updateMassActionBar();
     globalColumnFilters = {}; document.getElementById('tableHead').innerHTML = '';
@@ -929,6 +964,9 @@ async function switchTab(tabKey, force = false) {
     }
     if (typeof window.updatePersonnelFinanceToolbarBtn === 'function') {
         window.updatePersonnelFinanceToolbarBtn();
+    }
+    if (typeof window.updateOtchetiBrakBtn === 'function') {
+        window.updateOtchetiBrakBtn();
     }
     loadCurrentTableData(force || isSameTab);
 }
@@ -1668,6 +1706,13 @@ function buildDynamicTableRow(item, trueIndex, config) {
                     row.appendChild(td);
                     return;
                 }
+                if (String(val || '').trim().toLowerCase() === 'брак') {
+                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:3px 9px; border-radius:12px; font-weight:800; font-size:0.84em;">🗑️ Брак</span>`;
+                    row.style.borderLeft = '4px solid #ef4444';
+                    row.style.backgroundColor = '#fef2f2';
+                    row.appendChild(td);
+                    return;
+                }
             }
 
             if ((f.name === 'Време' || f.name === 'Дата') && val) { try { let pVal = val; if (!pVal.endsWith('Z') && !pVal.includes('+')) pVal += 'Z'; td.innerHTML = `<b>${new Date(pVal).toLocaleString('bg-BG')}</b>`; } catch (e) { td.innerText = val; } row.appendChild(td); return; }
@@ -1868,6 +1913,14 @@ function filterTable() {
             });
         }
     });
+
+    if (currentTab === 'otcheti' && window.isOtchetiBrakOnly) {
+        f = f.filter(r => String(r['Статус'] || '').trim().toLowerCase() === 'брак');
+    }
+
+    if (typeof window.updateOtchetiBrakBtn === 'function') {
+        window.updateOtchetiBrakBtn();
+    }
 
     renderDynamicTable(f);
 }
