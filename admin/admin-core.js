@@ -1081,19 +1081,22 @@ window.updateOtchetiBrakBtn = function () {
     btn.style.display = isOtcheti ? 'flex' : 'none';
     if (!isOtcheti) return;
 
-    const brakCount = (globalRows || []).filter(r => String(r['Статус'] || '').trim().toLowerCase() === 'брак').length;
+    const brakRows = (globalRows || []).filter(r => String(r['Статус'] || '').trim().toLowerCase() === 'брак');
+    const compBrakCount = brakRows.filter(r => String(r['Оператор'] || '').trim() === 'СИСТЕМА (Бракуван Компонент)').length;
+    const mainBrakCount = brakRows.length - compBrakCount;
+    const compSuffix = compBrakCount > 0 ? ` | +${compBrakCount} комп.` : '';
     if (window.isOtchetiBrakOnly) {
-        btn.innerText = `📊 Покажи Всички (БРАК: ${brakCount})`;
+        btn.innerText = `📊 Покажи Всички (БРАК: ${mainBrakCount}${compSuffix})`;
         btn.style.background = '#dc2626';
         btn.style.color = '#ffffff';
         btn.style.border = '1.5px solid #b91c1c';
         btn.title = 'Върни пълния списък на отчетите';
     } else {
-        btn.innerText = `🗑️ Само БРАК (${brakCount})`;
+        btn.innerText = `🗑️ Само БРАК (${mainBrakCount})`;
         btn.style.background = '#fff1f2';
         btn.style.color = '#be123c';
         btn.style.border = '1.5px solid #fda4af';
-        btn.title = 'Филтрирай само бракуваните позиции';
+        btn.title = `Филтрирай само бракуваните позиции (${mainBrakCount} бр. отчетен брак${compBrakCount > 0 ? ` + ${compBrakCount} вложени компонента` : ''})`;
     }
 };
 
@@ -1993,9 +1996,16 @@ function buildDynamicTableRow(item, trueIndex, config) {
                 return;
             }
             if (String(val || '').trim().toLowerCase() === 'брак') {
-                td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:3px 9px; border-radius:12px; font-weight:800; font-size:0.84em;">🗑️ Брак</span>`;
-                row.style.borderLeft = '4px solid #ef4444';
-                row.style.backgroundColor = '#fef2f2';
+                const isBrokenComponentRow = String(item['Оператор'] || '').trim() === 'СИСТЕМА (Бракуван Компонент)';
+                if (isBrokenComponentRow) {
+                    td.innerHTML = `<span style="background:#fff7ed; color:#9a3412; border:1px dashed #fdba74; padding:3px 9px; border-radius:12px; font-weight:700; font-size:0.82em;" title="Информационна разбивка за счупен вложен компонент (не се брои двойно в общия брак)">↳ Счупен компонент</span>`;
+                    row.style.borderLeft = '3px solid #fdba74';
+                    row.style.backgroundColor = '#fffaf5';
+                } else {
+                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:3px 9px; border-radius:12px; font-weight:800; font-size:0.84em;">🗑️ Брак</span>`;
+                    row.style.borderLeft = '4px solid #ef4444';
+                    row.style.backgroundColor = '#fef2f2';
+                }
                 row.appendChild(td);
                 return;
             }
