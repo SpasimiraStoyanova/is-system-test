@@ -377,9 +377,9 @@ async function changeMachine(isInitial = false) {
     } catch (err) { Swal.fire('Gрешка', err.message, 'error'); }
 }
 
-async function loadTasks(isSilent = false) {
-  if (isSilent && window._isTerminalTasksLoading) return;
-  if (isSilent && typeof hasActiveTerminalWork === 'function' && hasActiveTerminalWork()) return;
+async function loadTasks(isSilent = false, forceRefresh = false) {
+  if (isSilent && !forceRefresh && window._isTerminalTasksLoading) return;
+  if (isSilent && !forceRefresh && typeof hasActiveTerminalWork === 'function' && hasActiveTerminalWork()) return;
   window._loadTasksSeq = (window._loadTasksSeq || 0) + 1;
   const myLoadSeq = window._loadTasksSeq;
   const loadStartedAt = Date.now();
@@ -424,7 +424,7 @@ async function loadTasks(isSilent = false) {
       if (myLoadSeq !== (window._loadTasksSeq || 0)) {
           return;
       }
-      if (isSilent && ((window._lastTaskClaimAt && window._lastTaskClaimAt >= loadStartedAt) || (typeof hasActiveTerminalWork === 'function' && hasActiveTerminalWork()))) {
+      if (isSilent && !forceRefresh && ((window._lastTaskClaimAt && window._lastTaskClaimAt >= loadStartedAt) || (typeof hasActiveTerminalWork === 'function' && hasActiveTerminalWork()))) {
           return;
       }
 
@@ -1779,17 +1779,22 @@ async function loadTasks(isSilent = false) {
       // Възстановяваме активната поета задача (напр. след презареждане) и предпазваме от случайно изхвърляне от таб "Поети задачи"
       let takenTasksList = globalTasks.filter(t => t.isTaken);
       let takenCount = takenTasksList.length;
-      if (takenCount > 0 && !activeTaskId) {
+      if (takenCount > 0 && (!activeTaskId || !takenTasksList.some(t => t.id === activeTaskId))) {
           activeTaskId = takenTasksList[0].id;
+      } else if (takenCount === 0 && !window._isClaimingTask) {
+          activeTaskId = null;
       }
       if (currentTaskFilter === 'taken' && takenCount === 0 && !activeTaskId && !window._isClaimingTask) {
+          window._hasCompletedInitialTerminalLoad = true;
           setTaskFilter('ready');
           return;
       }
-      if (!isSilent && takenCount > 0 && currentTaskFilter === 'ready') {
+      if (!window._hasCompletedInitialTerminalLoad && !isSilent && !forceRefresh && takenCount > 0 && currentTaskFilter === 'ready') {
+          window._hasCompletedInitialTerminalLoad = true;
           setTaskFilter('taken');
           return;
       }
+      window._hasCompletedInitialTerminalLoad = true;
 
       renderTasks(globalTasks);
       if (typeof trackBlockedToReadyTransitions === 'function') {
@@ -1826,9 +1831,12 @@ function renderTasks(tasks) {
           focusedSelEnd = curActiveEl.selectionEnd;
       } catch (e) {}
   }
+  const liveTasksList = Array.isArray(tasks) ? tasks : [];
   container.querySelectorAll('input[id^="qty_"]').forEach(inp => {
       const tId = inp.id.slice(4);
-      if (inp.value !== '') {
+      const taskObj = liveTasksList.find(t => String(t.id) === tId);
+      const isStillTaken = Boolean(taskObj && (taskObj.isTaken || (typeof activeTaskId !== 'undefined' && taskObj.id === activeTaskId)));
+      if (isStillTaken && inp.value !== '') {
           window._draftQtyValues[tId] = inp.value;
       } else {
           delete window._draftQtyValues[tId];

@@ -387,7 +387,7 @@ async function validateRealTimeStock(taskData, val, alreadyCheckedAtMs = 0) {
     }
 
     try {
-        await loadTasks(true);
+        await loadTasks(true, true);
     } catch (err) {
         console.error("Грешка при фонова валидация:", err);
     }
@@ -420,7 +420,7 @@ async function refreshTaskStockBeforeSubmit(taskId, taskData, inputElem) {
 
     const savedVal = inputElem ? inputElem.value : '';
     try {
-        await loadTasks(true);
+        await loadTasks(true, true);
         const restoredInput = document.getElementById('qty_' + taskId);
         if (restoredInput && savedVal !== '') restoredInput.value = savedVal;
         const freshTask = globalTasks.find(t => t.id === taskId);
@@ -556,14 +556,26 @@ async function claimCurrentTaskDOM(taskId) {
     }
 }
 
+function clearTaskActiveState(taskId) {
+    if (window._draftQtyValues) delete window._draftQtyValues[taskId];
+    const qtyEl = document.getElementById('qty_' + taskId);
+    if (qtyEl) qtyEl.value = '';
+    if (Array.isArray(globalTasks)) {
+        globalTasks.forEach(t => {
+            if (t.id === taskId) t.isTaken = false;
+        });
+    }
+    const remainingTaken = Array.isArray(globalTasks) ? globalTasks.filter(t => t.isTaken && t.id !== taskId) : [];
+    activeTaskId = remainingTaken.length > 0 ? remainingTaken[0].id : null;
+    return remainingTaken;
+}
+
 function pauseTaskDOM(taskId) {
     if (navigator.vibrate) navigator.vibrate(50);
-    if (window._draftQtyValues) delete window._draftQtyValues[taskId];
     try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
 
     let taskData = globalTasks.find(t => t.id === taskId);
     if (taskData) {
-        taskData.isTaken = false;
         client.from('otcheti').insert([{
             "ID План": taskData.plan_id,
             "ID Детайл": taskData.name,
@@ -577,8 +589,7 @@ function pauseTaskDOM(taskId) {
     }
 
     // Ако операторът прекъсне задачата и няма други поети, го връщаме към свободните задачи
-    let remainingTaken = globalTasks.filter(t => t.isTaken && t.id !== taskId);
-    activeTaskId = remainingTaken.length > 0 ? remainingTaken[0].id : null;
+    const remainingTaken = clearTaskActiveState(taskId);
     if (currentTaskFilter === 'taken' && remainingTaken.length === 0) {
         setTaskFilter('ready');
     } else {
@@ -728,17 +739,18 @@ async function finishTask(taskId, btn) {
 
         if (typeof autoResolveAndonForTask === 'function') { autoResolveAndonForTask(taskData, val); }
         addLogToHistory('ГОТОВО', val, taskId);
-        if (window._draftQtyValues) delete window._draftQtyValues[taskId];
-        taskData.isTaken = false;
-        let remainingTaken = globalTasks.filter(t => t.isTaken && t.id !== taskId);
-        activeTaskId = remainingTaken.length > 0 ? remainingTaken[0].id : null;
+        const remainingTaken = clearTaskActiveState(taskId);
         if (remainingTaken.length === 0) {
             setTaskFilter('ready');
+        } else if (typeof renderTasks === 'function') {
+            renderTasks(globalTasks);
         }
         try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
-        const bgRefreshPromise = loadTasks(true);
+        const bgRefreshPromise = loadTasks(true, true);
         Swal.fire({ icon: 'success', title: 'Браво!', text: 'Отчетени: ' + val + ' бр.', timer: 1200, showConfirmButton: false }).then(() => {
-            if (currentTaskFilter === 'taken') setTaskFilter('ready');
+            if (currentTaskFilter === 'taken' && (!Array.isArray(globalTasks) || !globalTasks.some(t => t.isTaken))) {
+                setTaskFilter('ready');
+            }
             return bgRefreshPromise;
         });
     } catch (err) {
@@ -1193,12 +1205,12 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         }
 
         addLogToHistory('БРАК', val, taskData.id);
-        if (window._draftQtyValues) delete window._draftQtyValues[taskData.id];
-        taskData.isTaken = false;
+        const remainingAfterScrap = clearTaskActiveState(taskData.id);
+        if (remainingAfterScrap.length === 0 && currentTaskFilter === 'taken') {
+            setTaskFilter('ready');
+        }
         Swal.close();
-        let remainingTakenAfterScrap = globalTasks.filter(t => t.isTaken && t.id !== taskData.id);
-        activeTaskId = remainingTakenAfterScrap.length > 0 ? remainingTakenAfterScrap[0].id : null;
-        loadTasks();
+        loadTasks(true, true);
     } catch (err) {
         if (!navigator.onLine || err.message.includes('Failed to fetch') || err.message.includes('NetworkError') || err.message.includes('fetch')) {
             let startedAt = window['startTime_' + taskData.id] || (taskData && taskData.startedAt) || new Date().toISOString();
@@ -1246,10 +1258,11 @@ async function forceCancelTask(taskId, taskData, msg) {
         }]);
 
     } catch (e) { console.error(e); }
-    if (window._draftQtyValues) delete window._draftQtyValues[taskId];
-    if (taskData) taskData.isTaken = false;
-    activeTaskId = null;
-    Swal.fire({ title: 'Автоматично приключена', text: msg, icon: 'info', confirmButtonText: 'Разбрах' }).then(() => { loadTasks(); });
+    const remainingAfterCancel = clearTaskActiveState(taskId);
+    if (remainingAfterCancel.length === 0 && currentTaskFilter === 'taken') {
+        setTaskFilter('ready');
+    }
+    Swal.fire({ title: 'Автоматично приключена', text: msg, icon: 'info', confirmButtonText: 'Разбрах' }).then(() => { loadTasks(true, true); });
 }
 
 // --- OFFLINE SUPPORT ---
@@ -1270,18 +1283,22 @@ function saveToOfflineQueue(insertsArray, taskId, successMsg) {
         let val = parseFloat(insertsArray[0]['Количество']) || 0;
         let isScrap = insertsArray[0]['Статус'] === 'Брак';
         addLogToHistory(isScrap ? 'БРАК(Офлайн)' : 'ОФЛАЙН', val, taskId);
-        if (window._draftQtyValues) delete window._draftQtyValues[taskId];
-        const tOffline = globalTasks.find(t => t.id === taskId);
-        if (tOffline) tOffline.isTaken = false;
+        const remainingOffline = clearTaskActiveState(taskId);
+        if (remainingOffline.length === 0 && currentTaskFilter === 'taken') {
+            setTaskFilter('ready');
+        } else if (typeof renderTasks === 'function') {
+            renderTasks(globalTasks);
+        }
+    } else {
+        activeTaskId = null;
     }
-    activeTaskId = null;
     Swal.fire({
         icon: 'warning',
         title: 'Няма връзка с интернет',
         text: 'Отчетът е запазен локално! Ще се изпрати автоматично при възстановяване на връзката.',
         timer: 3500,
         showConfirmButton: false
-    }).then(() => { loadTasks(); });
+    }).then(() => { loadTasks(true, true); });
 }
 
 async function syncOfflineReports() {
