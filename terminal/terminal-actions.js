@@ -1138,15 +1138,34 @@ async function reportScrap(taskId, btn) {
         isDiscrepancyAccepted = true;
     }
 
-    let allowedResolverOps = ['зареждане', 'хонинговане', 'сглобяване + измерване'];
-    if (allowedResolverOps.includes(taskData.op.trim().toLowerCase())) {
-        let children = globalBomData.filter(b => String(b['ID Родител']).trim() === taskData.name);
+    const taskNameRaw = String(taskData.name || '').trim();
+    const taskNameNorm = _norm(taskNameRaw);
+    const taskOpLower = String(taskData.op || '').trim().toLowerCase();
+    const nomMatch = (typeof globalNomData !== 'undefined' && Array.isArray(globalNomData))
+        ? globalNomData.find(n => _norm(n['ID Детайл']) === taskNameNorm || _norm(n['Вътрешно име']) === taskNameNorm)
+        : null;
+    const isResolverItem = taskNameRaw.includes('#')
+        || Boolean(nomMatch && String(nomMatch['Тип'] || '').toLowerCase().includes('резолвер'));
+    const isAssemblyOp = /зарежд|хонинг|сглоб|измерв|залеп|залив|печен|баланс|тест|окачеств|маркир/.test(taskOpLower);
+
+    if (isResolverItem || isAssemblyOp) {
+        const candidateParentNorms = new Set([taskNameNorm]);
+        if (nomMatch && nomMatch['ID Детайл']) candidateParentNorms.add(_norm(nomMatch['ID Детайл']));
+        const bomList = (typeof globalBomData !== 'undefined' && Array.isArray(globalBomData)) ? globalBomData : [];
+        const curOpNum = parseFloat(taskData.opNum) || 0;
+        let children = bomList.filter(b => {
+            if (!candidateParentNorms.has(_norm(b['ID Родител']))) return false;
+            const bomOp = b['Влага се на Оп. №'] ? (parseFloat(b['Влага се на Оп. №']) || 0) : 0;
+            return !(curOpNum > 0 && bomOp > 0 && bomOp > curOpNum);
+        });
         if (children.length > 0) {
             let checkboxHtml = '<div style="text-align:left; margin-top:15px; font-size:14px; max-height: 250px; overflow-y: auto;"><p style="color:#e74c3c; font-weight:bold; margin-bottom:12px;">Кои компоненти вътре бяха счупени?<br><span style="font-size: 0.8em; color: #64748b;">(Отмаркирайте спасените детайли)</span></p>';
             children.forEach(c => {
                 let cName = String(c['ID Компонент']).trim();
-                let safeName = cName.replace(/"/g, '&quot;');
-                checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:8px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="scrap-child-cb" value="${safeName}" checked style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700; font-size: 1.1em; color: #1e293b;">${safeName}</span></label>`;
+                let safeName = cName.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+                let mult = parseFloat(c['Количество']) || 1;
+                let multBadge = mult !== 1 ? ` <span style="font-size:0.85em; color:#64748b; font-weight:600;">(× ${mult} бр.)</span>` : '';
+                checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:8px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="scrap-child-cb" value="${safeName}" checked style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700; font-size: 1.1em; color: #1e293b;">${safeName}${multBadge}</span></label>`;
             });
             checkboxHtml += '</div>';
             const { value: formValues, isConfirmed } = await Swal.fire({ title: 'Бракуване', html: `Ще бракувате <b>${val} бр.</b><br>` + checkboxHtml, icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ', preConfirm: () => { let scrapped = []; document.querySelectorAll('.scrap-child-cb:checked').forEach(cb => scrapped.push(cb.value)); return scrapped; } });
@@ -1195,10 +1214,17 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             let multiplier = parseFloat(child['Количество']) || 1;
             let qty = val * multiplier;
             if (!scrappedChildrenNames.includes(cName)) {
-                let cRoutes = (typeof globalRoutesByDetail !== 'undefined' && (globalRoutesByDetail[normalizeStr(cName)] || globalRoutesByDetail[cName])) ? (globalRoutesByDetail[normalizeStr(cName)] || globalRoutesByDetail[cName]) : [];
+                let cNorm = _norm(cName);
+                let cRoutes = [];
+                if (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail) {
+                    cRoutes = globalRoutesByDetail[normalizeStr(cName)]
+                        || globalRoutesByDetail[cName]
+                        || globalRoutesByDetail[Object.keys(globalRoutesByDetail).find(k => _norm(k) === cNorm)]
+                        || [];
+                }
                 let isMat = false;
                 if (typeof globalNomData !== 'undefined' && globalNomData) {
-                    let nomItem = globalNomData.find(n => normalizeStr(n['ID Детайл']) === normalizeStr(cName));
+                    let nomItem = globalNomData.find(n => _norm(n['ID Детайл']) === cNorm);
                     if (nomItem && nomItem['Тип'] && String(nomItem['Тип']).toLowerCase().includes('материал')) {
                         isMat = true;
                     }
