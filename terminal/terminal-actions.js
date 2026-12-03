@@ -104,7 +104,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
     const partNorm = normalizeStr(partCode);
 
     const [repRes, probiInvRes, compsRes, skladRes] = await Promise.all([
-        client.from('otcheti').select('"ID Детайл", "Операция", "Количество", "Статус"').eq('ID План', pKey),
+        client.from('otcheti').select('"ID Детайл", "Операция", "Количество", "Статус", "Оператор"').eq('ID План', pKey),
         client.from('probi_inventory').select('part_code, operation, quantity').eq('proba_id', taskData.probaId),
         client.from('probi_components').select('part_code, parent_part_code, qty_per_unit, is_new, material_code, material_norm, custom_routes').eq('proba_id', taskData.probaId),
         client.from('sklad').select('"ID Детайл", Остатък').limit(10000)
@@ -144,7 +144,10 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
         const st = String(rep['Статус'] || '').trim();
         const q = parseFloat(rep['Количество']) || 0;
         if (st === 'Отчетено' || st === 'Изпратено') {
-            opDoneMap[opN] = (opDoneMap[opN] || 0) + q;
+            const isSavedSys = String(rep['Оператор'] || '').trim().toLowerCase().includes('система (спасен)');
+            if (!isSavedSys) {
+                opDoneMap[opN] = (opDoneMap[opN] || 0) + q;
+            }
         } else if (st === 'Брак') {
             opScrapMap[opN] = (opScrapMap[opN] || 0) + q;
         } else if (st === 'Започната') {
@@ -222,7 +225,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
                 });
             }
             const probiReadyKey = cNorm + '_готов продукт';
-            const otchetiRemaining = Math.max(0, probaChildDone - (doneQty * child.qty));
+            const otchetiRemaining = Math.max(0, probaChildDone - ((doneQty + scrapQty) * child.qty));
             let probaChildAvail = 0;
             if (cRoutes.length > 0) {
                 probaChildAvail = Object.prototype.hasOwnProperty.call(myProbaInv, probiReadyKey)

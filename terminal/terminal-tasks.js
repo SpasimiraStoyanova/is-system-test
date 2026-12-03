@@ -1391,39 +1391,42 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                           expandProbaNode(pCode, target, 0);
                       });
 
-                      // Подреждаме детайлите по дълбочина: най-дълбоките първични заготовки първо
-                      let partCodesSorted = Object.keys(probaPartsMap).sort((a, b) => (probaPartsMap[b].depth || 0) - (probaPartsMap[a].depth || 0));
-
-                      // 2. Генериране на задачите за всяка операция с прецизна проверка на предходна операция и BOM
-                      partCodesSorted.forEach(partNormKey => {
-                          let partObj = probaPartsMap[partNormKey];
-                          let partCode = partObj.code;
-                          let partName = partObj.name;
-                          let totalTarget = partObj.targetQty;
-
-                          let compRoutes = [];
+                      // Помощна функция за маршрута на пробен детайл
+                      function getProbaPartRoutes(partObj) {
+                          if (!partObj) return [];
                           if (partObj.is_new && Array.isArray(partObj.custom_routes) && partObj.custom_routes.length > 0) {
-                              compRoutes = partObj.custom_routes.slice().sort((a, b) => (parseInt(a.op_num || a['№ Операция']) || 0) - (parseInt(b.op_num || b['№ Операция']) || 0));
-                          } else {
-                              compRoutes = (globalRoutesByDetail[normalizeStr(partCode)] || []).slice().sort((a, b) => (parseInt(a['№ Операция'] || a.op_num) || 0) - (parseInt(b['№ Операция'] || b.op_num) || 0));
+                              return partObj.custom_routes.slice().sort((a, b) => (parseInt(a.op_num || a['№ Операция']) || 0) - (parseInt(b.op_num || b['№ Операция']) || 0));
                           }
+                          return (globalRoutesByDetail[normalizeStr(partObj.code)] || []).slice().sort((a, b) => (parseInt(a['№ Операция'] || a.op_num) || 0) - (parseInt(b['№ Операция'] || b.op_num) || 0));
+                      }
 
-                          if (compRoutes.length === 0) return;
-
-                          // Събираме отчетите за този детайл в тази проба
+                      // 1.5. Събираме отчетите и брака за всички детайли в тази проба и компенсираме брака надолу по дървото
+                      let opReportsByPart = {};
+                      Object.keys(probaPartsMap).forEach(partNormKey => {
+                          let partCode = probaPartsMap[partNormKey].code;
+                          let partNorm = normalizeStr(partCode);
                           let opDoneMap = {};
+                          let opAllDoneMap = {};
                           let opScrapMap = {};
                           let opTakenByMe = {};
                           let opInProgressAny = {};
+                          let savedTotal = 0;
 
                           reportsRes.data.forEach(rep => {
                               if (String(rep['ID План'] || '').trim() === pKey &&
-                                  normalizeStr(rep['ID Детайл']) === normalizeStr(partCode)) {
+                                  normalizeStr(rep['ID Детайл']) === partNorm) {
                                   let opNorm = normalizeStr(rep['Операция']);
                                   let st = String(rep['Статус'] || '').trim();
                                   let qty = parseFloat(rep['Количество']) || 0;
+                                  let opWorkerLower = String(rep['Оператор'] || '').trim().toLowerCase();
+                                  let isSavedSys = opWorkerLower.includes('система (спасен)');
                                   if (st === 'Отчетено' || st === 'Изпратено') {
-                                      opDoneMap[opNorm] = (opDoneMap[opNorm] || 0) + qty;
+                                      opAllDoneMap[opNorm] = (opAllDoneMap[opNorm] || 0) + qty;
+                                      if (isSavedSys) {
+                                          savedTotal += qty;
+                                      } else {
+                                          opDoneMap[opNorm] = (opDoneMap[opNorm] || 0) + qty;
+                                      }
                                   } else if (st === 'Брак') {
                                       opScrapMap[opNorm] = (opScrapMap[opNorm] || 0) + qty;
                                   } else if (st === 'Започната') {
@@ -1435,15 +1438,123 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                               }
                           });
 
+                          opReportsByPart[partNormKey] = {
+                              opDoneMap,
+                              opAllDoneMap,
+                              opScrapMap,
+                              opTakenByMe,
+                              opInProgressAny,
+                              savedTotal
+                          };
+                      });
+
+                      // Разпространяваме брака отгоре-надолу (родител -> дете -> внук), освен за изрично спасените бройки (СИСТЕМА (Спасен))
+                      let partCodesTopDown = Object.keys(probaPartsMap).sort((a, b) => (probaPartsMap[a].depth || 0) - (probaPartsMap[b].depth || 0));
+                      let remainingSavedCredit = {};
+                      Object.keys(opReportsByPart).forEach(k => {
+                          remainingSavedCredit[k] = opReportsByPart[k].savedTotal || 0;
+                      });
+                      let extraDemandForPart = {};
+
+                      partCodesTopDown.forEach(pNorm => {
+                          let pObj = probaPartsMap[pNorm];
+                          let pRoutes = getProbaPartRoutes(pObj);
+                          let pRep = opReportsByPart[pNorm] || { opScrapMap: {} };
+                          let pExtraAbove = extraDemandForPart[pNorm] || 0;
+
+                          let directKids = [];
+                          myComps.filter(c => c.parent_part_code && normalizeStr(c.parent_part_code) === pNorm).forEach(c => {
+                              directKids.push({
+                                  cNorm: normalizeStr(c.part_code),
+                                  mult: parseFloat(c.qty_per_unit) || 1,
+                                  opNum: 0
+                              });
+                          });
+                          globalBomData.filter(b => normalizeStr(b['ID Родител']) === pNorm).forEach(b => {
+                              let cNorm = normalizeStr(b['ID Компонент']);
+                              if (!directKids.some(dk => dk.cNorm === cNorm)) {
+                                  directKids.push({
+                                      cNorm: cNorm,
+                                      mult: parseFloat(b['Количество']) || 1,
+                                      opNum: b['Влага се на Оп. №'] ? (parseFloat(b['Влага се на Оп. №']) || 0) : 0
+                                  });
+                              }
+                          });
+
+                          directKids.forEach(kid => {
+                              if (!probaPartsMap[kid.cNorm]) return;
+                              let cOpIdx = 0;
+                              if (kid.opNum > 0 && pRoutes.length > 0) {
+                                  let foundIdx = pRoutes.findIndex(r => (parseInt(r['№ Операция'] || r.op_num) || 0) === kid.opNum);
+                                  if (foundIdx >= 0) cOpIdx = foundIdx;
+                              }
+                              let scrapConsumingChild = 0;
+                              if (pRoutes.length > 0) {
+                                  for (let k = cOpIdx; k < pRoutes.length; k++) {
+                                      let rOpNorm = normalizeStr(pRoutes[k]['Име на операция'] || pRoutes[k].op_name);
+                                      scrapConsumingChild += (pRep.opScrapMap[rOpNorm] || 0);
+                                  }
+                              }
+                              let grossExtra = (pExtraAbove + scrapConsumingChild) * kid.mult;
+                              if (grossExtra <= 0) return;
+                              let savedCred = Math.min(grossExtra, remainingSavedCredit[kid.cNorm] || 0);
+                              if (savedCred > 0) remainingSavedCredit[kid.cNorm] -= savedCred;
+                              let netExtra = grossExtra - savedCred;
+                              if (netExtra > 0) {
+                                  extraDemandForPart[kid.cNorm] = (extraDemandForPart[kid.cNorm] || 0) + netExtra;
+                              }
+                          });
+                      });
+
+                      Object.keys(extraDemandForPart).forEach(pNorm => {
+                          if (probaPartsMap[pNorm]) {
+                              probaPartsMap[pNorm].targetQty += extraDemandForPart[pNorm];
+                          }
+                      });
+
+                      // Подреждаме детайлите по дълбочина: най-дълбоките първични заготовки първо
+                      let partCodesSorted = Object.keys(probaPartsMap).sort((a, b) => (probaPartsMap[b].depth || 0) - (probaPartsMap[a].depth || 0));
+
+                      // 2. Генериране на задачите за всяка операция с прецизна проверка на предходна операция и BOM
+                      partCodesSorted.forEach(partNormKey => {
+                          let partObj = probaPartsMap[partNormKey];
+                          let partCode = partObj.code;
+                          let partName = partObj.name;
+                          let totalTarget = partObj.targetQty;
+
+                          let compRoutes = getProbaPartRoutes(partObj);
+
+                          if (compRoutes.length === 0) return;
+
+                          let partRepInfo = opReportsByPart[partNormKey] || {
+                              opDoneMap: {},
+                              opAllDoneMap: {},
+                              opScrapMap: {},
+                              opTakenByMe: {},
+                              opInProgressAny: {}
+                          };
+                          let opDoneMap = partRepInfo.opDoneMap;
+                          let opScrapMap = partRepInfo.opScrapMap;
+                          let opTakenByMe = partRepInfo.opTakenByMe;
+                          let opInProgressAny = partRepInfo.opInProgressAny;
+
                           compRoutes.forEach((route, rIdx) => {
                               let opNum = parseInt(route['№ Операция'] || route.op_num) || ((rIdx + 1) * 10);
                               let opName = String(route['Име на операция'] || route.op_name).trim();
                               let opNameNorm = normalizeStr(opName);
                               let machName = String(route['Машина'] || route.machine || '').trim();
 
+                              // Бракът на следващи операции (k > rIdx) изисква предходните операции да изработят нови бройки
+                              let downstreamScrapAfterThisOp = 0;
+                              for (let k = rIdx + 1; k < compRoutes.length; k++) {
+                                  let nextROpNorm = normalizeStr(compRoutes[k]['Име на операция'] || compRoutes[k].op_name);
+                                  downstreamScrapAfterThisOp += (opScrapMap[nextROpNorm] || 0);
+                              }
+                              let effectiveOpTarget = totalTarget + downstreamScrapAfterThisOp;
+
                               let doneQty = opDoneMap[opNameNorm] || 0;
                               let isTaken = opTakenByMe[opNameNorm] === true;
-                              let shortage = totalTarget - doneQty;
+                              let shortage = effectiveOpTarget - doneQty;
 
                               if (shortage > 0) {
                                   let matchMachine = false;
@@ -1543,7 +1654,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                               let skladAvail = getSkladQty(cCode);
                                               // Пробите са напълно изолирани от общия сериен склад (inventory) — четат само от Склад Проби (probi_inventory / отчети по пробата) + Склад Материали (sklad)
                                               const probiReadyKey = cNorm + '_готов продукт';
-                                              const otchetiRemaining = Math.max(0, probaChildDone - (doneQty * cMult));
+                                              const otchetiRemaining = Math.max(0, probaChildDone - ((doneQty + (opScrapMap[opNameNorm] || 0)) * cMult));
                                               let probaChildAvail = 0;
                                               if (cRoutes.length > 0) {
                                                   // Детайл с маршрут е готов за родителя САМО до нивото на отчетената му последна операция (предпазва от преждевременно отключване след междинна операция)
@@ -1635,11 +1746,11 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                           hasLimit: hasLimit,
                                           isBlocked: isBlocked,
                                           blockingReasons: blockingReasons,
-                                          totalNeed: totalTarget,
+                                          totalNeed: effectiveOpTarget,
                                           pureQty: shortage,
                                           scrapAllowance: 0,
                                           totalDone: doneQty,
-                                          totalScrapped: 0,
+                                          totalScrapped: opScrapMap[opNameNorm] || 0,
                                           isTaken: isTaken,
                                           isGreenCard: false,
                                           globalGrossAtLoad: 0,
