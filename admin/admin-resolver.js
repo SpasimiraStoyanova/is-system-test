@@ -483,6 +483,7 @@ function renderResolverView() {
     breadcrumbsHtml += '</div>';
 
     // Toolbar (Multiplier, View toggle, Refresh)
+    const safeCurrentCode = encodeURIComponent(currentPartCode).replace(/'/g, '%27');
     const toolbarHtml = `
         <div class="resolver-nav-bar">
             ${breadcrumbsHtml}
@@ -501,8 +502,8 @@ function renderResolverView() {
                     <button class="resolver-view-tab-btn ${currentResolverView === 'tree' ? 'active' : ''}" 
                             onclick="setResolverView('tree')">🌳 Дърво</button>
                 </div>
-                <button class="resolver-view-tab-btn" onclick="if(typeof openMaterialDossier==='function')openMaterialDossier('${currentPartCode}')" title="Картон на материала, поръчки и движения" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; font-weight:800;">📜 Картон / Движения</button>
-                <button class="resolver-view-tab-btn" onclick="window.open('traceability.html?search=' + encodeURIComponent('${currentPartCode}'), '_blank')" title="Отвори пълната хронология в Инвентарен Детектив" style="background:#f1f5f9; border:1px solid #cbd5e1;">🕵️ Детектив</button>
+                <button class="resolver-view-tab-btn" onclick="if(typeof openMaterialDossier==='function')openMaterialDossier(decodeURIComponent('${safeCurrentCode}'))" title="Картон на материала, поръчки и движения" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; font-weight:800;">📜 Картон / Движения</button>
+                <button class="resolver-view-tab-btn" onclick="window.open('traceability.html?search=${safeCurrentCode}', '_blank')" title="Отвори пълната хронология в Инвентарен Детектив" style="background:#f1f5f9; border:1px solid #cbd5e1;">🕵️ Детектив</button>
                 <button class="resolver-view-tab-btn" onclick="reloadResolverData()" title="Презареди данни от базата" style="background:#f1f5f9; border:1px solid #cbd5e1;">🔄 Обнови</button>
             </div>
         </div>

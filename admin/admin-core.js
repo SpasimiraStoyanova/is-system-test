@@ -4283,7 +4283,6 @@ window.openMaterialDossier = async function (materialCode) {
     if (!materialCode) return;
     const cleanCode = String(materialCode).trim();
     const encodedClean = encodeURIComponent(cleanCode).replace(/'/g, '%27');
-    const safeCleanJs = cleanCode.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
 
     Swal.fire({
         title: 'Зареждане на картон...',
@@ -4293,14 +4292,15 @@ window.openMaterialDossier = async function (materialCode) {
     });
 
     try {
-        const [skRes, invRes, bufRes, routeRes, porRes, bomRes, nomRes] = await Promise.all([
+        const [skRes, invRes, bufRes, routeRes, porRes, bomRes, nomParentRes, nomDetailRes] = await Promise.all([
             client.from('sklad').select('*').ilike('ID Детайл', cleanCode),
             client.from('inventory').select('*').ilike('ID Детайл', cleanCode),
             client.from('sklad_bufferi').select('*').ilike('ID Детайл', cleanCode),
             client.from('marshruti').select('*').ilike('Код на детайла', cleanCode),
             client.from('porachki_materiali').select('*').ilike('Материал', cleanCode).order('Дата на поръчка', { ascending: false }),
             client.from('bom').select('*').ilike('ID Компонент', cleanCode),
-            client.from('Номенклатура').select('*').or(`"ID Родител".ilike.${cleanCode},"ID Детайл".ilike.${cleanCode}`)
+            client.from('Номенклатура').select('*').ilike('ID Родител', cleanCode),
+            client.from('Номенклатура').select('*').ilike('ID Детайл', cleanCode)
         ]);
 
         const skItem = (skRes.data && skRes.data.length > 0) ? skRes.data[0] : null;
@@ -4309,7 +4309,7 @@ window.openMaterialDossier = async function (materialCode) {
         const routeRows = (routeRes.data || []).slice().sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
         const porList = porRes.data || [];
         const bomParents = bomRes.data || [];
-        const nomItems = nomRes.data || [];
+        const nomItems = [...(nomParentRes.data || []), ...(nomDetailRes.data || [])];
 
         const whereUsed = [];
         const seenWhereUsed = new Set();
@@ -4623,7 +4623,7 @@ window.openMaterialDossier = async function (materialCode) {
                 <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
                     <div style="background:#f1f5f9; padding:6px 12px; font-weight:800; font-size:0.85em; color:#334155; display:flex; justify-content:space-between; align-items:center;">
                         <span>🧩 Къде се влага в производството (${whereUsed.length} детайла)</span>
-                        <button type="button" onclick="Swal.close(); openResolverTree('${safeCleanJs}');" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.8em; cursor:pointer; text-decoration:underline;">Виж в Резолвер ➔</button>
+                        <button type="button" onclick="Swal.close(); openResolverTree(decodeURIComponent('${encodedClean}'));" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.8em; cursor:pointer; text-decoration:underline;">Виж в Резолвер ➔</button>
                     </div>
                     <div style="max-height:140px; overflow-y:auto; padding:8px;">
                         ${whereUsed.length > 0 ? `
@@ -4655,7 +4655,7 @@ window.openMaterialDossier = async function (materialCode) {
                     <button type="button" class="btn-primary" onclick="Swal.close(); window.open('traceability.html?search=${encodedClean}', '_blank');" style="background:#0f172a; font-size:0.85em; padding:6px 12px;">
                         🕵️ Инвентарен Детектив (Timeline) ➔
                     </button>
-                    <button type="button" class="btn-primary" onclick="Swal.close(); if(typeof openSpotlightPartDossier==='function'){openSpotlightPartDossier('${safeCleanJs}');}" style="background:#4338ca; font-size:0.85em; padding:6px 12px;">
+                    <button type="button" class="btn-primary" onclick="Swal.close(); if(typeof openSpotlightPartDossier==='function'){openSpotlightPartDossier(decodeURIComponent('${encodedClean}'));}" style="background:#4338ca; font-size:0.85em; padding:6px 12px;">
                         🔍 Единно Досие (Spotlight) ➔
                     </button>
                 </div>
