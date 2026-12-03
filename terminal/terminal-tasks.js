@@ -1418,20 +1418,26 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                   let opNorm = normalizeStr(rep['Операция']);
                                   let st = String(rep['Статус'] || '').trim();
                                   let qty = parseFloat(rep['Количество']) || 0;
-                                  let opWorkerLower = String(rep['Оператор'] || '').trim().toLowerCase();
+                                  let opWorkerRaw = String(rep['Оператор'] || '').trim();
+                                  let opWorkerLower = opWorkerRaw.toLowerCase();
                                   let isSavedSys = opWorkerLower.includes('система (спасен)');
+                                  let isMyRow = (opWorkerRaw === currentOperator.trim());
                                   if (st === 'Отчетено' || st === 'Изпратено') {
                                       opAllDoneMap[opNorm] = (opAllDoneMap[opNorm] || 0) + qty;
                                       if (isSavedSys) {
                                           savedTotal += qty;
                                       } else {
                                           opDoneMap[opNorm] = (opDoneMap[opNorm] || 0) + qty;
+                                          if (isMyRow && opTakenByMe[opNorm] === undefined) opTakenByMe[opNorm] = false;
                                       }
                                   } else if (st === 'Брак') {
                                       opScrapMap[opNorm] = (opScrapMap[opNorm] || 0) + qty;
+                                      if (isMyRow && opTakenByMe[opNorm] === undefined) opTakenByMe[opNorm] = false;
+                                  } else if (st === 'Прекъсната' || st === 'Авто-приключена' || st === 'Авто приключена') {
+                                      if (isMyRow && opTakenByMe[opNorm] === undefined) opTakenByMe[opNorm] = false;
                                   } else if (st === 'Започната') {
                                       opInProgressAny[opNorm] = (opInProgressAny[opNorm] || 0) + qty;
-                                      if (String(rep['Оператор']).trim() === currentOperator.trim()) {
+                                      if (isMyRow && opTakenByMe[opNorm] === undefined) {
                                           opTakenByMe[opNorm] = true;
                                       }
                                   }
