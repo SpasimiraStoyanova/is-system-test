@@ -261,11 +261,8 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
     return { maxAllowed: limit, prevOpStock: livePrevOpStock, hasPrevOp: hasPrev };
 }
 
-// Бърза и жива проверка директно в inventory + sklad за конкретната задача (~80ms, без теглене на всички таблици и без прерисуване на DOM)
-async function fetchLiveTaskStockLimits(taskData) {
-    if (!taskData || !taskData.hasLimit) return null;
-    if (taskData.isProba) return await fetchLiveProbaTaskStockLimits(taskData);
-
+// Бързо извличане на живите наличности от inventory + sklad
+async function fetchFreshStockAndSklad() {
     const [invRes, skladRes] = await Promise.all([
         client.from('inventory').select('"ID Детайл", "Операция", Количество').limit(10000),
         client.from('sklad').select('"ID Детайл", Остатък').limit(10000)
@@ -298,6 +295,19 @@ async function fetchLiveTaskStockLimits(taskData) {
         const sc = normalizeStr(s['ID Детайл']);
         if (sc) freshSkladMap[sc] = (parseFloat(s['Остатък']) || 0);
     });
+
+    return { stockMap: freshStock, skladMap: freshSkladMap };
+}
+
+// Бърза и жива проверка директно в inventory + sklad за конкретната задача (~80ms, без теглене на всички таблици и без прерисуване на DOM)
+async function fetchLiveTaskStockLimits(taskData) {
+    if (!taskData || !taskData.hasLimit) return null;
+    if (taskData.isProba) return await fetchLiveProbaTaskStockLimits(taskData);
+
+    const liveSnap = await fetchFreshStockAndSklad();
+    if (!liveSnap) return null;
+    const freshStock = liveSnap.stockMap;
+    const freshSkladMap = liveSnap.skladMap;
 
     const code = normalizeStr(taskData.name);
     const routes = (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail[code]) ? globalRoutesByDetail[code] : [];
@@ -391,7 +401,12 @@ async function fetchLiveTaskStockLimits(taskData) {
         limit = Math.min(limit, taskData.scrapAllowance);
     }
 
-    return { maxAllowed: limit, prevOpStock: livePrevOpStock };
+    return {
+        maxAllowed: limit,
+        prevOpStock: livePrevOpStock,
+        _liveFreshStock: freshStock,
+        _liveFreshSklad: freshSkladMap
+    };
 }
 
 async function validateRealTimeStock(taskData, val, alreadyCheckedAtMs = 0) {
@@ -438,6 +453,8 @@ async function refreshTaskStockBeforeSubmit(taskId, taskData, inputElem) {
                 realMaxAllowed: live.maxAllowed,
                 hasPrevOp: Boolean(live.hasPrevOp || taskData.hasPrevOp),
                 prevOpStock: (live.hasPrevOp || taskData.hasPrevOp) ? live.prevOpStock : taskData.prevOpStock,
+                _liveFreshStock: live._liveFreshStock || taskData._liveFreshStock || null,
+                _liveFreshSklad: live._liveFreshSklad || taskData._liveFreshSklad || null,
                 __liveCheckedAt: Date.now()
             });
         }
@@ -807,11 +824,25 @@ async function finishTask(taskId, btn) {
         } else {
             inserts.push({ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
         }
+        let preDiscrepancySnapshot = null;
+        if (isDiscrepancyAccepted) {
+            try {
+                preDiscrepancySnapshot = await fetchFreshStockAndSklad();
+            } catch (snapErr) {
+                console.warn('Pre-insert stock snapshot error:', snapErr);
+            }
+            if (!preDiscrepancySnapshot && taskData && taskData._liveFreshStock) {
+                preDiscrepancySnapshot = {
+                    stockMap: taskData._liveFreshStock,
+                    skladMap: taskData._liveFreshSklad || {}
+                };
+            }
+        }
         const { error } = await client.from('otcheti').insert(inserts);
         if (error) throw error;
 
         if (isDiscrepancyAccepted) {
-            await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty);
+            await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preDiscrepancySnapshot);
         }
 
         if (typeof autoResolveAndonForTask === 'function') { autoResolveAndonForTask(taskData, val); }
@@ -853,7 +884,7 @@ async function finishTask(taskId, btn) {
     }
 }
 
-async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
+async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSnapshot = null) {
     try {
         const isPrevOp = Boolean(taskData.hasPrevOp || taskData.prevOpName);
         const curOpNum = taskData.opNum ? `Оп. ${taskData.opNum}` : taskData.op;
@@ -868,31 +899,42 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
         let intermediateOp = null;
         let rootOrigin = null;
 
-        // Преди анализ презареждаме реалния актуален инвентар от базата, за да сме сигурни в точните наличности
+        // Презареждаме актуалния инвентар след записа за общия кеш, но анализираме дефицита спрямо снимката ПРЕДИ записа (за да не губим разликата при изравняване на 0 или GREATEST(0, ...) в sklad)
+        let evalCtx = null;
         try {
-            const { data: freshInv } = await client.from('inventory').select('*');
-            if (freshInv && freshInv.length > 0) {
-                const freshStock = {};
-                freshInv.forEach(r => {
-                    const code = normalizeStr(r['ID Детайл']);
-                    let op = normalizeStr(r['Операция']);
-                    if (op === 'готов продукт') {
-                        const routes = (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail[code]) ? globalRoutesByDetail[code] : [];
-                        if (routes && routes.length > 0) {
-                            op = normalizeStr(routes[routes.length - 1]['Име на операция']);
-                        }
-                    }
-                    const key = code + '_' + op;
-                    freshStock[key] = (freshStock[key] || 0) + (parseFloat(r['Количество']) || 0);
-                });
-                window.globalPhysicalStock = freshStock;
+            const postSnap = await fetchFreshStockAndSklad();
+            if (postSnap && postSnap.stockMap) {
+                window.globalPhysicalStock = postSnap.stockMap;
+            }
+            if (preSnapshot && preSnapshot.stockMap) {
+                evalCtx = {
+                    stockMap: preSnapshot.stockMap,
+                    skladMap: preSnapshot.skladMap || {},
+                    reportedQty: val,
+                    afterDeduction: false
+                };
+            } else if (postSnap && postSnap.stockMap) {
+                evalCtx = {
+                    stockMap: postSnap.stockMap,
+                    skladMap: postSnap.skladMap || {},
+                    reportedQty: 0,
+                    afterDeduction: true
+                };
             }
         } catch (invRefreshErr) {
             console.warn('Could not refresh inventory in sendDiscrepancyAlerts:', invRefreshErr);
+            if (preSnapshot && preSnapshot.stockMap) {
+                evalCtx = {
+                    stockMap: preSnapshot.stockMap,
+                    skladMap: preSnapshot.skladMap || {},
+                    reportedQty: val,
+                    afterDeduction: false
+                };
+            }
         }
 
         if (typeof window.traceRootDeficitOrigin === 'function') {
-            rootOrigin = window.traceRootDeficitOrigin(taskData.name, taskData.opNum, taskData.op, missingQty);
+            rootOrigin = window.traceRootDeficitOrigin(taskData.name, taskData.opNum, taskData.op, missingQty, new Set(), false, evalCtx);
         }
 
         if (rootOrigin && rootOrigin.isAnomaly) {
@@ -960,7 +1002,8 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
                 ? ` (преминало през Оп. ${intermediateOp.opNum} ${intermediateOp.opName} без заприходени ${targetPart})`
                 : '';
 
-            reasonsText = `Разминаване: отчетени ${val} бр. за ${taskData.name} на ${curOpNum} (${taskData.op}). Липсват ${missingQty} бр. от източник ${targetPart} на ${targetMachine}${targetOpNum ? ' (Оп. ' + targetOpNum + ')' : ''}${intermTxt}.${chainInfo}`;
+            const reportedMissingQty = (rootOrigin.isChild && rootOrigin.deficitQty > 0) ? rootOrigin.deficitQty : missingQty;
+            reasonsText = `Разминаване: отчетени ${val} бр. за ${taskData.name} на ${curOpNum} (${taskData.op}). Липсват ${reportedMissingQty} бр. от източник ${targetPart} на ${targetMachine}${targetOpNum ? ' (Оп. ' + targetOpNum + ')' : ''}${intermTxt}.${chainInfo}`;
         } else if (isPrevOp) {
             targetPart = taskData.name;
             targetOpNum = taskData.prevOpNum ? String(taskData.prevOpNum) : '';
@@ -969,8 +1012,11 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
             targetOperator = taskData.prevOperator || ('Колега от ' + (targetOpNum ? 'Оп. ' + targetOpNum : 'предходна операция'));
             reasonsText = `Разминаване: отчетени ${val} бр., липсват ${missingQty} бр. от предходна операция (${targetOpNum ? 'Оп. ' + targetOpNum + ' ' : ''}${targetOpName})`;
         } else if (taskData.itemsToFetch && taskData.itemsToFetch.length > 0) {
-            // Търсим кой точно компонент от BOM не достига
-            let deficientItem = taskData.itemsToFetch.find(it => (it.avail !== undefined && it.avail < (val * (it.qty || 1)))) || taskData.itemsToFetch[0];
+            // Търсим кой точно компонент от BOM не достига (с най-голям дефицит)
+            const defList = taskData.itemsToFetch
+                .filter(it => it.avail !== undefined && it.avail < (val * (it.qty || 1)))
+                .sort((a, b) => ((a.avail || 0) / (a.qty || 1)) - ((b.avail || 0) / (b.qty || 1)));
+            let deficientItem = defList[0] || taskData.itemsToFetch[0];
             targetPart = deficientItem.code;
 
             let cNorm = normalizeStr(deficientItem.code);
@@ -1022,7 +1068,7 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty) {
                 reported_qty: val,
                 prev_qty: prevStock,
                 upstream_expected_qty: (rootOrigin && rootOrigin.isAnomaly) ? (rootOrigin.anomaly.upstreamOp.availStock || 0) : null,
-                missing_qty: missingQty,
+                missing_qty: (rootOrigin && rootOrigin.isChild && rootOrigin.deficitQty > 0) ? rootOrigin.deficitQty : missingQty,
                 reported_by_operator: currentOperator,
                 reported_by_op_num: taskData.opNum,
                 reported_by_op_name: taskData.op,
@@ -1336,6 +1382,20 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             }
         });
 
+        let preScrapSnapshot = null;
+        if (isDiscrepancyAccepted) {
+            try {
+                preScrapSnapshot = await fetchFreshStockAndSklad();
+            } catch (snapErr) {
+                console.warn('Pre-scrap stock snapshot error:', snapErr);
+            }
+            if (!preScrapSnapshot && taskData && taskData._liveFreshStock) {
+                preScrapSnapshot = {
+                    stockMap: taskData._liveFreshStock,
+                    skladMap: taskData._liveFreshSklad || {}
+                };
+            }
+        }
         const { error } = await client.from('otcheti').insert(inserts);
         if (error) throw error;
 
@@ -1352,7 +1412,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         }
 
         if (isDiscrepancyAccepted) {
-            await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty);
+            await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preScrapSnapshot);
         }
 
         addLogToHistory('БРАК', val, taskData.id);

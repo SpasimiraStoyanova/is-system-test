@@ -2236,7 +2236,7 @@ window.getSkladQty = function(code) {
     return item ? (parseFloat(item['Остатък']) || 0) : 0;
 };
 
-window.findRouteBufferAnomaly = function(partName, curOpNum, curOpName, missingQty = 1) {
+window.findRouteBufferAnomaly = function(partName, curOpNum, curOpName, missingQty = 1, customStockMap = null) {
     if (!partName) return null;
     const norm = normalizeStr(partName);
     const routes = (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail[norm]) 
@@ -2249,7 +2249,7 @@ window.findRouteBufferAnomaly = function(partName, curOpNum, curOpName, missingQ
     if (curIndex === -1 && curOpName) curIndex = routes.findIndex(r => normalizeStr(r['Име на операция']) === normalizeStr(curOpName));
     if (curIndex <= 0) return null;
 
-    const stockMap = window.globalPhysicalStock || {};
+    const stockMap = customStockMap || window.globalPhysicalStock || {};
 
     let intermediateOps = [];
     const prevOp = routes[curIndex - 1];
@@ -2312,7 +2312,7 @@ window.findRouteBufferAnomaly = function(partName, curOpNum, curOpName, missingQ
     return null;
 };
 
-window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1, visited = new Set(), traceBomDeep = false) {
+window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1, visited = new Set(), traceBomDeep = false, evalCtx = null) {
     if (!partName) return null;
     const norm = normalizeStr(partName);
     const opNorm = normalizeStr(opName || '');
@@ -2320,9 +2320,20 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
     if (visited.has(visitKey)) return null;
     visited.add(visitKey);
 
+    const stockMap = (evalCtx && evalCtx.stockMap) ? evalCtx.stockMap : (window.globalPhysicalStock || {});
+    const getSkladVal = (cNorm) => (evalCtx && evalCtx.skladMap)
+        ? (evalCtx.skladMap[cNorm] || 0)
+        : ((typeof window.getSkladQty === 'function') ? window.getSkladQty(cNorm) : 0);
+    const isTopReportedLevel = (visited.size === 1);
+    const reportedQtyAtTop = (isTopReportedLevel && evalCtx && evalCtx.reportedQty > 0) ? Number(evalCtx.reportedQty) : 0;
+    const isPostDeductionTop = (isTopReportedLevel && evalCtx && Boolean(evalCtx.afterDeduction));
+    const deeperCtx = evalCtx
+        ? { stockMap: evalCtx.stockMap, skladMap: evalCtx.skladMap, reportedQty: 0, afterDeduction: false }
+        : null;
+
     // 0. ПРОВЕРКА ЗА СКАЧЕНИ СЪДОВЕ (ОСТАНАЛ БУФЕР НАГОРЕ ПО МАРШРУТА НА ТОЗИ ДЕТАЙЛ)
     if (visited.size <= 1) {
-        const anomaly = window.findRouteBufferAnomaly(partName, opNum, opName, missingQty);
+        const anomaly = window.findRouteBufferAnomaly(partName, opNum, opName, missingQty, stockMap);
         if (anomaly) {
             const chain = [
                 `${partName} (Оп. ${anomaly.upstreamOp.opNum} ${anomaly.upstreamOp.opName} / ${anomaly.upstreamOp.machine})`,
@@ -2356,8 +2367,6 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
         if (curIndex === -1 && opNorm) curIndex = routes.findIndex(r => normalizeStr(r['Име на операция']) === opNorm);
     }
 
-    const stockMap = window.globalPhysicalStock || {};
-
     // 1. ПРОВЕРКА НА ПРЕДХОДНА ОПЕРАЦИЯ НА СЪЩИЯ ДЕТАЙЛ
     if (curIndex > 0) {
         const prevOp = routes[curIndex - 1];
@@ -2365,7 +2374,10 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
         const prevOpName = String(prevOp['Име на операция']).trim();
         const prevMachine = prevOp['Машина'] || 'Обща';
         const prevStockKey = norm + '_' + normalizeStr(prevOpName);
-        const availAtPrev = (stockMap[prevStockKey] !== undefined) ? stockMap[prevStockKey] : 0;
+        const rawAvailAtPrev = (stockMap[prevStockKey] !== undefined) ? stockMap[prevStockKey] : 0;
+        const availAtPrev = (isTopReportedLevel && reportedQtyAtTop > 0)
+            ? (rawAvailAtPrev - reportedQtyAtTop)
+            : rawAvailAtPrev;
 
         if (availAtPrev >= missingQty && availAtPrev > 0) {
             return {
@@ -2381,7 +2393,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
             };
         }
 
-        const deeper = window.traceRootDeficitOrigin(partName, prevOpNum, prevOpName, missingQty, visited);
+        const deeper = window.traceRootDeficitOrigin(partName, prevOpNum, prevOpName, missingQty, visited, false, deeperCtx);
         if (deeper && !deeper.isFallback) {
             if (!deeper.intermediate) {
                 deeper.intermediate = {
@@ -2434,7 +2446,13 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
     }
 
     const bomData = (typeof globalBomData !== 'undefined' && globalBomData) ? globalBomData : [];
-    const children = bomData.filter(b => normalizeStr(b['ID Родител']) === norm);
+    const curOpNumParsed = (parseFloat(opNum) || 0) || ((curIndex >= 0 && routes[curIndex]) ? (parseFloat(routes[curIndex]['№ Операция']) || 0) : 0);
+    const children = bomData.filter(b => {
+        if (normalizeStr(b['ID Родител']) !== norm) return false;
+        const bomOpNum = b['Влага се на Оп. №'] ? (parseFloat(b['Влага се на Оп. №']) || 0) : 0;
+        if (bomOpNum > 0 && curOpNumParsed > 0) return bomOpNum === curOpNumParsed;
+        return curIndex <= 0;
+    });
 
     if (children.length > 0) {
         let missingChildren = [];
@@ -2451,8 +2469,22 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                 let lastOpName = normalizeStr(cRoutes[cRoutes.length - 1]['Име на операция']);
                 childStock = stockMap[cNorm + '_' + lastOpName] || 0;
             } else {
-                const skladAvail = (typeof window.getSkladQty === 'function') ? window.getSkladQty(cNorm) : 0;
+                const skladAvail = getSkladVal(cNorm);
                 childStock = (stockMap[cNorm + '_готов продукт'] || 0) + skladAvail;
+            }
+
+            const multiplier = parseFloat(child['Количество']) || 1;
+            let reqQty = missingQty * multiplier;
+            let deficit = 0;
+            if (isTopReportedLevel && reportedQtyAtTop > 0) {
+                reqQty = reportedQtyAtTop * multiplier;
+                deficit = Math.max(0, reqQty - childStock);
+            } else if (isPostDeductionTop) {
+                deficit = (cRoutes.length > 0)
+                    ? (childStock < 0 ? Math.abs(childStock) : 0)
+                    : Math.max(0, (missingQty * multiplier) - childStock);
+            } else {
+                deficit = Math.max(0, reqQty - childStock);
             }
 
             missingChildren.push({
@@ -2460,23 +2492,30 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                 norm: cNorm,
                 routes: cRoutes,
                 stock: childStock,
-                multiplier: parseFloat(child['Количество']) || 1
+                multiplier: multiplier,
+                requiredQty: reqQty,
+                deficit: deficit
             });
         }
 
-        // КРИТИЧНО: Избираме BOM детайл САМО ако РЕАЛНО липсват бройки от него (stock < required)!
-        const defChildWithRoute = missingChildren.find(c => c.routes.length > 0 && c.stock < (missingQty * c.multiplier));
+        // КРИТИЧНО: Избираме BOM дете с РЕАЛЕН дефицит (подредени по най-големия недостиг, без да се бърка 0 остатък след отчет с дефицит)
+        const deficientChildren = missingChildren
+            .filter(c => c.deficit > 0)
+            .sort((a, b) => (b.deficit / b.multiplier) - (a.deficit / a.multiplier));
+        const pickedChild = deficientChildren[0] || null;
+        const defChildWithRoute = (pickedChild && pickedChild.routes.length > 0) ? pickedChild : null;
 
         if (defChildWithRoute) {
             const cRoutes = defChildWithRoute.routes;
-            const childReqQty = missingQty * defChildWithRoute.multiplier;
+            const childReqQty = defChildWithRoute.deficit;
             if (!traceBomDeep && cRoutes.length > 1 && typeof window.findRouteBufferAnomaly === 'function') {
                 const lastCRoute = cRoutes[cRoutes.length - 1];
                 const childAnomaly = window.findRouteBufferAnomaly(
                     defChildWithRoute.code,
                     lastCRoute['№ Операция'],
                     lastCRoute['Име на операция'],
-                    childReqQty
+                    childReqQty,
+                    stockMap
                 );
                 if (childAnomaly) {
                     const lastCNum = parseInt(lastCRoute['№ Операция']) || cRoutes.length * 10;
@@ -2505,6 +2544,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                         rootOpName: childAnomaly.upstreamOp.opName,
                         rootMachine: childAnomaly.upstreamOp.machine,
                         multiplier: defChildWithRoute.multiplier,
+                        deficitQty: childReqQty,
                         isChild: true,
                         isRaw: false,
                         isAnomaly: true,
@@ -2522,7 +2562,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                 const op = cRoutes[i];
                 const opNameNorm = normalizeStr(op['Име на операция']);
                 const availAtOp = stockMap[defChildWithRoute.norm + '_' + opNameNorm] || 0;
-                if (availAtOp >= (missingQty * defChildWithRoute.multiplier) && availAtOp > 0) {
+                if (availAtOp >= childReqQty && availAtOp > 0) {
                     if (i < cRoutes.length - 1) { targetChildOp = cRoutes[i + 1]; targetIdx = i + 1; }
                     else { targetChildOp = cRoutes[i]; targetIdx = i; }
                     break;
@@ -2538,9 +2578,10 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                     defChildWithRoute.code,
                     firstOp['№ Операция'],
                     firstOp['Име на операция'],
-                    missingQty * defChildWithRoute.multiplier,
+                    childReqQty,
                     visited,
-                    true
+                    true,
+                    deeperCtx
                 );
                 if (deeperChild && deeperChild.isChild) {
                     deeperChild.chain = [
@@ -2556,6 +2597,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                 rootOpNum: firstOp['№ Операция'],
                 rootOpName: firstOp['Име на операция'],
                 rootMachine: firstOp['Машина'] || 'Обща',
+                deficitQty: childReqQty,
                 isChild: true,
                 isRaw: false,
                 chain: [`${defChildWithRoute.code} (Оп. ${firstOp['№ Операция']} ${firstOp['Име на операция']} / ${firstOp['Машина'] || 'Обща'})`],
@@ -2564,13 +2606,14 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
             };
         }
 
-        const rawChild = missingChildren.find(c => c.routes.length === 0 && c.stock < (missingQty * c.multiplier));
+        const rawChild = (pickedChild && pickedChild.routes.length === 0) ? pickedChild : null;
         if (rawChild) {
             return {
                 rootPart: rawChild.code,
                 rootOpNum: null,
                 rootOpName: 'Склад Материали',
                 rootMachine: 'Склад Материали',
+                deficitQty: rawChild.deficit,
                 isChild: true,
                 isRaw: true,
                 chain: [`${rawChild.code} (Склад Материали)`],
@@ -2597,10 +2640,20 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
             const lastMatOp = normalizeStr(matRoutes[matRoutes.length - 1]['Име на операция']);
             matStock = stockMap[matNormCode + '_' + lastMatOp] || 0;
         } else {
-            const skladMatAvail = (typeof window.getSkladQty === 'function') ? window.getSkladQty(matNormCode) : 0;
+            const skladMatAvail = getSkladVal(matNormCode);
             matStock = (stockMap[matNormCode + '_готов продукт'] || 0) + skladMatAvail;
         }
-        if (matStock < (missingQty * matReqMult)) {
+        let matDeficit = 0;
+        if (isTopReportedLevel && reportedQtyAtTop > 0) {
+            matDeficit = Math.max(0, (reportedQtyAtTop * matReqMult) - matStock);
+        } else if (isPostDeductionTop) {
+            matDeficit = (matRoutes.length > 0)
+                ? (matStock < 0 ? Math.abs(matStock) : 0)
+                : Math.max(0, (missingQty * matReqMult) - matStock);
+        } else {
+            matDeficit = Math.max(0, (missingQty * matReqMult) - matStock);
+        }
+        if (matDeficit > 0) {
             if (matRoutes.length > 0) {
                 const firstMatOp = matRoutes[0];
                 return {
@@ -2608,6 +2661,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                     rootOpNum: firstMatOp['№ Операция'],
                     rootOpName: firstMatOp['Име на операция'],
                     rootMachine: firstMatOp['Машина'] || 'Обща',
+                    deficitQty: matDeficit,
                     isChild: true,
                     isRaw: false,
                     chain: [`${rawMatCode} (Оп. ${firstMatOp['№ Операция']} ${firstMatOp['Име на операция']} / ${firstMatOp['Машина'] || 'Обща'})`],
@@ -2620,6 +2674,7 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
                 rootOpNum: null,
                 rootOpName: 'Склад Материали',
                 rootMachine: 'Склад Материали',
+                deficitQty: matDeficit,
                 isChild: true,
                 isRaw: true,
                 chain: [`${rawMatCode} (Склад Материали)`],
