@@ -383,7 +383,9 @@ async function loadTermWork(email, workerName) {
     listDiv.innerHTML = '<div style="text-align:center; padding:30px; color:#64748b;"><span style="font-size:1.4em;">⏳</span> Зареждане на отчетената продукция...</div>';
 
     try {
-        let query = client.from('otcheti').select('*');
+        let query = client.from('otcheti').select('*')
+            .in('Статус', ['Отчетено', 'Брак'])
+            .neq('Количество', 0);
         if (workerName && workerName.trim()) {
             query = query.ilike('Оператор', `%${workerName.trim()}%`);
         } else if (email) {
@@ -393,7 +395,7 @@ async function loadTermWork(email, workerName) {
         const { data, error } = await query.order('Дата', { ascending: false }).limit(60);
         if (error) throw error;
 
-        currentTermWork = data || [];
+        currentTermWork = (data || []).filter(r => (parseFloat(r['Количество']) || 0) !== 0);
         renderTermWorkList();
     } catch (err) {
         console.error('loadTermWork error:', err);
