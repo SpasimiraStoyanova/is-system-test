@@ -1830,25 +1830,48 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
               mReqs.forEach(req => {
                   let tObj = {};
                   try { tObj = JSON.parse(req.notes || '{}'); } catch(e) {}
-                  if (tObj && tObj.type === 'discrepancy' && tObj.phase === 'reconciliation_cascade') {
-                      let tMachine = tObj.target_machine || req.target_machine;
-                      if (machineMatchesTarget(currentMachine, tMachine)) {
-                          emergencyReconcileTasks.push({
-                              id: 'reconcile_task_' + req.id,
-                              realReqId: req.id,
-                              isEmergencyReconcile: true,
-                              name: tObj.target_part || req.target_part || req.part_name,
-                              op: tObj.target_op_name || req.target_op_name || req.op_name,
-                              opNum: tObj.target_op_num || req.target_op_num || '',
-                              machine: tMachine,
-                              targetQty: parseFloat(tObj.missing_qty) || 10,
-                              missingQty: parseFloat(tObj.missing_qty) || 10,
-                              reportedBy: req.operator || 'Колега',
-                              plan_name: 'ДООТЧИТАНЕ НА ДЕФИЦИТ',
-                              isBlocked: false,
-                              hasLimit: false
-                          });
-                      }
+                  if (!tObj || tObj.type !== 'discrepancy') return;
+
+                  const tPhase = tObj.phase || 'standard';
+                  if (tPhase === 'spot_audit_pending' || tPhase === 'over_reporting_detected') return;
+
+                  let tMachine = tObj.target_machine || req.target_machine || '';
+                  if (!machineMatchesTarget(currentMachine, tMachine)) return;
+
+                  const isMachineTarget = Boolean(tMachine && tMachine !== 'Склад' && tMachine !== 'Склад Материали');
+                  const tPart = tObj.target_part || req.target_part || req.part_name;
+                  const tOpName = tObj.target_op_name || req.target_op_name || req.op_name;
+                  const tOpNum = tObj.target_op_num || req.target_op_num || '';
+
+                  // При стандартно разминаване показваме оранжевата карта, ако нормалната синя/зелена задача вече я няма (напр. планът 10/10 е изпълнен)
+                  const hasActiveNormalTask = globalTasks.some(gt => {
+                      if (!gt || gt.isBlocked) return false;
+                      const pNorm = normalizeStr(tPart);
+                      const partMatch = normalizeStr(gt.name) === pNorm || (gt.internalName && normalizeStr(gt.internalName) === pNorm);
+                      if (!partMatch) return false;
+                      const gtOpNum = String(gt.opNum || '').trim();
+                      const reqOpNumStr = String(tOpNum || '').trim();
+                      const opMatch = (reqOpNumStr && gtOpNum === reqOpNumStr) || (tOpName && normalizeStr(gt.op) === normalizeStr(tOpName));
+                      return opMatch && (!gt.machine || machineMatchesTarget(tMachine, gt.machine));
+                  });
+
+                  if (tPhase === 'reconciliation_cascade' || (isMachineTarget && !hasActiveNormalTask)) {
+                      const missQty = parseFloat(tObj.missing_qty) || 1;
+                      emergencyReconcileTasks.push({
+                          id: 'reconcile_task_' + req.id,
+                          realReqId: req.id,
+                          isEmergencyReconcile: true,
+                          name: tPart,
+                          op: tOpName,
+                          opNum: tOpNum,
+                          machine: tMachine,
+                          targetQty: missQty,
+                          missingQty: missQty,
+                          reportedBy: req.operator || 'Колега',
+                          plan_name: 'ДООТЧИТАНЕ НА ДЕФИЦИТ',
+                          isBlocked: false,
+                          hasLimit: false
+                      });
                   }
               });
           }
@@ -1904,17 +1927,28 @@ function renderTasks(tasks) {
   if (!container) return;
 
   window._draftQtyValues = window._draftQtyValues || {};
+  window._draftReconcileValues = window._draftReconcileValues || {};
   let focusedQtyId = null;
   let focusedSelStart = null;
   let focusedSelEnd = null;
   const curActiveEl = document.activeElement;
-  if (curActiveEl && curActiveEl.id && curActiveEl.id.startsWith('qty_')) {
+  if (curActiveEl && curActiveEl.id && (curActiveEl.id.startsWith('qty_') || curActiveEl.id.startsWith('reconcile_qty_'))) {
       focusedQtyId = curActiveEl.id;
       try {
           focusedSelStart = curActiveEl.selectionStart;
           focusedSelEnd = curActiveEl.selectionEnd;
       } catch (e) {}
   }
+  const liveReconcileList = Array.isArray(window.globalEmergencyReconcileTasks) ? window.globalEmergencyReconcileTasks : [];
+  container.querySelectorAll('input[id^="reconcile_qty_"]').forEach(inp => {
+      const rId = inp.id.slice(14);
+      const stillPending = liveReconcileList.some(rt => String(rt.realReqId) === rId);
+      if (stillPending && inp.value !== '') {
+          window._draftReconcileValues[rId] = inp.value;
+      } else {
+          delete window._draftReconcileValues[rId];
+      }
+  });
   const liveTasksList = Array.isArray(tasks) ? tasks : [];
   container.querySelectorAll('input[id^="qty_"]').forEach(inp => {
       const tId = inp.id.slice(4);
@@ -1968,8 +2002,13 @@ function renderTasks(tasks) {
   var html = '';
   filteredTasks.forEach(function(t) {
     if (t.isEmergencyReconcile) {
+        const savedRecDraft = (window._draftReconcileValues && window._draftReconcileValues[t.realReqId])
+            ? window._draftReconcileValues[t.realReqId]
+            : '';
+        const reconcileInputVal = savedRecDraft !== '' ? savedRecDraft : t.missingQty;
+        const safeBtnQty = (parseFloat(reconcileInputVal) > 0) ? reconcileInputVal : t.missingQty;
         html += `
-            <div class="task-card" style="border-left: 8px solid #ea580c; background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%); border-radius: 14px; padding: 18px; margin-bottom: 16px; box-shadow: 0 4px 15px rgba(234, 88, 12, 0.15); animation: pulseBorder 2.5s infinite;">
+            <div class="task-card" id="card_${t.id}" style="border-left: 8px solid #ea580c; background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%); border-radius: 14px; padding: 18px; margin-bottom: 16px; box-shadow: 0 4px 15px rgba(234, 88, 12, 0.15); animation: pulseBorder 2.5s infinite;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:6px;">
                     <span style="background:#ea580c; color:white; font-weight:900; font-size:0.85em; padding:3px 12px; border-radius:12px; text-transform:uppercase; letter-spacing:0.5px;">
                         ⚠️ ИЗВЪНРЕДНО ДООТЧИТАНЕ
@@ -1980,19 +2019,27 @@ function renderTasks(tasks) {
                 </div>
                 <div style="background:white; border-radius:10px; padding:12px 14px; border:1px solid #fed7aa; margin-bottom:12px;">
                     <div style="font-size:1.25em; font-weight:900; color:#1e293b; margin-bottom:4px;">
-                        📦 Детайл: <span style="color:#0369a1;">${t.name}</span>
+                        📦 Детайл: <span style="color:#0369a1;">${escapeHtml(t.name)}</span>
                     </div>
                     <div style="font-size:1.05em; font-weight:800; color:#475569;">
-                        ⚙️ Операция: <span style="color:#16a34a;">${t.opNum ? 'Оп. ' + t.opNum + ' - ' : ''}${t.op}</span>
+                        ⚙️ Операция: <span style="color:#16a34a;">${t.opNum ? 'Оп. ' + escapeHtml(t.opNum) + ' - ' : ''}${escapeHtml(t.op)}</span>
                     </div>
                     <div style="font-size:0.85em; color:#64748b; margin-top:4px;">
-                        Работно място: <b>${t.machine}</b>
+                        Работно място: <b>${escapeHtml(t.machine)}</b>
                     </div>
                 </div>
-                <button type="button" onclick="openDirectReconcileModal(${t.realReqId})" style="
+                <div style="margin-bottom:10px;">
+                    <label for="reconcile_qty_${t.realReqId}" style="display:block; font-size:0.9em; font-weight:800; color:#9a3412; margin-bottom:4px;">
+                        🔢 Изработено количество за доотчитане (бр.):
+                    </label>
+                    <input type="number" id="reconcile_qty_${t.realReqId}" value="${escapeHtml(reconcileInputVal)}" min="1" step="1" inputmode="numeric"
+                        oninput="window._draftReconcileValues = window._draftReconcileValues || {}; if (this.value !== '') { window._draftReconcileValues['${t.realReqId}'] = this.value; } else { delete window._draftReconcileValues['${t.realReqId}']; } var sp = document.getElementById('reconcile_btn_qty_${t.realReqId}'); if (sp) sp.innerText = (parseFloat(this.value) > 0 ? this.value : '${t.missingQty}');"
+                        style="width:100%; padding:12px; font-size:1.3em; font-weight:900; border:2px solid #ea580c; border-radius:10px; text-align:center; box-sizing:border-box; color:#ea580c; background:white;">
+                </div>
+                <button type="button" onclick="openDirectReconcileModal(${t.realReqId}, document.getElementById('reconcile_qty_${t.realReqId}')?.value)" style="
                     width:100%; background:#16a34a; color:white; border:none; padding:14px; border-radius:10px; font-weight:900; font-size:1.15em; cursor:pointer; box-shadow:0 4px 12px rgba(22, 163, 74, 0.35); display:flex; align-items:center; justify-content:center; gap:8px;
                 ">
-                    <span>📝 ДООТЧЕТИ ${t.missingQty} бр. СЕГА</span>
+                    <span>📝 ДООТЧЕТИ <span id="reconcile_btn_qty_${t.realReqId}">${escapeHtml(safeBtnQty)}</span> бр. СЕГА</span>
                 </button>
             </div>
         `;
@@ -3076,7 +3123,7 @@ window.autoResolveAndonForTask = async function(taskData, val) {
     }
 };
 
-window.openDirectReconcileModal = async function(reqId) {
+window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
     try {
         const { data, error } = await client
             .from('material_requests')
@@ -3096,7 +3143,9 @@ window.openDirectReconcileModal = async function(reqId) {
         const opNum = tObj.target_op_num || data.target_op_num || '';
         const opName = tObj.target_op_name || data.target_op_name || data.op_name;
         const machine = tObj.target_machine || data.target_machine || (currentMachine && currentMachine !== 'ВСИЧКИ' ? currentMachine : 'Обща');
-        const missingQty = parseFloat(tObj.missing_qty) || 10;
+        const missingQty = parseFloat(tObj.missing_qty) || 1;
+        const parsedPrefill = parseFloat(prefillQty);
+        const initialQty = (!isNaN(parsedPrefill) && parsedPrefill > 0) ? parsedPrefill : missingQty;
         const operatorName = currentOperator || 'ОПЕРАТОР';
 
         const { value: formValues } = await Swal.fire({
@@ -3104,7 +3153,7 @@ window.openDirectReconcileModal = async function(reqId) {
             html: `
                 <div style="background:#fff7ed; border:1.5px solid #fed7aa; border-radius:12px; padding:14px; text-align:left; margin-bottom:14px;">
                     <div style="font-size:0.88em; color:#9a3412; font-weight:700; text-transform:uppercase; margin-bottom:4px;">
-                        ⚠️ Доотчитане на дефицит
+                        ⚠️ Доотчитане на дефицит (търсени: ${missingQty} бр.)
                     </div>
                     <div style="font-size:1.15em; font-weight:900; color:#1e293b; margin-bottom:4px;">
                         Детайл: <span style="color:#0369a1;">${partName}</span>
@@ -3118,11 +3167,14 @@ window.openDirectReconcileModal = async function(reqId) {
                 </div>
                 <div style="text-align:left; margin-bottom:12px;">
                     <label style="display:block; font-size:0.92em; font-weight:800; color:#1e293b; margin-bottom:6px;">
-                        🔢 Количество за доотчитане (бр.):
+                        🔢 Въведете реално изработеното количество (бр.):
                     </label>
-                    <input type="number" id="swal_reconcile_qty" value="${missingQty}" min="1" style="
+                    <input type="number" id="swal_reconcile_qty" value="${initialQty}" min="1" step="1" style="
                         width:100%; padding:12px; font-size:1.3em; font-weight:900; border:2px solid #ea580c; border-radius:8px; text-align:center; box-sizing:border-box; color:#ea580c;
                     ">
+                    <div style="font-size:0.8em; color:#64748b; margin-top:5px;">
+                        Можете да въведете точния брой, който сте изработили (напр. повече или по-малко от ${missingQty} бр.).
+                    </div>
                 </div>
                 <div style="font-size:0.85em; color:#64748b; text-align:left;">
                     Отчетът ще се запише на оператор: <b style="color:#1e293b;">${operatorName}</b>
@@ -3162,6 +3214,10 @@ window.openDirectReconcileModal = async function(reqId) {
 
         const { error: insErr } = await client.from('otcheti').insert([otchetInsert]);
         if (insErr) throw insErr;
+
+        if (window._draftReconcileValues) {
+            delete window._draftReconcileValues[reqId];
+        }
 
         // Изпълняваме автоматичното прехвърляне или затваряне на заявката
         const fakeTaskData = {
@@ -3283,6 +3339,8 @@ async function checkTerminalAndonAlerts() {
                         </button>` : '';
 
         if (tObj && tObj.type === 'discrepancy') {
+            const isMachineDiscrepancy = Boolean(rawTargetMachine && rawTargetMachine !== 'Склад' && rawTargetMachine !== 'Склад Материали');
+            const canDirectReconcile = (tObj.phase === 'reconciliation_cascade') || isMachineDiscrepancy;
             let bodyText = '';
             if (tObj.phase === 'reconciliation_cascade') {
                 const countDetail = (tObj.upstream_confirmed_qty !== undefined && tObj.upstream_expected_qty !== undefined)
@@ -3293,7 +3351,7 @@ async function checkTerminalAndonAlerts() {
                     <br>
                     По веригата за детайл <b style="color:#0369a1;">${targetPart}</b> липсва отчет от вашата операция (<b>${targetOpNum ? 'Оп. ' + targetOpNum + ' - ' : ''}${targetOpName}</b>) за <b style="color:#c2410c;">${tObj.missing_qty || 1} бр.</b>
                     <br><br>
-                    👉 <b>Към вас:</b> Моля, ако сте изработили бройките, натиснете зеления бутон долу за автоматично доотчитане на вашата операция и отпушване на веригата!
+                    👉 <b>Към вас:</b> Моля, ако сте изработили бройките, въведете точния брой в оранжевата карта или натиснете зеления бутон долу!
                 `;
             } else {
                 const reportedPart = tObj.reported_by_part || alertItem.part_name || targetPart;
@@ -3304,19 +3362,21 @@ async function checkTerminalAndonAlerts() {
                 const targetOpActionLabel = isChildDiff
                     ? `<b style="color:#0369a1;">${targetPart}</b> — <b>${targetOpNum ? 'Оп. ' + targetOpNum : ''} (${targetOpName})</b>`
                     : `<b>${targetOpNum ? 'Оп. ' + targetOpNum : ''} (${targetOpName})</b>`;
+                const actionHint = isMachineDiscrepancy
+                    ? `👉 <b>Към вас:</b> Моля, ако сте изработили допълнителни бройки на ${targetOpActionLabel}, въведете точния брой в оранжевата карта или използвайте зеления бутон долу.`
+                    : `👉 <b>Към вас:</b> Моля, проверете физическата наличност на ${targetOpActionLabel}.<br><span style="font-size:0.86em; color:#9a3412;">⚠️ За липсващи суровини от склада проверете или направете корекция в Админ панела.</span>`;
                 bodyText = `
                     Колегата <b>${reqOperator}</b> (машина <b>${reqMachine}</b>${reqOp ? ', оп. ' + reqOp : ''}) 
                     отчете <b style="color: #16a34a; font-size: 1.1em;">${tObj.reported_qty || ''} бр.</b> от детайл <b style="color:#0369a1;">${reportedPart}</b>, 
                     но в системата ${missingTargetInfo} <b>${tObj.prev_qty || 0} бр.</b> (недостиг: <b>${tObj.missing_qty || ''} бр.</b>)!
                     <br><br>
-                    👉 <b>Към вас:</b> Моля, проверете физическата наличност на ${targetOpActionLabel}.<br>
-                    <span style="font-size:0.86em; color:#9a3412;">⚠️ Сигналът не доотчита автоматично, за да не изпише грешно суровина/детайли от склада. Ако наистина имате изработени бройки, отчетете ги през нормалната задача на машината или направете корекция в Админ панела.</span>
+                    ${actionHint}
                 `;
             }
 
-            const directReconcileBtnHtml = (tObj.phase === 'reconciliation_cascade')
+            const directReconcileBtnHtml = canDirectReconcile
                 ? `<button type="button" class="andon-ack-btn" onclick="openDirectReconcileModal(${alertItem.id})" style="background: #16a34a; font-weight: 900; font-size: 0.95em; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
-                            📝 ДООТЧЕТИ ${tObj.missing_qty || 10} бр. ТУК
+                            📝 ДООТЧЕТИ ${tObj.missing_qty || 1} бр. ТУК
                         </button>`
                 : '';
 
@@ -3325,9 +3385,9 @@ async function checkTerminalAndonAlerts() {
                     <div class="andon-header">
                         <div class="andon-title" style="color: #c2410c;">
                             <span>🔔</span>
-                            <span>РАЗМИНАВАНЕ В ОТЧЕТИТЕ: ${tObj.phase === 'reconciliation_cascade' ? 'НУЖНО ДООТЧИТАНЕ!' : 'ПРОВЕРКА НА НАЛИЧНОСТ'}</span>
+                            <span>РАЗМИНАВАНЕ В ОТЧЕТИТЕ: ${canDirectReconcile ? 'НУЖНО ДООТЧИТАНЕ!' : 'ПРОВЕРКА НА НАЛИЧНОСТ'}</span>
                         </div>
-                        <span class="andon-badge" style="background: #ea580c; color: white;">${tObj.phase === 'reconciliation_cascade' ? 'Доотчитане' : 'Разминаване'}</span>
+                        <span class="andon-badge" style="background: #ea580c; color: white;">${canDirectReconcile ? 'Доотчитане' : 'Разминаване'}</span>
                     </div>
                     <div class="andon-body" style="color: #1e293b;">
                         ${bodyText}
@@ -3596,6 +3656,25 @@ window.openAndonTaskInTerminal = function(targetPart, targetOpNum, targetOpName)
     }
 
     if (candidates.length === 0) {
+        const reconcileList = (typeof window.globalEmergencyReconcileTasks !== 'undefined' && Array.isArray(window.globalEmergencyReconcileTasks))
+            ? window.globalEmergencyReconcileTasks
+            : [];
+        const recMatches = reconcileList.filter(rt => {
+            if (!rt || !partNorm) return false;
+            const nMatch = normalizeStr(rt.name) === partNorm || normalizeStr(rt.name).includes(partNorm) || partNorm.includes(normalizeStr(rt.name));
+            if (!nMatch) return false;
+            const rtOpNum = String(rt.opNum || '').trim();
+            const rtOpNorm = normalizeStr(rt.op);
+            return (!opNumClean && !opNorm) || (opNumClean && rtOpNum === opNumClean) || (opNorm && rtOpNorm === opNorm);
+        });
+        const pickedRec = recMatches[0] || reconcileList.find(rt => rt && partNorm && (normalizeStr(rt.name) === partNorm || normalizeStr(rt.name).includes(partNorm)));
+        if (pickedRec) {
+            if (typeof currentTaskFilter !== 'undefined' && currentTaskFilter === 'taken' && typeof setTaskFilter === 'function') {
+                setTaskFilter('ready');
+            }
+            highlightAndScrollToTaskCard(pickedRec.id, '#ea580c', 'rgba(234, 88, 12, 0.35)');
+            return;
+        }
         if (typeof Swal !== 'undefined') {
             Swal.fire({
                 icon: 'info',
