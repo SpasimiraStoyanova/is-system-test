@@ -45,7 +45,7 @@ async function loadAll3sData() {
             client.from('audit_3s_areas').select('*').eq('is_active', true).order('id', { ascending: true }),
             client.from('audit_3s_logs').select('*').order('created_at', { ascending: false }).limit(200),
             client.from('audit_3s_workers').select('*').eq('is_active', true).order('id', { ascending: true }),
-            client.from('personal').select('Име, Длъжност, Статус').eq('Статус', 'Активен')
+            client.from('personal').select('Име, Имейл, Длъжност, Статус').eq('Статус', 'Активен')
         ]);
 
         audit3sAuditorsCache = auditorsRes.data || [];

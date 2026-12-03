@@ -90,7 +90,8 @@ window.runPlanValidation = async function() {
         const { data: plans, error: pErr } = await client.from('plan')
             .select('*')
             .eq('Месец', selectedMonth)
-            .eq('Година', selectedYear);
+            .eq('Година', selectedYear)
+            .limit(10000);
         if (pErr) throw pErr;
 
         if (!plans || plans.length === 0) {
@@ -107,11 +108,11 @@ window.runPlanValidation = async function() {
 
         // 2. Fetch routes, BOMs, inventory and nomenclature
         const [routesRes, bomRes, skladRes, invRes, nomRes] = await Promise.all([
-            client.from('marshruti').select('*'),
-            client.from('bom').select('*'),
-            client.from('sklad').select('*'),
-            client.from('inventory').select('*'),
-            client.from('Номенклатура').select('*')
+            client.from('marshruti').select('*').limit(50000),
+            client.from('bom').select('*').limit(50000),
+            client.from('sklad').select('*').limit(50000),
+            client.from('inventory').select('*').limit(50000),
+            client.from('Номенклатура').select('*').limit(50000)
         ]);
 
         const routesData = routesRes.data || [];
@@ -185,7 +186,10 @@ window.runPlanValidation = async function() {
         invData.forEach(item => {
             const itemCode = String(item['ID Детайл'] || item['Име'] || '').trim().toUpperCase();
             if (!itemCode) return;
-            const freeQty = parseFloat(item['Свободни'] !== undefined && item['Свободни'] !== null ? item['Свободни'] : (item['Общо'] || 0)) || 0;
+            const rawQty = (item['Количество'] !== undefined && item['Количество'] !== null)
+                ? item['Количество']
+                : (item['Свободни'] !== undefined && item['Свободни'] !== null ? item['Свободни'] : (item['Общо'] || 0));
+            const freeQty = parseFloat(rawQty) || 0;
             invMap[itemCode] = (invMap[itemCode] || 0) + freeQty;
         });
 

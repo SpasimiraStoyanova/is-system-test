@@ -27,11 +27,14 @@ async function sendOneSignalNotification(target, title, body) {
     Swal.fire({ title: 'Изпращане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
         let safeTitle = encodeURIComponent(title); let safeBody = encodeURIComponent(body);
+        const terminalBaseUrl = (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.protocol))
+            ? new URL('terminal.html', window.location.href).href
+            : 'https://is-systems.github.io/monitor-ceh/terminal.html';
         let payload = {
             app_id: "2507a9cb-0d28-4952-9b7b-42e800a61613",
             headings: { "en": title, "bg": title },
             contents: { "en": body, "bg": body },
-            url: `https://is-systems.github.io/monitor-ceh/terminal.html?sysTitle=${safeTitle}&sysMsg=${safeBody}`, 
+            url: `${terminalBaseUrl}?sysTitle=${safeTitle}&sysMsg=${safeBody}`, 
             priority: 10 
         };
 

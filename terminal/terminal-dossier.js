@@ -907,7 +907,18 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     });
 
     const renderAuditItem = (a, isArea) => {
-        const answersList = Array.isArray(a.answers) ? a.answers : [];
+        let answersList = [];
+        if (Array.isArray(a.answers)) {
+            answersList = a.answers.filter(Boolean);
+        } else if (a.answers && typeof a.answers === 'object') {
+            answersList = Object.entries(a.answers)
+                .filter(([key, val]) => !key.startsWith('_') && val && typeof val === 'object')
+                .map(([key, val]) => ({
+                    question_code: val.question_code || '',
+                    question_title: val.question_title || val.text || `Въпрос #${key}`,
+                    points: val.points
+                }));
+        }
         const checklistHtml = answersList.length > 0 ? `
             <details style="margin-top:6px;">
                 <summary style="cursor:pointer; font-size:0.8em; font-weight:700; color:#4338ca;">📋 Виж чек-листа (${answersList.length} въпроса)</summary>

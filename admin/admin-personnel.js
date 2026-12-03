@@ -274,7 +274,7 @@ async function loadWorkerEquipmentProtocols() {
         const { data: protocols, error } = await client
             .from('equipment_protocols')
             .select('*')
-            .eq('worker_email', currentFolderEmail)
+            .ilike('worker_email', currentFolderEmail)
             .order('created_at', { ascending: false });
 
         if (error) {

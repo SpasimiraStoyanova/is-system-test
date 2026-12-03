@@ -1107,7 +1107,7 @@
       Object.keys(grouped).forEach(cat => {
         let banner = document.createElement('div');
         banner.className = 'category-banner';
-        banner.innerHTML = `<span>📌</span> ${cat}`;
+        banner.innerHTML = `<span>📌</span> ${escapeHtml(cat)}`;
         container.appendChild(banner);
 
         grouped[cat].forEach(q => {
@@ -1129,7 +1129,7 @@
 
           let existingAns = state.answers[q.id];
           let optionsHtml = criteriaList.map(opt => `
-            <div class="rubric-opt ${existingAns && existingAns.points === opt.points ? 'selected' : ''}" onclick="selectAnswer(${q.id}, ${opt.points}, '${escapeHtml(opt.text)}')">
+            <div class="rubric-opt ${existingAns && existingAns.points === opt.points ? 'selected' : ''}" data-qid="${q.id}" data-points="${opt.points}" data-text="${escapeHtml(opt.text)}" onclick="selectAnswerFromEl(this)">
               <div class="opt-pts">${opt.points}</div>
               <div class="opt-text">${escapeHtml(opt.text)}</div>
             </div>
@@ -1153,6 +1153,14 @@
       });
 
       updateScoreDisplay();
+    }
+
+    function selectAnswerFromEl(el) {
+      if (!el) return;
+      const questionId = Number(el.getAttribute('data-qid'));
+      const points = Number(el.getAttribute('data-points'));
+      const text = el.getAttribute('data-text') || '';
+      selectAnswer(questionId, points, text);
     }
 
     function selectAnswer(questionId, points, text) {
@@ -1352,7 +1360,11 @@
 
       activeQs.forEach(q => {
         if (state.answers[q.id]) {
-          activeAnswers[q.id] = state.answers[q.id];
+          activeAnswers[q.id] = {
+            ...state.answers[q.id],
+            question_code: q.question_code || '',
+            question_title: q.question_title || ''
+          };
           totalPts += (state.answers[q.id].points || 0);
         }
       });

@@ -670,7 +670,7 @@ window.openTerminalCalendarModal = async function() {
                         </div>
                         ${l.parts_replaced ? `<div style="font-size: 0.85em; color: #4338ca; font-weight: 700; margin-top: 2px;">📦 Сменени части: ${escapeHtml(l.parts_replaced)}</div>` : ''}
                         ${cleanNotes ? `<div style="font-size: 0.85em; color: #475569; margin-top: 2px;">${escapeHtml(cleanNotes)}</div>` : ''}
-                        ${photoUrl ? `<div style="margin-top: 4px;"><button type="button" onclick="previewTerminalMaintPhoto('${escapeHtml(photoUrl)}')" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 9px; border-radius: 6px; font-weight: 700; font-size: 0.82em; cursor: pointer;">📷 Виж снимката</button></div>` : ''}
+                        ${photoUrl ? `<div style="margin-top: 4px;"><button type="button" data-photo="${escapeHtml(photoUrl)}" onclick="previewTerminalMaintPhoto(this.getAttribute('data-photo'))" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 9px; border-radius: 6px; font-weight: 700; font-size: 0.82em; cursor: pointer;">📷 Виж снимката</button></div>` : ''}
                     </div>
                 `;
             }).join('');

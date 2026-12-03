@@ -54,8 +54,8 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
 
         // 4. БОМ структура и Номенклатура
         const [bomRes, nomRes] = await Promise.all([
-            client.from('bom').select('*'),
-            client.from('Номенклатура').select('*')
+            client.from('bom').select('*').limit(50000),
+            client.from('Номенклатура').select('*').limit(50000)
         ]);
         let bomData = bomRes.data || [];
         let nomData = nomRes.data || [];

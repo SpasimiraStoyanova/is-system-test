@@ -3022,7 +3022,7 @@ async function saveForm(e) {
                             "Операция": exactOp,
                             "Количество": defectsQty,
                             "Статус": "Брак",
-                            "Оператор": adminActor,
+                            "Оператор": `СИСТЕМА (Корекция наличност - Брак) — ${adminActor}`,
                             "Дата": new Date().toISOString()
                         };
                         await client.from('otcheti').insert([brakPayload]);
@@ -3237,17 +3237,22 @@ async function saveForm(e) {
                     throw new Error("Не е намерена маршрутна карта за този детайл. Не може да се определи последната операция!");
                 }
 
-                const { data: stockData, error: stockErr } = await client.from('inventory').select('*').eq('ID Детайл', detailID).eq('Операция', selectedOp);
+                const { data: stockData, error: stockErr } = await client.from('inventory').select('*').ilike('ID Детайл', String(detailID || '').trim());
                 if (stockErr) throw stockErr;
 
                 let availableStock = 0;
                 if (stockData && stockData.length > 0) {
-                    availableStock = parseFloat(stockData[0]['Количество'] !== undefined ? stockData[0]['Количество'] : stockData[0]['Наличност в цеха']) || 0;
+                    stockData.forEach(row => {
+                        const rowOp = String(row['Операция'] || '').trim().toLowerCase();
+                        if (rowOp === 'готов продукт') {
+                            availableStock += parseFloat(row['Количество'] !== undefined ? row['Количество'] : row['Наличност в цеха']) || 0;
+                        }
+                    });
                 }
 
                 if (availableStock < qtyToDeduct) {
                     Swal.close();
-                    throw new Error(`Няма достатъчно завършени бройки на последната операция (${selectedOp})! Налични: ${availableStock} бр., Опитвате да изпратите: ${qtyToDeduct} бр.`);
+                    throw new Error(`Няма достатъчно завършени бройки в Склад Детайли (Готов продукт / след ${selectedOp})! Налични: ${availableStock} бр., Опитвате да изпратите: ${qtyToDeduct} бр.`);
                 }
 
                 Swal.fire({ title: 'Изписване от склад...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });

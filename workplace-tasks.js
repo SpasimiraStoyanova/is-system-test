@@ -235,8 +235,8 @@ function populatePeriodSelectors() {
     const currentMonthNum = new Date().getMonth();
     const defaultMonthName = monthOrder[currentMonthNum] || 'Октомври';
 
-    yearSelect.innerHTML = years.map(y => `<option value="${y}" ${y === 2026 ? 'selected' : ''}>${y} г.</option>`).join('');
-    if (years.length === 0) yearSelect.innerHTML = `<option value="2026" selected>2026 г.</option>`;
+    yearSelect.innerHTML = years.map(y => `<option value="${y}" ${y === currentYear ? 'selected' : ''}>${y} г.</option>`).join('');
+    if (years.length === 0) yearSelect.innerHTML = `<option value="${currentYear}" selected>${currentYear} г.</option>`;
 
     let monthHtml = `<option value="ALL">-- Всички активни планове --</option>`;
     months.forEach(m => {

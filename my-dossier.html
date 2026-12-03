@@ -515,12 +515,13 @@
 
         if (error) throw error;
         if (data && data.length > 0) {
+          const validEmployees = data.filter(p => p && p['Имейл'] && String(p['Имейл']).trim() !== '');
           // Sort alphabetically by name or email
-          data.sort((a, b) => (a['Име'] || a['Имейл']).localeCompare(b['Име'] || b['Имейл']));
+          validEmployees.sort((a, b) => String(a['Име'] || a['Имейл'] || '').localeCompare(String(b['Име'] || b['Имейл'] || '')));
           select.innerHTML = '<option value="" disabled selected>Изберете вашето име / имейл...</option>';
-          data.forEach(p => {
+          validEmployees.forEach(p => {
             const opt = document.createElement('option');
-            opt.value = p['Имейл'].toLowerCase().trim();
+            opt.value = String(p['Имейл']).toLowerCase().trim();
             opt.textContent = `${p['Име'] ? p['Име'] + ' — ' : ''}${p['Имейл']}`;
             select.appendChild(opt);
           });
@@ -561,7 +562,7 @@
         const { data, error } = await portalClient
           .from('personal')
           .select('id, Имейл, Име, password')
-          .eq('Имейл', email)
+          .ilike('Имейл', email)
           .limit(1);
 
         if (error) throw error;
@@ -677,18 +678,23 @@
       let dateStr = latest.audit_date || (latest.created_at ? latest.created_at.split('T')[0] : '--');
       let answers = latest.answers || {};
 
-      let answersHtml = Object.keys(answers).map(qId => {
-        let ans = answers[qId];
-        return `
-          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:8px; text-align:left;">
-            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-              <span style="font-weight:700; color:#1e293b;">Въпрос #${qId}</span>
-              <strong style="color:${ans.points===4?'#10b981':'#f59e0b'};">${ans.points} / 4 т.</strong>
+      let answersHtml = Object.keys(answers)
+        .filter(qId => !qId.startsWith('_') && answers[qId] && typeof answers[qId] === 'object')
+        .map(qId => {
+          let ans = answers[qId];
+          let qLabel = (ans.question_code || ans.question_title)
+            ? `${ans.question_code ? ans.question_code + ' ' : ''}${ans.question_title || ''}`.trim()
+            : `Въпрос #${qId}`;
+          return `
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:8px; text-align:left;">
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="font-weight:700; color:#1e293b;">${qLabel}</span>
+                <strong style="color:${ans.points===4?'#10b981':'#f59e0b'};">${ans.points ?? '-'} / 4 т.</strong>
+              </div>
+              <div style="font-size:0.88em; color:#475569;">${ans.text || ''}</div>
             </div>
-            <div style="font-size:0.88em; color:#475569;">${ans.text || ''}</div>
-          </div>
-        `;
-      }).join('');
+          `;
+        }).join('');
 
       let priorAuditsHtml = '';
       if (user3sAudits.length > 1) {

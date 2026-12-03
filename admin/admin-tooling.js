@@ -776,7 +776,7 @@ window.deleteToolingRequest = async function(reqId) {
 window.syncMachinesFromRoutes = async function() {
     try {
         Swal.fire({ title: 'Проверка на машините...', didOpen: () => Swal.showLoading() });
-        const { data: routes, error: rErr } = await client.from('marshruti').select('Машина');
+        const { data: routes, error: rErr } = await client.from('marshruti').select('Машина').limit(100000);
         if (rErr) throw rErr;
 
         let routeMachines = new Set();

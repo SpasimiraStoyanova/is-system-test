@@ -222,14 +222,16 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
                 }
                 userProduction[name][key].qty += qty;
                 
-                if (row['Време Старт']) {
-                    let startStr = row['Време Старт'];
-                    if (!startStr.endsWith('Z')) startStr += 'Z';
-                    let start = new Date(startStr).getTime();
-                    
-                    let endStr = row['Дата'];
-                    if (!endStr.endsWith('Z')) endStr += 'Z';
-                    let end = new Date(endStr).getTime();
+                if (row['Време Старт'] && row['Дата']) {
+                    const normalizeIso = (val) => {
+                        let s = String(val || '').trim();
+                        if (s.includes('T') && !s.endsWith('Z') && !s.includes('+') && !s.slice(-6).includes('-')) {
+                            s += 'Z';
+                        }
+                        return s;
+                    };
+                    let start = new Date(normalizeIso(row['Време Старт'])).getTime();
+                    let end = new Date(normalizeIso(row['Дата'])).getTime();
                     
                     if (!isNaN(start) && !isNaN(end) && end > start) {
                         userProduction[name][key].durationMs += (end - start);

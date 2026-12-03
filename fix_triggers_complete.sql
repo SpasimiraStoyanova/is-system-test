@@ -5,6 +5,109 @@
 -- 3. Добавя липсващия AFTER UPDATE тригер при редакция на отчети в Админ панела
 -- ==============================================================================
 
+CREATE OR REPLACE FUNCTION public._resolve_otchet_op_info(
+    p_detail text,
+    p_op text,
+    p_is_proba boolean,
+    p_proba_id bigint,
+    OUT current_op_num numeric,
+    OUT prev_op text,
+    OUT is_last_op boolean
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    custom_routes_json jsonb := NULL;
+BEGIN
+    current_op_num := NULL;
+    prev_op := NULL;
+    is_last_op := false;
+
+    IF p_is_proba AND p_proba_id IS NOT NULL THEN
+        SELECT pc.custom_routes INTO custom_routes_json
+        FROM public.probi_components pc
+        WHERE pc.proba_id = p_proba_id
+          AND LOWER(TRIM(pc.part_code)) = p_detail
+          AND pc.is_new = true
+          AND pc.custom_routes IS NOT NULL
+          AND jsonb_typeof(pc.custom_routes) = 'array'
+          AND jsonb_array_length(pc.custom_routes) > 0
+        LIMIT 1;
+    END IF;
+
+    IF custom_routes_json IS NOT NULL THEN
+        WITH parsed_routes AS (
+            SELECT
+                CASE
+                    WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                    THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
+                    ELSE NULL
+                END AS op_num,
+                LOWER(TRIM(COALESCE(r->>'op_name', r->>'Име на операция', ''))) AS op_name
+            FROM jsonb_array_elements(custom_routes_json) AS r
+        )
+        SELECT MAX(op_num) INTO current_op_num
+        FROM parsed_routes
+        WHERE op_name = p_op;
+
+        WITH parsed_routes AS (
+            SELECT
+                CASE
+                    WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                    THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
+                    ELSE NULL
+                END AS op_num,
+                LOWER(TRIM(COALESCE(r->>'op_name', r->>'Име на операция', ''))) AS op_name
+            FROM jsonb_array_elements(custom_routes_json) AS r
+        )
+        SELECT op_name INTO prev_op
+        FROM parsed_routes
+        WHERE op_name != ''
+          AND (current_op_num IS NULL OR op_num < current_op_num)
+        ORDER BY op_num DESC NULLS LAST
+        LIMIT 1;
+
+        WITH parsed_routes AS (
+            SELECT
+                CASE
+                    WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                    THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
+                    ELSE NULL
+                END AS op_num
+            FROM jsonb_array_elements(custom_routes_json) AS r
+        )
+        SELECT NOT EXISTS (
+            SELECT 1 FROM parsed_routes
+            WHERE current_op_num IS NOT NULL AND op_num > current_op_num
+        ) INTO is_last_op;
+
+        RETURN;
+    END IF;
+
+    -- Стандартни маршрути от public.marshruti
+    SELECT CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) INTO current_op_num
+    FROM public.marshruti
+    WHERE LOWER(TRIM("Код на детайла")) = p_detail AND LOWER(TRIM("Име на операция")) = p_op
+    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
+    LIMIT 1;
+
+    SELECT LOWER(TRIM("Име на операция")) INTO prev_op
+    FROM public.marshruti
+    WHERE LOWER(TRIM("Код на детайла")) = p_detail
+      AND (current_op_num IS NULL OR CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) < current_op_num)
+    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
+    LIMIT 1;
+
+    SELECT NOT EXISTS (
+        SELECT 1 FROM public.marshruti
+        WHERE LOWER(TRIM("Код на детайла")) = p_detail
+          AND (current_op_num IS NOT NULL AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) > current_op_num)
+    ) INTO is_last_op;
+END;
+$$;
+
+
 CREATE OR REPLACE FUNCTION public._apply_otchet_inventory_effect(p_row public.otcheti)
 RETURNS void
 LANGUAGE plpgsql
@@ -21,7 +124,11 @@ DECLARE
     is_last_op boolean := false;
     current_op_num numeric;
     is_proba boolean := (COALESCE(p_row."ID План", '') ILIKE 'PROBA_%');
-    p_id bigint := CASE WHEN is_proba THEN CAST(NULLIF(SUBSTRING(p_row."ID План" FROM 7), '') AS bigint) ELSE NULL END;
+    p_id bigint := CASE
+        WHEN is_proba AND SUBSTRING(p_row."ID План" FROM 7) ~ '^[0-9]+$'
+        THEN CAST(SUBSTRING(p_row."ID План" FROM 7) AS bigint)
+        ELSE NULL
+    END;
     is_material boolean := false;
 BEGIN
     IF new_qty = 0 THEN RETURN; END IF;
@@ -60,27 +167,10 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Намираме номера на текущата операция
-    SELECT CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) INTO current_op_num
-    FROM public.marshruti
-    WHERE LOWER(TRIM("Код на детайла")) = new_detail AND LOWER(TRIM("Име на операция")) = new_op
-    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
-    LIMIT 1;
-
-    -- Намиране на предишната операция от marshruti
-    SELECT LOWER(TRIM("Име на операция")) INTO prev_op
-    FROM public.marshruti
-    WHERE LOWER(TRIM("Код на детайла")) = new_detail
-      AND (current_op_num IS NULL OR CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) < current_op_num)
-    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
-    LIMIT 1;
-
-    -- Проверка дали е последна операция
-    SELECT NOT EXISTS (
-        SELECT 1 FROM public.marshruti
-        WHERE LOWER(TRIM("Код на детайла")) = new_detail
-          AND (current_op_num IS NOT NULL AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) > current_op_num)
-    ) INTO is_last_op;
+    -- Намираме номера на текущата, предходната и дали е последна операция (marshruti или custom_routes за нови проби)
+    SELECT op_info.current_op_num, op_info.prev_op, op_info.is_last_op
+    INTO current_op_num, prev_op, is_last_op
+    FROM public._resolve_otchet_op_info(new_detail, new_op, is_proba, p_id) AS op_info;
 
     IF new_operator NOT ILIKE '%СИСТЕМА%' THEN
         -- СТЪПКА 1: Вадим от предходна операция по маршрут (ако има такава)
@@ -247,7 +337,11 @@ DECLARE
     is_last_op boolean := false;
     current_op_num numeric;
     is_proba boolean := (COALESCE(p_row."ID План", '') ILIKE 'PROBA_%');
-    p_id bigint := CASE WHEN is_proba THEN CAST(NULLIF(SUBSTRING(p_row."ID План" FROM 7), '') AS bigint) ELSE NULL END;
+    p_id bigint := CASE
+        WHEN is_proba AND SUBSTRING(p_row."ID План" FROM 7) ~ '^[0-9]+$'
+        THEN CAST(SUBSTRING(p_row."ID План" FROM 7) AS bigint)
+        ELSE NULL
+    END;
     is_material boolean := false;
 BEGIN
     IF old_qty = 0 THEN RETURN; END IF;
@@ -288,24 +382,9 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) INTO current_op_num
-    FROM public.marshruti
-    WHERE LOWER(TRIM("Код на детайла")) = old_detail AND LOWER(TRIM("Име на операция")) = old_op
-    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
-    LIMIT 1;
-
-    SELECT LOWER(TRIM("Име на операция")) INTO prev_op
-    FROM public.marshruti
-    WHERE LOWER(TRIM("Код на детайла")) = old_detail
-      AND (current_op_num IS NULL OR CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) < current_op_num)
-    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
-    LIMIT 1;
-
-    SELECT NOT EXISTS (
-        SELECT 1 FROM public.marshruti
-        WHERE LOWER(TRIM("Код на детайла")) = old_detail
-          AND (current_op_num IS NOT NULL AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) > current_op_num)
-    ) INTO is_last_op;
+    SELECT op_info.current_op_num, op_info.prev_op, op_info.is_last_op
+    INTO current_op_num, prev_op, is_last_op
+    FROM public._resolve_otchet_op_info(old_detail, old_op, is_proba, p_id) AS op_info;
 
     -- Вадим обратно от текущата операция (работи и за СИСТЕМА (Експедиция) с отрицателно old_qty и СИСТЕМА (Спасен) полуфабрикат)
     IF old_status = 'отчетено' THEN

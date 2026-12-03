@@ -577,7 +577,7 @@ window.checkPendingEquipmentProtocols = async function() {
         const { data, error } = await client
             .from('equipment_protocols')
             .select('*')
-            .eq('worker_email', email)
+            .ilike('worker_email', email)
             .eq('status', 'Чака подпис')
             .order('created_at', { ascending: false });
 
@@ -802,7 +802,7 @@ window.loadTermEquipmentProtocols = async function(email) {
         const { data, error } = await client
             .from('equipment_protocols')
             .select('*')
-            .eq('worker_email', email)
+            .ilike('worker_email', email)
             .order('created_at', { ascending: false });
 
         if (error) throw error;

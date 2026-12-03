@@ -2756,7 +2756,7 @@ window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encRe
         machine = taskObj.machine;
     }
     const operator = (typeof currentOperator !== 'undefined' && currentOperator) ? currentOperator : 'Оператор';
-    const email = (typeof currentOperatorEmail !== 'undefined' && currentOperatorEmail) ? currentOperatorEmail : operator;
+    const email = (typeof currentEmail !== 'undefined' && currentEmail) ? currentEmail : (localStorage.getItem('mes_email') || operator);
 
     const upstream = findUpstreamTargetForBlockedTask(taskObj, partName, opName, reasons);
 
