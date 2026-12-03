@@ -4352,14 +4352,29 @@ window.openMaterialDossier = async function (materialCode) {
         if (isManufacturedPart) {
             modalTitle = `📜 Картон на детайл / полуфабрикат: ${cleanCode}`;
             const parentCodes = whereUsed.map(w => w.code);
+            const fetchSafeByList = async (table, col, list, orderCol = null, limitN = 400) => {
+                if (!list || list.length === 0) return { data: [] };
+                const specialRe = /["'(),#\\]/;
+                const safeVals = list.filter(v => !specialRe.test(String(v)));
+                const specialVals = list.filter(v => specialRe.test(String(v)));
+                const reqs = [];
+                if (safeVals.length > 0) {
+                    let q = client.from(table).select('*').in(col, safeVals);
+                    if (orderCol) q = q.order(orderCol, { ascending: false });
+                    reqs.push(q.limit(limitN));
+                }
+                specialVals.forEach(sv => {
+                    let q = client.from(table).select('*').eq(col, sv);
+                    if (orderCol) q = q.order(orderCol, { ascending: false });
+                    reqs.push(q.limit(limitN));
+                });
+                const resArr = await Promise.all(reqs);
+                return { data: resArr.flatMap(r => (r && r.data) ? r.data : []) };
+            };
             const [selfOtchRes, parentOtchRes, parentRoutesRes] = await Promise.all([
                 client.from('otcheti').select('*').ilike('ID Детайл', cleanCode).order('Дата', { ascending: false }).limit(200),
-                parentCodes.length > 0
-                    ? client.from('otcheti').select('*').in('ID Детайл', parentCodes).order('Дата', { ascending: false }).limit(400)
-                    : Promise.resolve({ data: [] }),
-                parentCodes.length > 0
-                    ? client.from('marshruti').select('*').in('Код на детайла', parentCodes)
-                    : Promise.resolve({ data: [] })
+                fetchSafeByList('otcheti', 'ID Детайл', parentCodes, 'Дата', 400),
+                fetchSafeByList('marshruti', 'Код на детайла', parentCodes, null, 1000)
             ]);
 
             const selfOtcheti = selfOtchRes.data || [];

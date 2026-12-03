@@ -141,11 +141,17 @@ window.addEventListener('DOMContentLoaded', () => {
 
 async function fetchInBatches(table, select, col, values, chunkSize = 25) {
     if (!values || values.length === 0) return [];
+    const specialRe = /["'(),#\\]/;
+    const uniqueVals = Array.from(new Set(values.map(v => String(v || '')).filter(Boolean)));
+    const safeValues = uniqueVals.filter(v => !specialRe.test(v));
+    const specialValues = uniqueVals.filter(v => specialRe.test(v));
+
     let chunks = [];
-    for (let i = 0; i < values.length; i += chunkSize) {
-        chunks.push(values.slice(i, i + chunkSize));
+    for (let i = 0; i < safeValues.length; i += chunkSize) {
+        chunks.push(safeValues.slice(i, i + chunkSize));
     }
-    const chunkResults = await Promise.all(chunks.map(async (chunk) => {
+
+    const safePromises = chunks.map(async (chunk) => {
         try {
             let rows = [];
             let sr = 0;
@@ -165,7 +171,31 @@ async function fetchInBatches(table, select, col, values, chunkSize = 25) {
             console.warn(`fetchInBatches exception (${table}):`, e);
             return [];
         }
-    }));
+    });
+
+    const specialPromises = specialValues.map(async (val) => {
+        try {
+            let rows = [];
+            let sr = 0;
+            while (true) {
+                let { data, error } = await client.from(table).select(select).eq(col, val).range(sr, sr + 999);
+                if (error) {
+                    console.warn(`fetchInBatches eq error (${table}, ${val}):`, error);
+                    break;
+                }
+                if (!data || data.length === 0) break;
+                rows.push(...data);
+                if (data.length < 1000) break;
+                sr += 1000;
+            }
+            return rows;
+        } catch (e) {
+            console.warn(`fetchInBatches eq exception (${table}, ${val}):`, e);
+            return [];
+        }
+    });
+
+    const chunkResults = await Promise.all([...safePromises, ...specialPromises]);
     return chunkResults.flat();
 }
 
@@ -387,18 +417,35 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
     globalAllData.parentOtcheti = [];
     globalAllData.parentRoutes = {};
 
-    // Събираме всички алиаси (код и вътрешно име) за родителите
+    // Събираме всички алиаси (код и вътрешно име) за родителите и ги свързваме към каноничното име в BOM
     let parentNamesUnique = [...new Set(globalAllData.parentsBOM.map(b => String(b['ID Родител'] || '').trim()).filter(Boolean))];
-    let pNormsSet = new Set(parentNamesUnique.map(p => normalizePartCode(p)));
+    let pNormsSet = new Set();
+    let parentAliasMap = {};
     let parentAliasesSet = new Set();
     parentNamesUnique.forEach(p => {
+        let canonicalNorm = normalizePartCode(p);
+        if (canonicalNorm) {
+            pNormsSet.add(canonicalNorm);
+            parentAliasMap[canonicalNorm] = canonicalNorm;
+        }
         parentAliasesSet.add(p);
-        let pNom = nomMap[normalizePartCode(p)];
+        let pNom = nomMap[canonicalNorm];
         if (pNom) {
-            if (pNom['ID Детайл']) parentAliasesSet.add(String(pNom['ID Детайл']).trim());
-            if (pNom['Вътрешно име']) parentAliasesSet.add(String(pNom['Вътрешно име']).trim());
+            if (pNom['ID Детайл']) {
+                let idStr = String(pNom['ID Детайл']).trim();
+                let idNorm = normalizePartCode(idStr);
+                parentAliasesSet.add(idStr);
+                if (idNorm) { pNormsSet.add(idNorm); parentAliasMap[idNorm] = canonicalNorm; }
+            }
+            if (pNom['Вътрешно име']) {
+                let intStr = String(pNom['Вътрешно име']).trim();
+                let intNorm = normalizePartCode(intStr);
+                parentAliasesSet.add(intStr);
+                if (intNorm) { pNormsSet.add(intNorm); parentAliasMap[intNorm] = canonicalNorm; }
+            }
         }
     });
+    globalAllData.parentAliasMap = parentAliasMap;
     let parentQueryIds = Array.from(parentAliasesSet);
 
     // 5. Паралелно извличане на маршрути, отчети, родители, склад, одити и ревизии
@@ -452,7 +499,8 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
     // 4) Маршрути и отчети на родителите
     if (globalAllData.parentsBOM.length > 0) {
         (pRoutesRes || []).forEach(r => {
-            let pN = normalizePartCode(r['Код на детайла']);
+            let rawPN = normalizePartCode(r['Код на детайла']);
+            let pN = (globalAllData.parentAliasMap && globalAllData.parentAliasMap[rawPN]) || rawPN;
             if (!globalAllData.parentRoutes[pN]) globalAllData.parentRoutes[pN] = [];
             globalAllData.parentRoutes[pN].push(r);
         });
@@ -779,7 +827,8 @@ function classifyTraceAuditLog(log) {
             let tDiff = Math.abs(parseSafeTs(pr['Дата']) - logTs);
             if (tDiff >= 600000) return;
 
-            let prNorm = normalizePartCode(pr['ID Детайл']);
+            let rawPrNorm = normalizePartCode(pr['ID Детайл']);
+            let prNorm = (globalAllData.parentAliasMap && globalAllData.parentAliasMap[rawPrNorm]) || rawPrNorm;
             let bomLink = (globalAllData.parentsBOM || []).find(b => normalizePartCode(b['ID Родител']) === prNorm);
             let mult = bomLink ? (parseFloat(String(bomLink['Количество'] || '1').replace(',', '.')) || 1) : 1;
             let prQty = parseFloat(pr['Количество']) || 0;
@@ -1138,7 +1187,8 @@ async function renderVSM(dateKey) {
             let dTs = parseSafeTs(r['Дата']);
             let st = String(r['Статус'] || '').trim().toLowerCase();
             if (st === 'отчетено' || st === 'завършено' || st === 'брак') {
-                let pName = normalizePartCode(r['ID Детайл']);
+                let rawPName = normalizePartCode(r['ID Детайл']);
+                let pName = (globalAllData.parentAliasMap && globalAllData.parentAliasMap[rawPName]) || rawPName;
                 let op = String(r['Операция'] || 'Без оп.').trim().toUpperCase();
                 let q = Math.abs(parseFloat(r['Количество']) || 0);
                 let isPr = isProbaOtchet(r);
