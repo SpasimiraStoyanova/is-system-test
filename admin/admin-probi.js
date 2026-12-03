@@ -496,12 +496,14 @@ async function openProbiConstructorModal(probaId) {
                         routesDesc = `<span style="color:#64748b;">от маршрутна карта</span>`;
                     }
 
+                    const safePartCodeHtml = String(c.part_code || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+                    const safePartCodeUri = encodeURIComponent(c.part_code || '').replace(/'/g, '%27');
                     compsRowsHtml += `
                         <tr style="border-bottom:1px solid #f1f5f9; ${rowBg}">
                             <td style="padding:8px 8px; font-weight:700; color:#1e293b;">
                                 <div style="display:flex; align-items:center; padding-left:${indent}px;">
                                     ${treePrefix}
-                                    <span style="font-size:0.92rem;">${c.part_code}</span>
+                                    <span style="font-size:0.92rem;">${safePartCodeHtml}</span>
                                     ${newBadge}
                                 </div>
                             </td>
@@ -513,7 +515,7 @@ async function openProbiConstructorModal(probaId) {
                             <td style="padding:8px 6px; font-size:0.78rem; color:#475569;">${routesDesc}</td>
                             <td style="padding:8px 6px; text-align:center;">
                                 <div style="display:flex; gap:6px; justify-content:center; align-items:center;">
-                                    <button type="button" onclick="openAddSubComponentDialog(${c.id}, '${c.part_code.replace(/'/g, "\\'")}', ${probaId})" 
+                                    <button type="button" onclick="openAddSubComponentDialog(${c.id}, decodeURIComponent('${safePartCodeUri}'), ${probaId})" 
                                         style="background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe; border-radius:4px; font-size:0.72rem; font-weight:800; padding:3px 6px; cursor:pointer;" 
                                         title="Добави под-детайл към този възел">↳ ➕ Под-детайл</button>
                                     <button type="button" onclick="removeCompFromProba(${c.id}, ${probaId})" style="background:none; border:none; cursor:pointer; color:#ef4444; font-size:1.05rem;" title="Премахни">🗑️</button>
@@ -628,13 +630,16 @@ function filterNomSearch(query) {
 
     box.innerHTML = matches.map(n => {
         let code = String(n['ID Детайл']).trim();
-        let type = n['Тип'] ? `<span style="color:#64748b; font-size:0.75rem;">[${n['Тип']}]</span>` : '';
+        let safeCodeHtml = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        let safeCodeUri = encodeURIComponent(code).replace(/'/g, '%27');
+        let typeStr = n['Тип'] ? String(n['Тип']).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;') : '';
+        let type = typeStr ? `<span style="color:#64748b; font-size:0.75rem;">[${typeStr}]</span>` : '';
         return `
             <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 8px; border-bottom:1px solid #f1f5f9;">
                 <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:180px;">
-                    <b style="color:#1e293b; font-size:0.85rem;">${code}</b> ${type}
+                    <b style="color:#1e293b; font-size:0.85rem;">${safeCodeHtml}</b> ${type}
                 </div>
-                <button type="button" onclick="addExistingPartToProba('${code.replace(/'/g, "\\'")}', null)" 
+                <button type="button" onclick="addExistingPartToProba(decodeURIComponent('${safeCodeUri}'), null)" 
                     style="padding:3px 8px; background:#e0e7ff; color:#4338ca; border:1px solid #c7d2fe; border-radius:5px; font-weight:800; font-size:0.78rem; cursor:pointer;">
                     ➕ Добави
                 </button>
@@ -680,9 +685,12 @@ async function addExistingPartToProba(partCode, parentPartCode = null) {
 
 // --- ADD SUB-COMPONENT MODAL ---
 async function openAddSubComponentDialog(parentCompId, parentPartCode, probaId) {
+    const safeParentDisplay = String(parentPartCode || '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const { value: choice } = await Swal.fire({
         title: `↳ Добави под-детайл към:`,
-        html: `<b style="color:#6d28d9; font-size:1.1rem;">${parentPartCode}</b><br><br>Какъв детайл искате да закачите?`,
+        html: `<b style="color:#6d28d9; font-size:1.1rem;">${safeParentDisplay}</b><br><br>Какъв детайл искате да закачите?`,
         icon: 'question',
         showCancelButton: true,
         showDenyButton: true,
