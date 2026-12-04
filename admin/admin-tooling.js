@@ -6,6 +6,61 @@ let globalToolingRequests = [];
 let toolingReqPollInterval = null;
 let lastKnownToolingCount = -1;
 
+function formatToolingLocalYmd(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function parseToolingLocalNoon(dateStr) {
+    const parts = String(dateStr || '').split('-');
+    if (parts.length === 3) {
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        const d = parseInt(parts[2], 10);
+        if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
+            return new Date(y, m - 1, d, 12, 0, 0);
+        }
+    }
+    const fallback = new Date();
+    fallback.setHours(12, 0, 0, 0);
+    return fallback;
+}
+
+async function fetchAllToolingRows(tableName, selectCols = '*') {
+    if (selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(tableName);
+    }
+    const all = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        const { data, error } = await client.from(tableName).select(selectCols).range(from, from + step - 1);
+        if (error) throw error;
+        if (data && data.length > 0) all.push(...data);
+        if (!data || data.length < step) break;
+        from += step;
+    }
+    return all;
+}
+
+async function findToolingInventoryByItem(toolItem) {
+    const cleanTool = String(toolItem || '').split(' - ')[0].trim();
+    if (!cleanTool) return null;
+    const { data: byCode } = await client.from('tooling_inventory')
+        .select('*')
+        .ilike('item_code', `%${cleanTool}%`)
+        .limit(1);
+    if (byCode && byCode.length > 0) return byCode[0];
+    const { data: byName } = await client.from('tooling_inventory')
+        .select('*')
+        .ilike('name', `%${cleanTool}%`)
+        .limit(1);
+    return (byName && byName.length > 0) ? byName[0] : null;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     initToolingRequests();
 });
@@ -374,6 +429,9 @@ function renderToolingRequestsTable() {
 
 // 1. Модал за поръчка на екипировка (с имейл към доставчик и автоматично обновяване на статуса в склада)
 window.openToolingOrderModal = async function(reqId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const req = globalToolingRequests.find(r => r.id === reqId);
     if (!req) return;
 
@@ -401,14 +459,9 @@ window.openToolingOrderModal = async function(reqId) {
     }
 
     try {
-        const cleanTool = (req.tool_item || '').split(' - ')[0].trim();
-        const { data: invList } = await client.from('tooling_inventory')
-            .select('*')
-            .or(`item_code.ilike.%${cleanTool}%,name.ilike.%${cleanTool}%`)
-            .limit(1);
+        const item = await findToolingInventoryByItem(req.tool_item);
 
-        if (invList && invList.length > 0) {
-            const item = invList[0];
+        if (item) {
             invItemId = item.id;
             defaultSupplier = item.supplier || '';
             currentStock = parseFloat(item.quantity) || 0;
@@ -600,6 +653,9 @@ window.prepareToolingEmailDraft = function(toolItem, workstation) {
 
 // 2. Модал за заприходяване на доставена екипировка (както Склад Материали!)
 window.openToolingReceiveModal = async function(reqId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const req = globalToolingRequests.find(r => r.id === reqId);
     if (!req) return;
 
@@ -611,12 +667,7 @@ window.openToolingReceiveModal = async function(reqId) {
 
     let invItem = null;
     try {
-        const cleanTool = (req.tool_item || '').split(' - ')[0].trim();
-        const { data: invList } = await client.from('tooling_inventory')
-            .select('*')
-            .or(`item_code.ilike.%${cleanTool}%,name.ilike.%${cleanTool}%`)
-            .limit(1);
-        if (invList && invList.length > 0) invItem = invList[0];
+        invItem = await findToolingInventoryByItem(req.tool_item);
     } catch(e) {}
 
     const currentStock = invItem ? (parseFloat(invItem.quantity) || 0) : 0;
@@ -732,6 +783,9 @@ window.openToolingReceiveModal = async function(reqId) {
 };
 
 window.updateToolingReqStatus = async function(reqId, newStatus) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
         const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администратор');
         const { error } = await client
@@ -752,6 +806,9 @@ window.updateToolingReqStatus = async function(reqId, newStatus) {
 };
 
 window.deleteToolingRequest = async function(reqId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const res = await Swal.fire({
         title: 'Изтриване на заявка?',
         icon: 'question',
@@ -774,10 +831,12 @@ window.deleteToolingRequest = async function(reqId) {
 
 // Функция за автоматично синхронизиране на машини от Маршрутните карти в factory_machines
 window.syncMachinesFromRoutes = async function() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
         Swal.fire({ title: 'Проверка на машините...', didOpen: () => Swal.showLoading() });
-        const { data: routes, error: rErr } = await client.from('marshruti').select('Машина').limit(100000);
-        if (rErr) throw rErr;
+        const routes = await fetchAllToolingRows('marshruti', 'Машина');
 
         let routeMachines = new Set();
         (routes || []).forEach(r => {
@@ -785,8 +844,12 @@ window.syncMachinesFromRoutes = async function() {
             if (m) routeMachines.add(m);
         });
 
-        const { data: existing, error: eErr } = await client.from('factory_machines').select('name');
-        if (eErr && !eErr.message.includes('relation')) throw eErr;
+        let existing = [];
+        try {
+            existing = await fetchAllToolingRows('factory_machines', 'name');
+        } catch (eErr) {
+            if (!eErr.message || !eErr.message.includes('relation')) throw eErr;
+        }
 
         let existingNames = new Set((existing || []).map(e => e.name));
         let toInsert = [];
@@ -830,13 +893,17 @@ window.syncMachinesFromRoutes = async function() {
 
 // Функция за отваряне на формуляр за ново замерване на измервателен уред
 window.openToolCalibrationModal = function(toolId, toolCode, toolName) {
-    const todayStr = new Date().toISOString().split('T')[0];
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
+    const todayStr = formatToolingLocalYmd(new Date());
     const defaultChecker = localStorage.getItem('last_admin_email') || 'БТК / Метролог';
 
     // Изчисляване на 6 месеца напред по подразбиране
     const d = new Date();
+    d.setHours(12, 0, 0, 0);
     d.setMonth(d.getMonth() + 6);
-    const defaultValidStr = d.toISOString().split('T')[0];
+    const defaultValidStr = formatToolingLocalYmd(d);
 
     Swal.fire({
         title: `📏 Замерване на уред: ${escapeHtml(toolCode)}`,
@@ -1006,7 +1073,8 @@ window.openToolCalibrationModal = function(toolId, toolCode, toolName) {
                 let q = client.from('factory_tools').update(updatePayload);
                 if (toolId) q = q.eq('id', toolId);
                 else q = q.eq('tool_code', toolCode);
-                await q;
+                const { error: updToolErr } = await q;
+                if (updToolErr) throw updToolErr;
 
                 if (window.invalidateAdminCache) window.invalidateAdminCache();
                 if (window.switchTab) switchTab(currentTab, true);
@@ -1033,10 +1101,12 @@ window.openToolCalibrationModal = function(toolId, toolCode, toolName) {
 // Помощни функции за динамичните редове в модала за замерване
 window.updateCalibDueDate = function(months) {
     const checkDateInp = document.getElementById('calibDate');
-    const baseDate = checkDateInp && checkDateInp.value ? new Date(checkDateInp.value) : new Date();
-    baseDate.setMonth(baseDate.getMonth() + parseInt(months));
+    const baseDate = (checkDateInp && checkDateInp.value)
+        ? parseToolingLocalNoon(checkDateInp.value)
+        : parseToolingLocalNoon(formatToolingLocalYmd(new Date()));
+    baseDate.setMonth(baseDate.getMonth() + parseInt(months, 10));
     const targetInp = document.getElementById('calibValidUntil');
-    if (targetInp) targetInp.value = baseDate.toISOString().split('T')[0];
+    if (targetInp) targetInp.value = formatToolingLocalYmd(baseDate);
 };
 
 window.addCalibPointRow = function() {
@@ -1191,6 +1261,9 @@ window.openToolCalibrationHistoryModal = async function(toolCode, toolName) {
 // ==============================================================================
 
 window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     Swal.fire({ title: 'Зареждане на служителите...', didOpen: () => Swal.showLoading() });
     
     const curYear = new Date().getFullYear();
@@ -1221,7 +1294,7 @@ window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null
         const isSel = (cleanPreselected && w['Имейл'] && w['Имейл'].toLowerCase().trim() === cleanPreselected) ? 'selected' : '';
         return `<option value="${escapeHtml(w['Имейл'])}" data-name="${escapeHtml(w['Име'])}" ${isSel}>${escapeHtml(w['Име'])} (${escapeHtml(w['Имейл'])})</option>`;
     }).join('');
-    const today = new Date().toISOString().split('T')[0];
+    const today = formatToolingLocalYmd(new Date());
     const defaultHandedBy = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администрация');
     let maxSeq = 0;
     const seqRegex = new RegExp(`^ППП-${curYear}-(\\d+)$`);
@@ -1449,6 +1522,9 @@ window.openEquipmentProtocolViewModal = async function(protocolId) {
 
         const signedDateStr = data.signed_at ? new Date(data.signed_at).toLocaleString('bg-BG') : 'Още не е подписан';
 
+        const isViewer = typeof window.isViewerMode === 'function' && window.isViewerMode();
+        const canReturn = data.status === 'Приет' && !isViewer;
+
         Swal.fire({
             title: `📋 Протокол ${escapeHtml(data.protocol_number)}`,
             width: 700,
@@ -1484,19 +1560,27 @@ window.openEquipmentProtocolViewModal = async function(protocolId) {
                     ${data.notes ? `<div style="font-size: 0.85em; color: #64748b; font-style: italic;">Бележка: ${escapeHtml(data.notes)}</div>` : ''}
                 </div>
             `,
-            showCancelButton: data.status === 'Приет',
+            showCancelButton: canReturn,
             cancelButtonText: 'Затвори',
-            confirmButtonText: (data.status === 'Приет') ? '🔄 Отбележи като върнати в склада' : 'Затвори',
-            confirmButtonColor: (data.status === 'Приет') ? '#2563eb' : '#64748b'
+            confirmButtonText: canReturn ? '🔄 Отбележи като върнати в склада' : 'Затвори',
+            confirmButtonColor: canReturn ? '#2563eb' : '#64748b'
         }).then(async (res) => {
-            if (res.isConfirmed && data.status === 'Приет') {
-                await client.from('equipment_protocols').update({
-                    status: 'Върнат',
-                    return_date: new Date().toISOString()
-                }).eq('id', protocolId);
-                if (window.invalidateAdminCache) window.invalidateAdminCache();
-                if (window.switchTab) switchTab(currentTab, true);
-                Swal.fire({ icon: 'success', title: 'Оборудването е отбелязано като върнато в склада!', timer: 2000, showConfirmButton: false });
+            if (res.isConfirmed && canReturn) {
+                if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+                    return window.showViewerReadOnlyAlert();
+                }
+                try {
+                    const { error: retErr } = await client.from('equipment_protocols').update({
+                        status: 'Върнат',
+                        return_date: new Date().toISOString()
+                    }).eq('id', protocolId);
+                    if (retErr) throw retErr;
+                    if (window.invalidateAdminCache) window.invalidateAdminCache();
+                    if (window.switchTab) switchTab(currentTab, true);
+                    Swal.fire({ icon: 'success', title: 'Оборудването е отбелязано като върнато в склада!', timer: 2000, showConfirmButton: false });
+                } catch (retEx) {
+                    Swal.fire('Грешка', retEx.message, 'error');
+                }
             }
         });
     } catch(err) {

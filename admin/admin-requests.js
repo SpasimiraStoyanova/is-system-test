@@ -16,12 +16,56 @@ function normalizeReqStr(str) {
 }
 
 function escapeReqHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function setRequestsGlobalAlertSub(html) {
+    const banner = document.getElementById('adminGlobalAlertBanner');
+    if (!banner) return;
+    const subIds = ['alertSub_requests', 'alertSub_calendar', 'alertSub_rooms'];
+    subIds.forEach(id => {
+        if (!document.getElementById(id)) {
+            const div = document.createElement('div');
+            div.id = id;
+            div.style.display = 'none';
+            banner.appendChild(div);
+        }
+    });
+    const target = document.getElementById('alertSub_requests');
+    if (target) {
+        target.innerHTML = html || '';
+        const hasContent = Boolean(html && html.trim());
+        target.style.display = hasContent ? 'block' : 'none';
+        target.style.marginBottom = hasContent ? '8px' : '0';
+    }
+    const anyVisible = subIds.some(id => {
+        const el = document.getElementById(id);
+        return el && el.innerHTML.trim() !== '';
+    });
+    banner.style.display = anyVisible ? 'block' : 'none';
+}
+
+async function isAdminSessionActiveForRequests() {
+    if (typeof client === 'undefined' || !client) return false;
+    const appContent = document.getElementById('appContent');
+    const isUiVisible = !!(appContent && appContent.style.display !== 'none');
+    if (typeof currentAdminUser !== 'undefined' && currentAdminUser) return true;
+    if (isUiVisible) return true;
+    if (client.auth && typeof client.auth.getSession === 'function') {
+        try {
+            const { data } = await client.auth.getSession();
+            return !!(data && data.session && data.session.user);
+        } catch (e) {
+            return false;
+        }
+    }
+    return false;
 }
 
 function formatReqTimeBg(isoStr) {
@@ -123,11 +167,11 @@ function showAdminRequestToast(req) {
     try {
         const tObj = JSON.parse(req.notes || '{}');
         if (tObj.target_machine) {
-            targetInfo = `👉 Насочено към: <b>${tObj.target_machine}</b> (${tObj.target_op_name || ''})`;
+            targetInfo = `👉 Насочено към: <b>${escapeReqHtml(tObj.target_machine)}</b> (${escapeReqHtml(tObj.target_op_name || '')})`;
         }
     } catch(e) {}
     if (!targetInfo && req.target_machine) {
-        targetInfo = `👉 Насочено към: <b>${req.target_machine}</b>`;
+        targetInfo = `👉 Насочено към: <b>${escapeReqHtml(req.target_machine)}</b>`;
     }
 
     const toast = document.createElement('div');
@@ -146,39 +190,39 @@ function showAdminRequestToast(req) {
             badgeTitle = '🔍 ЕКСПРЕСНА РЕВИЗИЯ (ДЕФИЦИТ)';
             detailHtml = `
                 <div style="font-size:0.88em; color:#1e293b; font-weight:700;">
-                    <b>${req.operator || 'Оператор'}</b> отчете <b>${parsedObj.reported_qty} бр.</b> за <span style="color:#0284c7;">${req.part_name}</span> (Оп. ${parsedObj.reported_by_op_num || ''})!
+                    <b>${escapeReqHtml(req.operator || 'Оператор')}</b> отчете <b>${escapeReqHtml(parsedObj.reported_qty)} бр.</b> за <span style="color:#0284c7;">${escapeReqHtml(req.part_name)}</span> (Оп. ${escapeReqHtml(parsedObj.reported_by_op_num || '')})!
                 </div>
                 <div style="font-size:0.82em; color:#854d0e; background:#fefce8; padding:4px 8px; border-radius:6px; border:1px solid #fef08a;">
-                    🔍 Стартирана експресна ревизия на <b>Оп. ${parsedObj.upstream_op_num || ''} (${parsedObj.upstream_machine || ''})</b> за <b>${parsedObj.missing_qty} бр.</b> Очаква се потвърждение на наличността.
+                    🔍 Стартирана експресна ревизия на <b>Оп. ${escapeReqHtml(parsedObj.upstream_op_num || '')} (${escapeReqHtml(parsedObj.upstream_machine || '')})</b> за <b>${escapeReqHtml(parsedObj.missing_qty)} бр.</b> Очаква се потвърждение на наличността.
                 </div>
             `;
         } else if (parsedObj.phase === 'reconciliation_cascade') {
             badgeTitle = '🔄 ДООТЧИТАНЕ ПО КАСКАДА';
             detailHtml = `
                 <div style="font-size:0.88em; color:#1e293b; font-weight:700;">
-                    Детайл: <span style="color:#0284c7;">${req.part_name}</span> (липсват <b>${parsedObj.missing_qty} бр.</b>)
+                    Детайл: <span style="color:#0284c7;">${escapeReqHtml(req.part_name)}</span> (липсват <b>${escapeReqHtml(parsedObj.missing_qty)} бр.</b>)
                 </div>
                 <div style="font-size:0.82em; color:#166534; background:#f0fdf4; padding:4px 8px; border-radius:6px; border:1px solid #bbf7d0;">
-                    👉 Оп. ${parsedObj.upstream_op_num || ''} ${formatTransitAuditSummary(parsedObj)}. Сигнал за доотчитане към <b>${parsedObj.target_machine}</b> (Оп. ${parsedObj.target_op_num || ''} ${parsedObj.target_op_name || ''}).
+                    👉 Оп. ${escapeReqHtml(parsedObj.upstream_op_num || '')} ${escapeReqHtml(formatTransitAuditSummary(parsedObj))}. Сигнал за доотчитане към <b>${escapeReqHtml(parsedObj.target_machine)}</b> (Оп. ${escapeReqHtml(parsedObj.target_op_num || '')} ${escapeReqHtml(parsedObj.target_op_name || '')}).
                 </div>
             `;
         } else if (parsedObj.phase === 'over_reporting_detected') {
             badgeTitle = '🚨 ГРЕШКА: НАДПИСАНИ БРОЙКИ';
             detailHtml = `
                 <div style="font-size:0.88em; color:#991b1b; font-weight:800;">
-                    Оп. ${parsedObj.upstream_op_num || ''} потвърди наличност от ${parsedObj.upstream_confirmed_qty || ''} бр.!
+                    Оп. ${escapeReqHtml(parsedObj.upstream_op_num || '')} потвърди наличност от ${escapeReqHtml(parsedObj.upstream_confirmed_qty || '')} бр.!
                 </div>
                 <div style="font-size:0.82em; color:#991b1b; background:#fef2f2; padding:4px 8px; border-radius:6px; border:1px solid #fecaca;">
-                    🚨 Грешка при отчет на Оп. ${parsedObj.reported_by_op_num || ''} за ${req.part_name} - надписани ${parsedObj.missing_qty} бр. Сигнал към Началник смяна!
+                    🚨 Грешка при отчет на Оп. ${escapeReqHtml(parsedObj.reported_by_op_num || '')} за ${escapeReqHtml(req.part_name)} - надписани ${escapeReqHtml(parsedObj.missing_qty)} бр. Сигнал към Началник смяна!
                 </div>
             `;
         } else {
             detailHtml = `
                 <div style="font-size:0.88em; color:#1e293b; font-weight:700;">
-                    <b>${req.operator || 'Оператор'}</b> отчете <b>${parsedObj.reported_qty} бр.</b> за <span style="color:#0284c7;">${req.part_name}</span> (Оп. ${parsedObj.reported_by_op_num || ''})!
+                    <b>${escapeReqHtml(req.operator || 'Оператор')}</b> отчете <b>${escapeReqHtml(parsedObj.reported_qty)} бр.</b> за <span style="color:#0284c7;">${escapeReqHtml(req.part_name)}</span> (Оп. ${escapeReqHtml(parsedObj.reported_by_op_num || '')})!
                 </div>
                 <div style="font-size:0.82em; color:#854d0e; background:#fefce8; padding:4px 8px; border-radius:6px; border:1px solid #fef08a;">
-                    👉 Липсват <b>${parsedObj.missing_qty} бр.</b> от първоизточник <b>${parsedObj.target_part || 'детайл'}</b> (${parsedObj.target_machine || ''})${parsedObj.intermediate_machine ? ' (транзит през ' + parsedObj.intermediate_machine + ')' : ''}. Чака се доотчитане.
+                    👉 Липсват <b>${escapeReqHtml(parsedObj.missing_qty)} бр.</b> от първоизточник <b>${escapeReqHtml(parsedObj.target_part || 'детайл')}</b> (${escapeReqHtml(parsedObj.target_machine || '')})${parsedObj.intermediate_machine ? ' (транзит през ' + escapeReqHtml(parsedObj.intermediate_machine) + ')' : ''}. Чака се доотчитане.
                 </div>
             `;
         }
@@ -201,7 +245,7 @@ function showAdminRequestToast(req) {
                 <span style="font-size:0.75em; color:#94a3b8;">току-що</span>
             </div>
             <div style="font-size:0.88em; color:#1e293b; font-weight:700;">
-                ${req.operator || 'Оператор'} (машина <b>${req.machine || 'Обща'}</b>${(req.target_part && req.target_part !== req.part_name) ? `, за ${req.part_name}` : ''}) чака за <span style="color:#0284c7;">${req.target_part || req.part_name}</span>!
+                ${escapeReqHtml(req.operator || 'Оператор')} (машина <b>${escapeReqHtml(req.machine || 'Обща')}</b>${(req.target_part && req.target_part !== req.part_name) ? `, за ${escapeReqHtml(req.part_name)}` : ''}) чака за <span style="color:#0284c7;">${escapeReqHtml(req.target_part || req.part_name)}</span>!
             </div>
             ${targetInfo ? `<div style="font-size:0.82em; color:#854d0e; background:#fefce8; padding:4px 8px; border-radius:6px; border:1px solid #fef08a;">${targetInfo}</div>` : ''}
         `;
@@ -215,11 +259,17 @@ function showAdminRequestToast(req) {
 }
 
 async function initMaterialRequests() {
-    await fetchMaterialRequests();
+    if (await isAdminSessionActiveForRequests()) {
+        await fetchMaterialRequests();
+    }
     
-    // Периодично опресняване на всеки 15 секунди за бърза реакция
+    // Периодично опресняване на всеки 15 секунди за бърза реакция (само при автентикиран потребител)
     if (materialReqPollInterval) clearInterval(materialReqPollInterval);
-    materialReqPollInterval = setInterval(fetchMaterialRequests, 15000);
+    materialReqPollInterval = setInterval(async () => {
+        if (await isAdminSessionActiveForRequests()) {
+            await fetchMaterialRequests();
+        }
+    }, 15000);
 }
 
 async function fetchActiveTakenTasksForRequests() {
@@ -266,7 +316,7 @@ async function fetchActiveTakenTasksForRequests() {
 
 async function fetchMaterialRequests() {
     try {
-        if (typeof client === 'undefined' || !client) return;
+        if (!(await isAdminSessionActiveForRequests())) return;
 
         const [reqRes, activeTasks] = await Promise.all([
             client
@@ -382,29 +432,29 @@ function updatePlanningBadgesAndBanner() {
             let tObj = null;
             try {
                 if (first.notes && first.notes.startsWith('{')) tObj = JSON.parse(first.notes);
-                if (tObj && tObj.target_machine) targetMachineTxt = ` ➔ насочена към <b>${tObj.target_machine}</b>`;
+                if (tObj && tObj.target_machine) targetMachineTxt = ` ➔ насочена към <b>${escapeReqHtml(tObj.target_machine)}</b>`;
             } catch(e) {}
             if (!targetMachineTxt && first.target_machine) {
-                targetMachineTxt = ` ➔ насочена към <b>${first.target_machine}</b>`;
+                targetMachineTxt = ` ➔ насочена към <b>${escapeReqHtml(first.target_machine)}</b>`;
             }
 
             let summaryText = '';
             if (tObj && tObj.type === 'discrepancy') {
                 if (tObj.phase === 'spot_audit_pending') {
-                    summaryText = `В ${dateStr} ч. <b>${first.operator || 'Оператор'}</b> отчете <b>${tObj.reported_qty} бр.</b> за <span style="color:#0284c7; font-weight:800;">${first.part_name}</span> (Оп. ${tObj.reported_by_op_num || ''}) ➔ <b style="color:#c2410c;">дефицит -${tObj.missing_qty} бр.</b>! Стартирана експресна ревизия на Оп. ${tObj.upstream_op_num || ''} (${tObj.upstream_machine || ''})`;
+                    summaryText = `В ${escapeReqHtml(dateStr)} ч. <b>${escapeReqHtml(first.operator || 'Оператор')}</b> отчете <b>${escapeReqHtml(tObj.reported_qty)} бр.</b> за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(first.part_name)}</span> (Оп. ${escapeReqHtml(tObj.reported_by_op_num || '')}) ➔ <b style="color:#c2410c;">дефицит -${escapeReqHtml(tObj.missing_qty)} бр.</b>! Стартирана експресна ревизия на Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} (${escapeReqHtml(tObj.upstream_machine || '')})`;
                 } else if (tObj.phase === 'reconciliation_cascade') {
-                    summaryText = `В ${dateStr} ч. ревизията на Оп. ${tObj.upstream_op_num || ''} ${formatTransitAuditSummary(tObj)} ➔ <b style="color:#15803d;">Чака се доотчитане на ${tObj.missing_qty} бр.</b> от <b style="color:#0369a1;">${tObj.target_machine}</b> (Оп. ${tObj.target_op_num || ''} ${tObj.target_op_name || ''})`;
+                    summaryText = `В ${escapeReqHtml(dateStr)} ч. ревизията на Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} ${escapeReqHtml(formatTransitAuditSummary(tObj))} ➔ <b style="color:#15803d;">Чака се доотчитане на ${escapeReqHtml(tObj.missing_qty)} бр.</b> от <b style="color:#0369a1;">${escapeReqHtml(tObj.target_machine)}</b> (Оп. ${escapeReqHtml(tObj.target_op_num || '')} ${escapeReqHtml(tObj.target_op_name || '')})`;
                 } else if (tObj.phase === 'over_reporting_detected') {
-                    summaryText = `🚨 В ${dateStr} ч. Оп. ${tObj.upstream_op_num || ''} потвърди наличност ➔ <b style="color:#dc2626;">Грешка в отчет на Оп. ${tObj.reported_by_op_num || ''} за ${first.part_name}</b> (надписани ${tObj.missing_qty} бр. / чужд кашон)`;
+                    summaryText = `🚨 В ${escapeReqHtml(dateStr)} ч. Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} потвърди наличност ➔ <b style="color:#dc2626;">Грешка в отчет на Оп. ${escapeReqHtml(tObj.reported_by_op_num || '')} за ${escapeReqHtml(first.part_name)}</b> (надписани ${escapeReqHtml(tObj.missing_qty)} бр. / чужд кашон)`;
                 } else {
-                    const missingTargetName = tObj.target_part ? `детайл <b style="color:#0369a1;">${tObj.target_part}</b> ` : (tObj.target_op_num ? `Оп. ${tObj.target_op_num} ` : '');
-                    const intermInfo = (tObj.intermediate_machine && tObj.intermediate_machine !== tObj.target_machine) ? ` (транзит през ${tObj.intermediate_machine})` : '';
-                    summaryText = `В ${dateStr} ч. <b>${first.operator || 'Оператор'}</b> отчете <b>${tObj.reported_qty} бр.</b> за <span style="color:#0284c7; font-weight:800;">${first.part_name}</span> ➔ <b style="color:#c2410c;">разминаване: липсват ${tObj.missing_qty} бр.</b> от ${missingTargetName}(${tObj.target_machine})${intermInfo}`;
+                    const missingTargetName = tObj.target_part ? `детайл <b style="color:#0369a1;">${escapeReqHtml(tObj.target_part)}</b> ` : (tObj.target_op_num ? `Оп. ${escapeReqHtml(tObj.target_op_num)} ` : '');
+                    const intermInfo = (tObj.intermediate_machine && tObj.intermediate_machine !== tObj.target_machine) ? ` (транзит през ${escapeReqHtml(tObj.intermediate_machine)})` : '';
+                    summaryText = `В ${escapeReqHtml(dateStr)} ч. <b>${escapeReqHtml(first.operator || 'Оператор')}</b> отчете <b>${escapeReqHtml(tObj.reported_qty)} бр.</b> за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(first.part_name)}</span> ➔ <b style="color:#c2410c;">разминаване: липсват ${escapeReqHtml(tObj.missing_qty)} бр.</b> от ${missingTargetName}(${escapeReqHtml(tObj.target_machine)})${intermInfo}`;
                 }
             } else {
                 const tPart = (tObj && tObj.target_part) ? tObj.target_part : (first.target_part || '');
                 const wantedPart = tPart || first.part_name;
-                const parentCtx = (tPart && tPart !== first.part_name) ? `, за ${first.part_name}` : '';
+                const parentCtx = (tPart && tPart !== first.part_name) ? `, за ${escapeReqHtml(first.part_name)}` : '';
                 const firstActiveWorkers = findActiveWorkersForRequest(first, tObj);
                 let liveStateTxt = '';
                 if (firstActiveWorkers.length > 0) {
@@ -413,11 +463,11 @@ function updatePlanningBadgesAndBanner() {
                     liveStateTxt = ` &bull; <b style="color:#0369a1;">👌 Видяна от ${escapeReqHtml(tObj.ack_by)}</b>`;
                 }
                 summaryText = count === 1 
-                    ? `В ${dateStr} ч. <b>${first.operator || 'Оператор'}</b> (машина ${first.machine || 'Обща'}${parentCtx}) чака за <span style="color:#0284c7; font-weight:800;">${wantedPart}</span>${targetMachineTxt}${liveStateTxt}`
-                    : `<b>${count} чакащи заявки от цеха</b> (последна за <span style="color:#0284c7; font-weight:800;">${wantedPart}</span> от ${first.operator || 'Оператор'}${liveStateTxt})`;
+                    ? `В ${escapeReqHtml(dateStr)} ч. <b>${escapeReqHtml(first.operator || 'Оператор')}</b> (машина ${escapeReqHtml(first.machine || 'Обща')}${parentCtx}) чака за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(wantedPart)}</span>${targetMachineTxt}${liveStateTxt}`
+                    : `<b>${count} чакащи заявки от цеха</b> (последна за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(wantedPart)}</span> от ${escapeReqHtml(first.operator || 'Оператор')}${liveStateTxt})`;
             }
 
-            banner.innerHTML = `
+            setRequestsGlobalAlertSub(`
                 <div style="background: #fff7ed; border: 1px solid #fed7aa; border-left: 5px solid #ea580c; padding: 10px 16px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 5px rgba(234, 88, 12, 0.08); flex-wrap: wrap; gap: 10px;">
                     <div style="display: flex; align-items: center; gap: 10px; font-size: 0.92em; color: #9a3412;">
                         <span style="font-size: 1.3em;">🔔</span>
@@ -430,11 +480,9 @@ function updatePlanningBadgesAndBanner() {
                         </button>
                     </div>
                 </div>
-            `;
-            banner.style.display = 'block';
+            `);
         } else {
-            banner.innerHTML = '';
-            banner.style.display = 'none';
+            setRequestsGlobalAlertSub('');
         }
     }
 }
@@ -566,34 +614,34 @@ function renderMaterialRequestsList() {
             if (targetObj && targetObj.phase === 'reconciliation_cascade') {
                 targetDetailHtml = `
                     <div style="background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #166534; line-height: 1.5;">
-                        🔄 <b>Каскадно доотчитане:</b> Ревизията на <b>Оп. ${targetObj.upstream_op_num || ''} (${targetObj.upstream_machine || ''})</b> ${formatTransitAuditSummary(targetObj)}.<br>
-                        Очаква се доотчитане на <b>${targetObj.missing_qty} бр.</b> на работно място <b>${tMachine}</b> (Оп. ${tOpNum || ''} ${tOpName || ''}).
+                        🔄 <b>Каскадно доотчитане:</b> Ревизията на <b>Оп. ${escapeReqHtml(targetObj.upstream_op_num || '')} (${escapeReqHtml(targetObj.upstream_machine || '')})</b> ${escapeReqHtml(formatTransitAuditSummary(targetObj))}.<br>
+                        Очаква се доотчитане на <b>${escapeReqHtml(targetObj.missing_qty)} бр.</b> на работно място <b>${escapeReqHtml(tMachine)}</b> (Оп. ${escapeReqHtml(tOpNum || '')} ${escapeReqHtml(tOpName || '')}).
                     </div>
                 `;
             } else if (targetObj && targetObj.phase === 'over_reporting_detected') {
                 targetDetailHtml = `
                     <div style="background: #fef2f2; border: 1.5px solid #fecaca; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #991b1b; line-height: 1.5;">
-                        🚨 <b>Потвърдено надписване:</b> На <b>Оп. ${targetObj.upstream_op_num || ''} (${targetObj.upstream_machine || ''})</b> са преброени физически <b>${targetObj.upstream_confirmed_qty ?? ''} бр.</b> (очаквани ${targetObj.upstream_expected_qty ?? ''} бр.).<br>
-                        Отчетените <b>${targetObj.reported_qty} бр.</b> на <b>Оп. ${targetObj.reported_by_op_num || ''} (${targetObj.reported_by_op_name || req.op_name})</b> превишават наличността с <b>${targetObj.missing_qty} бр.</b>
+                        🚨 <b>Потвърдено надписване:</b> На <b>Оп. ${escapeReqHtml(targetObj.upstream_op_num || '')} (${escapeReqHtml(targetObj.upstream_machine || '')})</b> са преброени физически <b>${escapeReqHtml(targetObj.upstream_confirmed_qty ?? '')} бр.</b> (очаквани ${escapeReqHtml(targetObj.upstream_expected_qty ?? '')} бр.).<br>
+                        Отчетените <b>${escapeReqHtml(targetObj.reported_qty)} бр.</b> на <b>Оп. ${escapeReqHtml(targetObj.reported_by_op_num || '')} (${escapeReqHtml(targetObj.reported_by_op_name || req.op_name)})</b> превишават наличността с <b>${escapeReqHtml(targetObj.missing_qty)} бр.</b>
                     </div>
                 `;
             } else {
-                const missingTargetDesc = tPart ? `от детайл <b>${tPart}</b> (${tOpName || tMachine})` : `на предходната Оп. ${tOpNum} (${tOpName})`;
+                const missingTargetDesc = tPart ? `от детайл <b>${escapeReqHtml(tPart)}</b> (${escapeReqHtml(tOpName || tMachine)})` : `на предходната Оп. ${escapeReqHtml(tOpNum)} (${escapeReqHtml(tOpName)})`;
                 const prevQtyVal = (targetObj && targetObj.prev_qty !== undefined && targetObj.prev_qty !== null && targetObj.prev_qty !== '')
                     ? targetObj.prev_qty
                     : (targetObj && targetObj.missing_qty && targetObj.reported_qty ? Math.max(0, targetObj.reported_qty - targetObj.missing_qty) : 0);
-                const opNumTxt = (targetObj && targetObj.reported_by_op_num ? `Оп. ${targetObj.reported_by_op_num} - ` : '');
+                const opNumTxt = (targetObj && targetObj.reported_by_op_num ? `Оп. ${escapeReqHtml(targetObj.reported_by_op_num)} - ` : '');
                 const bufferNoteHtml = (targetObj && targetObj.phase === 'spot_audit_pending' && targetObj.upstream_expected_qty !== undefined && targetObj.upstream_expected_qty !== null)
-                    ? `<div style="margin-top:4px; font-size:0.84em; color:#6b21a8;">🔍 Очакван буфер на <b>Оп. ${targetObj.upstream_op_num || ''} (${targetObj.upstream_machine || tMachine})</b>: <b>${targetObj.upstream_expected_qty} бр.</b></div>`
+                    ? `<div style="margin-top:4px; font-size:0.84em; color:#6b21a8;">🔍 Очакван буфер на <b>Оп. ${escapeReqHtml(targetObj.upstream_op_num || '')} (${escapeReqHtml(targetObj.upstream_machine || tMachine)})</b>: <b>${escapeReqHtml(targetObj.upstream_expected_qty)} бр.</b></div>`
                     : '';
 
                 targetDetailHtml = `
                     <div style="background: #fff7ed; border: 1.5px solid #fed7aa; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #9a3412; line-height: 1.5;">
-                        👉 <b>Разминаване в наличността:</b> За детайл <b>${req.part_name}</b> (${opNumTxt}${req.op_name}) са отчетени <b>${targetObj.reported_qty} бр.</b>, но предходната наличност беше само <b>${prevQtyVal} бр.</b> (липсват <b>${targetObj.missing_qty} бр.</b> ${missingTargetDesc})!<br>
-                        Работно място / Направление: <b>${tMachine}</b> &bull; Засегнат: <b>${targetObj.target_operator || 'колега / склад'}</b>
+                        👉 <b>Разминаване в наличността:</b> За детайл <b>${escapeReqHtml(req.part_name)}</b> (${opNumTxt}${escapeReqHtml(req.op_name)}) са отчетени <b>${escapeReqHtml(targetObj.reported_qty)} бр.</b>, но предходната наличност беше само <b>${escapeReqHtml(prevQtyVal)} бр.</b> (липсват <b>${escapeReqHtml(targetObj.missing_qty)} бр.</b> ${missingTargetDesc})!<br>
+                        Работно място / Направление: <b>${escapeReqHtml(tMachine)}</b> &bull; Засегнат: <b>${escapeReqHtml(targetObj.target_operator || 'колега / склад')}</b>
                         ${bufferNoteHtml}
-                        ${(targetObj.intermediate_machine && targetObj.intermediate_machine !== tMachine) ? `<div style="margin-top:4px; font-size:0.82em; color:#64748b;">ℹ️ Транзитно работно място: <b>${targetObj.intermediate_machine}</b> (${targetObj.intermediate_part || ''}${targetObj.intermediate_op_num ? ' / Оп. ' + targetObj.intermediate_op_num : ''})</div>` : ''}
-                        ${(targetObj.chain && targetObj.chain.length > 0) ? `<div style="margin-top:6px; font-size:0.82em; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:4px 8px; border-radius:6px;">🔗 <b>Верига назад:</b> ${targetObj.chain.join(' ⬅️ ')}</div>` : ''}
+                        ${(targetObj.intermediate_machine && targetObj.intermediate_machine !== tMachine) ? `<div style="margin-top:4px; font-size:0.82em; color:#64748b;">ℹ️ Транзитно работно място: <b>${escapeReqHtml(targetObj.intermediate_machine)}</b> (${escapeReqHtml(targetObj.intermediate_part || '')}${targetObj.intermediate_op_num ? ' / Оп. ' + escapeReqHtml(targetObj.intermediate_op_num) : ''})</div>` : ''}
+                        ${(targetObj.chain && targetObj.chain.length > 0) ? `<div style="margin-top:6px; font-size:0.82em; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:4px 8px; border-radius:6px;">🔗 <b>Верига назад:</b> ${targetObj.chain.map(c => escapeReqHtml(c)).join(' ⬅️ ')}</div>` : ''}
                     </div>
                 `;
             }
@@ -601,17 +649,17 @@ function renderMaterialRequestsList() {
             targetDetailHtml = `
                 <div style="background: #eff6ff; border: 1.5px solid #bfdbfe; border-radius: 8px; padding: 8px 12px; font-size: 0.88em; color: #1e40af; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
                     <div>
-                        👉 <b>Сигналът е насочен към:</b> работно място <span style="font-weight: 900; background: #ffffff; padding: 2px 8px; border-radius: 4px; border: 1px solid #93c5fd; color: #1e3a8a;">${tMachine}</span>
-                        ${tOpNum ? `&bull; Оп. <b>${tOpNum} (${tOpName})</b>` : ''}
+                        👉 <b>Сигналът е насочен към:</b> работно място <span style="font-weight: 900; background: #ffffff; padding: 2px 8px; border-radius: 4px; border: 1px solid #93c5fd; color: #1e3a8a;">${escapeReqHtml(tMachine)}</span>
+                        ${tOpNum ? `&bull; Оп. <b>${escapeReqHtml(tOpNum)} (${escapeReqHtml(tOpName)})</b>` : ''}
                     </div>
-                    ${tPart ? `<span style="font-weight: 800; color: #1e3a8a;">Детайл: ${tPart}</span>` : ''}
+                    ${tPart ? `<span style="font-weight: 800; color: #1e3a8a;">Детайл: ${escapeReqHtml(tPart)}</span>` : ''}
                 </div>
             `;
         } else {
             targetDetailHtml = `
                 <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 12px; font-size: 0.85em; color: #475569; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
                     <span>📦 <b>Насочено към:</b> Склад Материали (суровина / заготовка)</span>
-                    ${tPart ? `<span style="font-weight: 800; color: #1e3a8a;">Детайл: ${tPart}</span>` : ''}
+                    ${tPart ? `<span style="font-weight: 800; color: #1e3a8a;">Детайл: ${escapeReqHtml(tPart)}</span>` : ''}
                 </div>
             `;
         }
@@ -641,36 +689,40 @@ function renderMaterialRequestsList() {
             `;
         }
 
+        const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
+        const safePartUri = encodeURIComponent(req.part_name || '').replace(/'/g, '%27');
         html += `
             <div style="background: ${cardBg}; border: 1px solid #e2e8f0; ${cardBorder} border-radius: 12px; padding: 14px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); display: flex; flex-direction: column; gap: 10px;">
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px;">
                     <div>
-                        <div style="font-size: 1.15em; font-weight: 900; color: #0f172a;">${req.part_name} <span style="font-weight: 600; color: #64748b; font-size: 0.85em;">(${req.op_name || 'Операция'})</span></div>
+                        <div style="font-size: 1.15em; font-weight: 900; color: #0f172a;">${escapeReqHtml(req.part_name)} <span style="font-weight: 600; color: #64748b; font-size: 0.85em;">(${escapeReqHtml(req.op_name || 'Операция')})</span></div>
                         <div style="font-size: 0.85em; color: #475569; margin-top: 2px;">
-                            Чака на машина: <b style="color: #1e3a8a;">${machineDisplay}</b> &bull; Заявил: <b>${req.operator || 'Оператор'}</b> &bull; 🕒 ${dateStr}
+                            Чака на машина: <b style="color: #1e3a8a;">${escapeReqHtml(machineDisplay)}</b> &bull; Заявил: <b>${escapeReqHtml(req.operator || 'Оператор')}</b> &bull; 🕒 ${escapeReqHtml(dateStr)}
                         </div>
                     </div>
                     <div>${statusPill}</div>
                 </div>
 
                 <div style="background: ${isPending ? '#fff7ed' : '#f0fdf4'}; border: 1px solid ${isPending ? '#fed7aa' : '#bbf7d0'}; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: ${isPending ? '#9a3412' : '#166534'}; font-weight: 700; line-height: 1.4;">
-                    ${isDiscrepancy ? (isPending ? '⚠️ <b>Статус на разминаването:</b> ' : '✅ <b>Резултат:</b> ') : '📦 <b>Липсва:</b> '} ${req.reasons || 'Наличност: 0'}
+                    ${isDiscrepancy ? (isPending ? '⚠️ <b>Статус на разминаването:</b> ' : '✅ <b>Резултат:</b> ') : '📦 <b>Липсва:</b> '} ${escapeReqHtml(req.reasons || 'Наличност: 0')}
                 </div>
 
                 ${targetDetailHtml}
                 ${terminalProgressHtml}
 
                 <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 4px; border-top: 1px solid #f1f5f9; padding-top: 10px;">
-                    ${isPending ? `
-                        <button type="button" onclick="resolveMaterialRequest(${req.id}, '${encodeURIComponent(req.part_name)}')" style="background: linear-gradient(135deg, #16a34a, #15803d); color: white; border: none; padding: 7px 16px; border-radius: 8px; font-weight: 800; font-size: 0.85em; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(22, 163, 74, 0.25);">
+                    ${isPending ? (isViewer ? '' : `
+                        <button type="button" onclick="resolveMaterialRequest(${req.id}, '${safePartUri}')" style="background: linear-gradient(135deg, #16a34a, #15803d); color: white; border: none; padding: 7px 16px; border-radius: 8px; font-weight: 800; font-size: 0.85em; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(22, 163, 74, 0.25);">
                             ✅ Маркирай като Осигурена
                         </button>
-                    ` : `
-                        <span style="font-size: 0.82em; color: #64748b; font-weight: 700;">Решена на ${req.resolved_at ? new Date(req.resolved_at).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }) : ''} ч. (${req.resolved_by || 'Админ'})</span>
+                    `) : `
+                        <span style="font-size: 0.82em; color: #64748b; font-weight: 700;">Решена на ${req.resolved_at ? new Date(req.resolved_at).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }) : ''} ч. (${escapeReqHtml(req.resolved_by || 'Админ')})</span>
                     `}
-                    <button type="button" onclick="deleteMaterialRequest(${req.id})" style="background: #fee2e2; color: #dc2626; border: 1px solid #fecaca; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.82em; cursor: pointer;" title="Изтрий заявката">
-                        🗑️
-                    </button>
+                    ${isViewer ? '' : `
+                        <button type="button" onclick="deleteMaterialRequest(${req.id})" style="background: #fee2e2; color: #dc2626; border: 1px solid #fecaca; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.82em; cursor: pointer;" title="Изтрий заявката">
+                            🗑️
+                        </button>
+                    `}
                 </div>
             </div>
         `;
@@ -681,6 +733,9 @@ function renderMaterialRequestsList() {
 }
 
 async function resolveMaterialRequest(id, encPartName) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const partName = decodeURIComponent(encPartName || '');
     try {
         const { error } = await client
@@ -710,6 +765,9 @@ async function resolveMaterialRequest(id, encPartName) {
 }
 
 async function deleteMaterialRequest(id) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const res = await Swal.fire({
         title: 'Изтриване на заявка?',
         text: 'Сигурни ли сте, че искате да изтриете този запис?',
@@ -803,6 +861,9 @@ let adminSpotAuditRealtime = null;
 function initAdminSpotAuditRealtime() {
     try {
         if (!client) return;
+        const appContent = document.getElementById('appContent');
+        const isUiVisible = !!(appContent && appContent.style.display !== 'none');
+        if (typeof currentAdminUser !== 'undefined' && !currentAdminUser && !isUiVisible) return;
 
         // Синхронизация при отбелязване на ревизия като прегледана
         window.addEventListener('storage', (e) => {
@@ -827,13 +888,13 @@ function initAdminSpotAuditRealtime() {
                         title: '🔴 Разминаване в Ревизия!',
                         html: `
                             <div style="font-size:1.02em; line-height:1.5; color:#1e293b; text-align:left; background:#fff1f2; border:1.5px solid #fecdd3; border-radius:10px; padding:14px; margin-top:8px;">
-                                <div>👷 <b>Работник:</b> <span style="color:#b91c1c; font-weight:800; font-size:1.1em;">${newRow.worker_name || 'ОПЕРАТОР'}</span></div>
-                                <div>🏭 <b>Работно място:</b> <b>${newRow.target_machine}</b></div>
-                                <div>📦 <b>Детайл:</b> <b>${newRow.part_code}</b> (${newRow.operation})</div>
+                                <div>👷 <b>Работник:</b> <span style="color:#b91c1c; font-weight:800; font-size:1.1em;">${escapeAuditHtml(newRow.worker_name || 'ОПЕРАТОР')}</span></div>
+                                <div>🏭 <b>Работно място:</b> <b>${escapeAuditHtml(newRow.target_machine)}</b></div>
+                                <div>📦 <b>Детайл:</b> <b>${escapeAuditHtml(newRow.part_code)}</b> (${escapeAuditHtml(newRow.operation)})</div>
                                 <hr style="border:none; border-top:1px dashed #f43f5e; margin:10px 0;">
                                 <div style="display:flex; justify-content:space-between; font-size:1.05em;">
-                                    <span>Очаквани: <b>${newRow.expected_qty} бр.</b></span>
-                                    <span>Преброени: <b style="color:#dc2626; font-size:1.15em;">${newRow.reported_qty} бр.</b></span>
+                                    <span>Очаквани: <b>${escapeAuditHtml(newRow.expected_qty)} бр.</b></span>
+                                    <span>Преброени: <b style="color:#dc2626; font-size:1.15em;">${escapeAuditHtml(newRow.reported_qty)} бр.</b></span>
                                 </div>
                                 <div style="margin-top:6px; font-size:1.1em; color:#b91c1c; font-weight:900;">
                                     ⚠️ Разлика: ${diffSign}${diffVal} бр.
@@ -870,12 +931,12 @@ function initAdminSpotAuditRealtime() {
                         title: '🟢 Потвърден транзит на детайли!',
                         html: `
                             <div style="font-size:1.02em; line-height:1.5; color:#1e293b; text-align:left; background:#f0fdf4; border:1.5px solid #86efac; border-radius:10px; padding:14px; margin-top:8px;">
-                                <div>👷 <b>Работник:</b> <span style="color:#15803d; font-weight:800; font-size:1.1em;">${newRow.worker_name || 'ОПЕРАТОР'}</span></div>
-                                <div>🏭 <b>Работно място:</b> <b>${newRow.target_machine}</b></div>
-                                <div>📦 <b>Детайл:</b> <b>${newRow.part_code}</b> (${newRow.operation})</div>
+                                <div>👷 <b>Работник:</b> <span style="color:#15803d; font-weight:800; font-size:1.1em;">${escapeAuditHtml(newRow.worker_name || 'ОПЕРАТОР')}</span></div>
+                                <div>🏭 <b>Работно място:</b> <b>${escapeAuditHtml(newRow.target_machine)}</b></div>
+                                <div>📦 <b>Детайл:</b> <b>${escapeAuditHtml(newRow.part_code)}</b> (${escapeAuditHtml(newRow.operation)})</div>
                                 <hr style="border:none; border-top:1px dashed #86efac; margin:10px 0;">
                                 <div style="font-size:1.02em; color:#166534; font-weight:800;">
-                                    ✅ Преброени <b>${repQ} бр.</b> при очаквани <b>${expQ} бр.</b> ➔ потвърден транзит за <b>${transitQ} бр.</b>!
+                                    ✅ Преброени <b>${repQ} бр.</b> при очаквани <b>${expQ} бр.</b> ➔ потвърден транзит за <b>${escapeAuditHtml(transitQ)} бр.</b>!
                                 </div>
                                 ${extraWarnHtml}
                                 ${overWarnHtml}
@@ -897,12 +958,12 @@ function initAdminSpotAuditRealtime() {
                         title: '🟢 Точна ревизия!',
                         html: `
                             <div style="font-size:1.02em; line-height:1.5; color:#1e293b; text-align:left; background:#f0fdf4; border:1.5px solid #bbf7d0; border-radius:10px; padding:14px; margin-top:8px;">
-                                <div>👷 <b>Работник:</b> <span style="color:#15803d; font-weight:800; font-size:1.1em;">${newRow.worker_name || 'ОПЕРАТОР'}</span></div>
-                                <div>🏭 <b>Работно място:</b> <b>${newRow.target_machine}</b></div>
-                                <div>📦 <b>Детайл:</b> <b>${newRow.part_code}</b> (${newRow.operation})</div>
+                                <div>👷 <b>Работник:</b> <span style="color:#15803d; font-weight:800; font-size:1.1em;">${escapeAuditHtml(newRow.worker_name || 'ОПЕРАТОР')}</span></div>
+                                <div>🏭 <b>Работно място:</b> <b>${escapeAuditHtml(newRow.target_machine)}</b></div>
+                                <div>📦 <b>Детайл:</b> <b>${escapeAuditHtml(newRow.part_code)}</b> (${escapeAuditHtml(newRow.operation)})</div>
                                 <hr style="border:none; border-top:1px dashed #86efac; margin:10px 0;">
                                 <div style="font-size:1.08em; color:#166534; font-weight:800;">
-                                    ✅ Потвърдени точно: ${newRow.reported_qty} бр. (Всичко е наред)
+                                    ✅ Потвърдени точно: ${escapeAuditHtml(newRow.reported_qty)} бр. (Всичко е наред)
                                 </div>
                             </div>
                         `,
@@ -938,8 +999,13 @@ let adminSpotAuditsCache = [];
 let currentAdminAuditFilter = 'all';
 
 function escapeAuditHtml(str) {
-    if (!str) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 window.openAdminSpotAuditModal = async function() {

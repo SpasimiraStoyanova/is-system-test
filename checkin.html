@@ -317,8 +317,9 @@
                 
                 const { data: lastRecord, error: fetchErr } = await client
                     .from('chekiraniya')
-                    .select('Действие')
-                    .eq('Имейл', email)
+                    .select('Действие, Време')
+                    .ilike('Имейл', email)
+                    .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
                     .order('Време', { ascending: false })
                     .limit(1);
 
@@ -326,13 +327,37 @@
 
                 if (lastRecord && lastRecord.length > 0) {
                     const lastAction = lastRecord[0]['Действие'];
-                    if (actionText === 'Влизане' && lastAction === 'Влизане') {
-                        Swal.fire('Внимание!', 'Вече сте чекирани за Влизане. Първо трябва да маркирате Излизане.', 'warning');
-                        return;
-                    }
-                    if (actionText === 'Излизане' && (lastAction === 'Излизане' || lastAction === 'Авто излизане')) {
-                        Swal.fire('Внимание!', 'Вече сте се изписали от цеха.', 'warning');
-                        return;
+                    const lastTime = new Date(lastRecord[0]['Време']);
+                    const now = new Date();
+
+                    if (lastAction === 'Влизане' && lastTime.toDateString() !== now.toDateString()) {
+                        let autoOutTime = new Date(lastTime);
+                        autoOutTime.setHours(17, 0, 0, 0);
+                        if (autoOutTime <= lastTime) {
+                            autoOutTime = new Date(lastTime.getTime() + 60000);
+                        }
+                        const { error: autoErr } = await client.from('chekiraniya').insert([{
+                            "Имейл": email,
+                            "Действие": 'Авто излизане',
+                            "Време": autoOutTime.toISOString(),
+                            "Локация": "Системно",
+                            "Бележка": "Авто корекция"
+                        }]);
+                        if (autoErr) throw autoErr;
+
+                        if (actionText === 'Излизане') {
+                            Swal.fire('Внимание!', 'Предишната ви смяна беше затворена автоматично. Нямате отчетено Влизане за днес.', 'warning');
+                            return;
+                        }
+                    } else {
+                        if (actionText === 'Влизане' && lastAction === 'Влизане') {
+                            Swal.fire('Внимание!', 'Вече сте чекирани за Влизане. Първо трябва да маркирате Излизане.', 'warning');
+                            return;
+                        }
+                        if (actionText === 'Излизане' && (lastAction === 'Излизане' || lastAction === 'Авто излизане')) {
+                            Swal.fire('Внимание!', 'Вече сте се изписали от цеха.', 'warning');
+                            return;
+                        }
                     }
                 }
 

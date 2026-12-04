@@ -3,13 +3,17 @@
 // ==============================================================================
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/\"/g, '&quot;')
         .replace(/'/g, '&#039;');
+}
+
+function escapeToolIlike(val) {
+    return String(val || '').trim().replace(/[\\%_]/g, '\\$&');
 }
 
 function toolMatchesMachine(toolMachineName, currentMach) {
@@ -31,7 +35,7 @@ window.openTerminalToolingRequestModal = async function() {
     let machineOptions = [...assignedMachines];
     if (machineOptions.length === 0) {
         try {
-            const { data: routesData } = await client.from('marshruti').select('Машина').limit(100000);
+            const { data: routesData } = await fetchAllRows('marshruti', 'Машина');
             const set = new Set();
             (routesData || []).forEach(r => {
                 const m = String(r['Машина'] || '').trim();
@@ -63,9 +67,12 @@ window.openTerminalToolingRequestModal = async function() {
     // Зареждаме всички пластини/инструменти от tooling_inventory веднъж
     let allInvTools = [];
     try {
-        const { data: invTools } = await client.from('tooling_inventory')
-            .select('item_code, name, machine_name, pack_size, quantity, unit')
-            .order('item_code');
+        const { data: invTools } = await fetchAllRows(
+            'tooling_inventory',
+            'item_code, name, machine_name, pack_size, quantity, unit',
+            null,
+            { col: 'item_code', asc: true }
+        );
         allInvTools = invTools || [];
     } catch(e) {}
 
@@ -395,9 +402,9 @@ window.openTerminalAssignedToolsModal = async function() {
     
     try {
         const [roomsRes, machinesRes, toolsRes] = await Promise.all([
-            client.from('factory_rooms').select('*').order('room_number'),
-            client.from('factory_machines').select('*').order('name'),
-            client.from('factory_tools').select('*').order('tool_code')
+            fetchAllRows('factory_rooms', '*', null, { col: 'room_number', asc: true }),
+            fetchAllRows('factory_machines', '*', null, { col: 'name', asc: true }),
+            fetchAllRows('factory_tools', '*', null, { col: 'tool_code', asc: true })
         ]);
 
         const allRooms = roomsRes.data || [];
@@ -430,7 +437,7 @@ window.openTerminalAssignedToolsModal = async function() {
         // Функция за рендериране на модала за конкретна стая
         function renderRoomToolsModal(currentRoomNum) {
             let curRoom = allRooms.find(r => String(r.room_number).trim() === String(currentRoomNum).trim());
-            let roomTitle = curRoom ? `Стая ${curRoom.room_number} - ${escapeHtml(curRoom.room_name)}` : `Стая ${currentRoomNum}`;
+            let roomTitle = curRoom ? `Стая ${escapeHtml(curRoom.room_number)} - ${escapeHtml(curRoom.room_name)}` : `Стая ${escapeHtml(currentRoomNum)}`;
             let roomFloor = curRoom ? curRoom.floor : '';
 
             // Машини в тази стая
@@ -449,8 +456,8 @@ window.openTerminalAssignedToolsModal = async function() {
 
             // Опции за падащото меню на стаите
             let roomOptions = allRooms.map(r => `
-                <option value="${r.room_number}" ${String(r.room_number).trim() === String(currentRoomNum).trim() ? 'selected' : ''}>
-                    🏢 Стая ${r.room_number} - ${escapeHtml(r.room_name)} (${r.floor})
+                <option value="${escapeHtml(r.room_number)}" ${String(r.room_number).trim() === String(currentRoomNum).trim() ? 'selected' : ''}>
+                    🏢 Стая ${escapeHtml(r.room_number)} - ${escapeHtml(r.room_name)} (${escapeHtml(r.floor)})
                 </option>
             `).join('');
 
@@ -485,15 +492,15 @@ window.openTerminalAssignedToolsModal = async function() {
                         let due = new Date(t.calibration_due); due.setHours(0,0,0,0);
                         let diffDays = Math.ceil((due - today) / (1000 * 60 * 60 * 24));
                         if (diffDays < 0) {
-                            calStatusHtml = `<span style="color:#dc2626; font-weight:800; background:#fef2f2; border:1px solid #fecaca; padding:2px 6px; border-radius:4px; font-size:0.82em;">🚨 ИЗТЕКЛА (${t.calibration_due})</span>`;
+                            calStatusHtml = `<span style="color:#dc2626; font-weight:800; background:#fef2f2; border:1px solid #fecaca; padding:2px 6px; border-radius:4px; font-size:0.82em;">🚨 ИЗТЕКЛА (${escapeHtml(t.calibration_due)})</span>`;
                         } else if (diffDays <= 30) {
-                            calStatusHtml = `<span style="color:#d97706; font-weight:700; background:#fffbeb; border:1px solid #fde68a; padding:2px 6px; border-radius:4px; font-size:0.82em;">⚠️ До ${t.calibration_due} (${diffDays} дни)</span>`;
+                            calStatusHtml = `<span style="color:#d97706; font-weight:700; background:#fffbeb; border:1px solid #fde68a; padding:2px 6px; border-radius:4px; font-size:0.82em;">⚠️ До ${escapeHtml(t.calibration_due)} (${diffDays} дни)</span>`;
                         } else {
-                            calStatusHtml = `<span style="color:#15803d; font-weight:700; background:#f0fdf4; border:1px solid #bbf7d0; padding:2px 6px; border-radius:4px; font-size:0.82em;">🟢 До ${t.calibration_due}</span>`;
+                            calStatusHtml = `<span style="color:#15803d; font-weight:700; background:#f0fdf4; border:1px solid #bbf7d0; padding:2px 6px; border-radius:4px; font-size:0.82em;">🟢 До ${escapeHtml(t.calibration_due)}</span>`;
                         }
                     }
                     if (t.calibration_date) {
-                        calStatusHtml += `<div style="font-size:0.75em; color:#64748b; margin-top:3px;">Последна: <b>${t.calibration_date}</b></div>`;
+                        calStatusHtml += `<div style="font-size:0.75em; color:#64748b; margin-top:3px;">Последна: <b>${escapeHtml(t.calibration_date)}</b></div>`;
                     }
 
                     let locText = t.location_detail || t.workstation_name || 'В стаята';
@@ -577,7 +584,7 @@ window.checkPendingEquipmentProtocols = async function() {
         const { data, error } = await client
             .from('equipment_protocols')
             .select('*')
-            .ilike('worker_email', email)
+            .ilike('worker_email', escapeToolIlike(email))
             .eq('status', 'Чака подпис')
             .order('created_at', { ascending: false });
 
@@ -623,7 +630,7 @@ window.checkPendingEquipmentProtocols = async function() {
                     <button type="button" onclick="openTerminalSignProtocolModal(${proto.id})" style="background: #ea580c; color: white; border: none; padding: 11px 20px; border-radius: 10px; font-weight: 900; font-size: 0.95em; cursor: pointer; white-space: nowrap; box-shadow: 0 3px 8px rgba(234, 88, 12, 0.35); display: flex; align-items: center; gap: 6px;">
                         <span>✍️</span> <span>Подпиши с ПИН код</span>
                     </button>
-                    <button type="button" onclick="openTerminalDossier(); setTimeout(() => switchTermDossierTab('protocols'), 300);" style="background: white; color: #ea580c; border: 1.5px solid #ea580c; padding: 10px 16px; border-radius: 10px; font-weight: 800; font-size: 0.9em; cursor: pointer; white-space: nowrap;">
+                    <button type="button" onclick="openTerminalDossier(null, 'protocols')" style="background: white; color: #ea580c; border: 1.5px solid #ea580c; padding: 10px 16px; border-radius: 10px; font-weight: 800; font-size: 0.9em; cursor: pointer; white-space: nowrap;">
                         <span>📁</span> <span>Всички зачислени</span>
                     </button>
                 </div>
@@ -733,7 +740,7 @@ window.openTerminalSignProtocolModal = async function(protocolId) {
                     const { data: pData, error: pErr } = await client
                         .from('personal')
                         .select('password, Име')
-                        .eq('Имейл', proto.worker_email)
+                        .ilike('Имейл', escapeToolIlike(proto.worker_email))
                         .limit(1);
 
                     if (pErr) throw pErr;
@@ -802,7 +809,7 @@ window.loadTermEquipmentProtocols = async function(email) {
         const { data, error } = await client
             .from('equipment_protocols')
             .select('*')
-            .ilike('worker_email', email)
+            .ilike('worker_email', escapeToolIlike(email))
             .order('created_at', { ascending: false });
 
         if (error) throw error;
@@ -877,7 +884,7 @@ window.loadTermEquipmentProtocols = async function(email) {
 
         listDiv.innerHTML = html;
     } catch(err) {
-        listDiv.innerHTML = `<div style="color:#dc2626; padding:20px; text-align:center;">Грешка при зареждане: ${err.message}</div>`;
+        listDiv.innerHTML = `<div style="color:#dc2626; padding:20px; text-align:center;">Грешка при зареждане: ${escapeHtml(err && err.message ? err.message : String(err))}</div>`;
     }
 };
 

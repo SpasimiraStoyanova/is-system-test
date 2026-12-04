@@ -79,8 +79,37 @@
         <div style="text-align:center; padding: 50px;">Зареждане на данни...</div>
     </div>
 
-    <script src="app.js?v=2"></script>
     <script>
+        const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
+        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
+        const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+        function escapeHtml(str) {
+            if (str === undefined || str === null) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        async function fetchAllRows(table, select = '*', extraFilter = null, orderBy = null) {
+            let result = [];
+            let start = 0;
+            while (true) {
+                let query = client.from(table).select(select).range(start, start + 999);
+                if (extraFilter) query = extraFilter(query);
+                if (orderBy) query = query.order(orderBy.col, { ascending: orderBy.asc });
+                const { data, error } = await query;
+                if (error) throw error;
+                if (data) result.push(...data);
+                if (!data || data.length < 1000) break;
+                start += 1000;
+            }
+            return { data: result };
+        }
+
         async function loadData() {
             const params = new URLSearchParams(window.location.search);
             const month = params.get('month');
@@ -94,43 +123,55 @@
 
             try {
                 // Fetch plans for this month/year
-                const { data: plans, error: planErr } = await client.from('plan')
-                    .select('id, "Вътрешно име"')
-                    .eq('Месец', month).eq('Година', year);
-
-                if (planErr) throw planErr;
+                const { data: plans } = await fetchAllRows('plan', 'id, "Вътрешно име"', q =>
+                    q.eq('Месец', month).eq('Година', year)
+                );
                 
                 if (!plans || plans.length === 0) {
                     document.getElementById('content').innerHTML = "<div style='text-align:center;'>Няма планове за този месец.</div>";
                     return;
                 }
 
-                let planIds = plans.map(p => String(p.id));
+                const planIds = plans.map(p => String(p.id).trim());
+                const planIdSet = new Set(planIds);
+                const monthYearLower = `${month} ${year}`.trim().toLowerCase();
 
-                // Fetch reports (otcheti) for packing
-                const { data: otcheti, error: otchErr } = await client.from('otcheti')
-                    .select('*')
-                    .in('ID План', planIds)
-                    .ilike('Операция', '%Опаковане - Кашон №%')
-                    .eq('Статус', 'Отчетено');
+                // Fetch reports (otcheti) for packing with pagination
+                const { data: allPackOtcheti } = await fetchAllRows('otcheti', '*', q =>
+                    q.ilike('Операция', '%Опаковане - Кашон №%').eq('Статус', 'Отчетено')
+                );
 
-                if (otchErr) throw otchErr;
+                const otcheti = (allPackOtcheti || []).filter(r => {
+                    const rawPId = String(r['ID План'] || '').trim();
+                    if (!rawPId) return false;
+                    if (planIdSet.has(rawPId)) return true;
+                    if (rawPId.toLowerCase() === monthYearLower) return true;
+                    const parts = rawPId.split(',').map(s => s.trim()).filter(Boolean);
+                    return parts.some(p => planIdSet.has(p));
+                });
 
-                if (!otcheti || otcheti.length === 0) {
+                if (otcheti.length === 0) {
                     document.getElementById('content').innerHTML = "<div style='text-align:center;'>Няма намерени опаковани кашони за този план.</div>";
                     return;
                 }
 
-                // Fetch Nomenclature for Description
-                const { data: nomData, error: nomErr } = await client.from('Номенклатура').select('*');
+                // Fetch Nomenclature for Description with pagination
+                const { data: nomData } = await fetchAllRows('Номенклатура', '*');
                 let nomMap = {};
-                if (!nomErr && nomData) {
+                let nomMapLower = {};
+                if (nomData) {
                     nomData.forEach(n => {
                         let name = String(n['Вътрешно име'] || '').trim();
                         let idCode = String(n['ID Детайл'] || '').trim();
                         let desc = String(n['Описание'] || '').trim();
-                        if (name) nomMap[name] = { idCode, desc };
-                        if (idCode) nomMap[idCode] = { idCode, desc };
+                        if (name) {
+                            nomMap[name] = { idCode, desc };
+                            nomMapLower[name.toLowerCase()] = { idCode, desc };
+                        }
+                        if (idCode) {
+                            nomMap[idCode] = { idCode, desc };
+                            nomMapLower[idCode.toLowerCase()] = { idCode, desc };
+                        }
                     });
                 }
 
@@ -143,15 +184,16 @@
                     
                     if (!boxes[boxNum]) boxes[boxNum] = [];
                     
-                    let detailInternal = String(r['ID Детайл'] || '');
+                    let detailInternal = String(r['ID Детайл'] || '').trim();
                     let qty = parseFloat(r['Количество']) || 0;
                     
                     let itemNo = detailInternal;
                     let desc = '';
                     
-                    if (nomMap[detailInternal]) {
-                        itemNo = nomMap[detailInternal].idCode || detailInternal;
-                        desc = nomMap[detailInternal].desc || detailInternal;
+                    let nomEntry = nomMap[detailInternal] || nomMapLower[detailInternal.toLowerCase()];
+                    if (nomEntry) {
+                        itemNo = nomEntry.idCode || detailInternal;
+                        desc = nomEntry.desc || detailInternal;
                     }
 
                     boxes[boxNum].push({
@@ -179,12 +221,12 @@
                 if (targetBox) {
                     sortedBoxes = sortedBoxes.filter(bNum => String(bNum).trim().toLowerCase() === String(targetBox).trim().toLowerCase());
                     if (sortedBoxes.length === 0) {
-                        document.getElementById('content').innerHTML = `<div style='text-align:center; padding: 40px; color:#dc2626; font-size:1.2em; font-weight:bold;'>Няма намерени записи за Кашон № ${targetBox} (${month} ${year}).</div>`;
+                        document.getElementById('content').innerHTML = `<div style='text-align:center; padding: 40px; color:#dc2626; font-size:1.2em; font-weight:bold;'>Няма намерени записи за Кашон № ${escapeHtml(targetBox)} (${escapeHtml(month)} ${escapeHtml(year)}).</div>`;
                         return;
                     }
                     document.title = `Packing List - Box ${targetBox} (${month} ${year})`;
                     let printBtn = document.querySelector('#controls button');
-                    if (printBtn) printBtn.innerHTML = `🖨️ Принтирай Кашон № ${targetBox}`;
+                    if (printBtn) printBtn.innerHTML = `🖨️ Принтирай Кашон № ${escapeHtml(targetBox)}`;
                 } else {
                     document.title = `Packing List - ${month} ${year}`;
                 }
@@ -200,13 +242,18 @@
                     
                     let rowsHtml = '';
                     Object.values(mergedItems).forEach(item => {
-                        let descLines = item.desc.split('\\n').map(l => l.trim()).filter(l => l !== '').join('<br>');
-                        if (!descLines) descLines = item.internal;
+                        let descLines = String(item.desc || '')
+                            .split(/\r?\n/)
+                            .map(l => l.trim())
+                            .filter(l => l !== '')
+                            .map(l => escapeHtml(l))
+                            .join('<br>');
+                        if (!descLines) descLines = escapeHtml(item.internal);
                         
                         rowsHtml += `
                             <tr>
                                 <td>${item.qty}</td>
-                                <td>${item.itemNo}</td>
+                                <td>${escapeHtml(item.itemNo)}</td>
                                 <td class="desc">${descLines}</td>
                             </tr>
                         `;
@@ -248,7 +295,7 @@
 
             } catch (err) {
                 console.error(err);
-                document.getElementById('content').innerHTML = "<div style='color:red; text-align:center;'>Грешка при зареждане: " + err.message + "</div>";
+                document.getElementById('content').innerHTML = "<div style='color:red; text-align:center;'>Грешка при зареждане: " + escapeHtml(err && err.message ? err.message : err) + "</div>";
             }
         }
 

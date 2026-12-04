@@ -242,14 +242,14 @@
             const detailId = nomMatch ? (nomMatch['ID Детайл'] || item.code) : item.code;
 
             html += `
-                <div class="spotlight-result-row" onclick="openSpotlightPartDossier('${escapeStr(detailId)}')"
+                <div class="spotlight-result-row" onclick="openSpotlightPartDossier(decodeURIComponent('${encodeUriArg(detailId)}'))"
                      style="padding:10px 14px; border:1px solid #e2e8f0; border-radius:10px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; transition:all 0.15s ease; background:#ffffff;">
                     <div>
                         <div style="font-weight:800; font-size:1.02em; color:#1e293b;">
-                            <span style="color:#4f46e5; font-family:monospace; margin-right:6px;">${detailId}</span>
-                            <span>${titleName !== detailId ? titleName : ''}</span>
+                            <span style="color:#4f46e5; font-family:monospace; margin-right:6px;">${escapeHtml(detailId)}</span>
+                            <span>${titleName !== detailId ? escapeHtml(titleName) : ''}</span>
                         </div>
-                        <div style="font-size:0.82em; color:#64748b; margin-top:2px;">${item.hint} • Цел: <b>${item.target || 0} бр.</b></div>
+                        <div style="font-size:0.82em; color:#64748b; margin-top:2px;">${escapeHtml(item.hint)} • Цел: <b>${escapeHtml(item.target || 0)} бр.</b></div>
                     </div>
                     <button type="button" class="btn-primary" style="padding:5px 12px; font-size:0.82em; background:#e0e7ff; color:#4338ca; border:none; border-radius:6px; font-weight:800;">Виж досие ➔</button>
                 </div>
@@ -329,7 +329,7 @@
             container.innerHTML = `
                 <div style="text-align:center; padding:45px 20px; color:#64748b;">
                     <div style="font-size:2em; margin-bottom:8px;">🔍</div>
-                    <div style="font-weight:700; color:#1e293b; font-size:1.1em;">Няма намерени резултати за "${query}"</div>
+                    <div style="font-weight:700; color:#1e293b; font-size:1.1em;">Няма намерени резултати за "${escapeHtml(query)}"</div>
                     <div style="font-size:0.88em; margin-top:4px;">Опитайте с друг код, име или номер на чертеж.</div>
                 </div>
             `;
@@ -348,15 +348,15 @@
             const badgeColor = m.type === 'nomenclature' ? '#4338ca' : (m.type === 'sklad_material' ? '#b45309' : '#047857');
 
             html += `
-                <div class="spotlight-result-row" onclick="openSpotlightPartDossier('${escapeStr(m.code)}')"
+                <div class="spotlight-result-row" onclick="openSpotlightPartDossier(decodeURIComponent('${encodeUriArg(m.code)}'))"
                      style="padding:10px 14px; border:1px solid #e2e8f0; border-radius:10px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; transition:all 0.15s ease; background:#ffffff;">
                     <div style="flex:1; min-width:0; margin-right:12px;">
                         <div style="display:flex; align-items:center; gap:8px;">
-                            <span style="font-weight:900; font-family:monospace; color:#1e293b; font-size:1.05em;">${m.code}</span>
-                            ${m.name && m.name !== m.code ? `<span style="font-weight:700; color:#475569; font-size:0.95em;">${m.name}</span>` : ''}
-                            <span style="background:${badgeBg}; color:${badgeColor}; font-size:0.75em; font-weight:800; padding:2px 7px; border-radius:6px;">${m.itemType}</span>
+                            <span style="font-weight:900; font-family:monospace; color:#1e293b; font-size:1.05em;">${escapeHtml(m.code)}</span>
+                            ${m.name && m.name !== m.code ? `<span style="font-weight:700; color:#475569; font-size:0.95em;">${escapeHtml(m.name)}</span>` : ''}
+                            <span style="background:${badgeBg}; color:${badgeColor}; font-size:0.75em; font-weight:800; padding:2px 7px; border-radius:6px;">${escapeHtml(m.itemType)}</span>
                         </div>
-                        ${m.desc ? `<div style="font-size:0.82em; color:#64748b; margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${m.desc}</div>` : ''}
+                        ${m.desc ? `<div style="font-size:0.82em; color:#64748b; margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(m.desc)}</div>` : ''}
                     </div>
                     <div style="display:flex; gap:6px; align-items:center;">
                         <button type="button" class="btn-primary" style="padding:6px 12px; font-size:0.82em; background:#4f46e5; color:white; border:none; border-radius:6px; font-weight:800;">
@@ -387,7 +387,7 @@
         container.innerHTML = `
             <div style="text-align:center; padding:40px; color:#64748b;">
                 <div style="font-size:2em; margin-bottom:8px;">⚙️</div>
-                <div style="font-weight:700; font-size:1.05em; color:#1e293b;">Сглобяване на досието за ${partCode}...</div>
+                <div style="font-weight:700; font-size:1.05em; color:#1e293b;">Сглобяване на досието за ${escapeHtml(partCode)}...</div>
             </div>
         `;
 
@@ -599,6 +599,9 @@
             ? `${activePlans[0]['Месец']} ${activePlans[0]['Година']}` + (bomPlanQty > 0 ? ` (+ по БОМ в ${planDemandEntries.length} изд.)` : '')
             : (bomPlanQty > 0 ? `Чрез ${planDemandEntries.length} ${planDemandEntries.length === 1 ? 'изделие' : 'изделия'} в плана` : 'Няма активен');
 
+        const safeDrawingHref = safeHttpUrl(drawingUrl);
+        const safeSopHref = safeHttpUrl(sopUrl);
+
         // Построяване на HTML интерфейса на досието
         let html = `
             <div>
@@ -609,9 +612,9 @@
                         ⬅️ Назад към търсенето
                     </button>
                     <div style="display:flex; gap:8px;">
-                        ${drawingUrl ? `<a href="${drawingUrl}" target="_blank" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; padding:6px 12px; border-radius:8px; font-weight:800; font-size:0.85em; text-decoration:none; display:inline-flex; align-items:center; gap:5px;">📐 Чертеж</a>` : ''}
-                        ${sopUrl ? `<a href="${sopUrl}" target="_blank" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:6px 12px; border-radius:8px; font-weight:800; font-size:0.85em; text-decoration:none; display:inline-flex; align-items:center; gap:5px;">📋 СОП</a>` : ''}
-                        <button type="button" onclick="closeSpotlightModal(); if(typeof openResolverTree==='function') openResolverTree('${escapeStr(formalCode)}');"
+                        ${safeDrawingHref ? `<a href="${safeDrawingHref}" target="_blank" rel="noopener noreferrer" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; padding:6px 12px; border-radius:8px; font-weight:800; font-size:0.85em; text-decoration:none; display:inline-flex; align-items:center; gap:5px;">📐 Чертеж</a>` : ''}
+                        ${safeSopHref ? `<a href="${safeSopHref}" target="_blank" rel="noopener noreferrer" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:6px 12px; border-radius:8px; font-weight:800; font-size:0.85em; text-decoration:none; display:inline-flex; align-items:center; gap:5px;">📋 СОП</a>` : ''}
+                        <button type="button" onclick="closeSpotlightModal(); if(typeof openResolverTree==='function') openResolverTree(decodeURIComponent('${encodeUriArg(formalCode)}'));"
                                 style="background:#4338ca; color:white; border:none; padding:6px 14px; border-radius:8px; font-weight:800; font-size:0.85em; cursor:pointer; display:inline-flex; align-items:center; gap:5px; box-shadow:0 2px 4px rgba(67,56,202,0.3);">
                             🌳 BOM Resolver
                         </button>
@@ -621,11 +624,11 @@
                 <!-- Part Title Banner -->
                 <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:14px 18px; margin-bottom:14px;">
                     <div style="font-size:1.35em; font-weight:900; color:#1e293b; display:flex; align-items:center; gap:8px;">
-                        <span style="font-family:monospace; color:#4338ca;">${formalCode}</span>
-                        ${displayName !== formalCode ? `<span style="color:#0f172a;">— ${displayName}</span>` : ''}
+                        <span style="font-family:monospace; color:#4338ca;">${escapeHtml(formalCode)}</span>
+                        ${displayName !== formalCode ? `<span style="color:#0f172a;">— ${escapeHtml(displayName)}</span>` : ''}
                     </div>
                     <div style="font-size:0.85em; color:#64748b; margin-top:4px;">
-                        Тип: <b>${nom['Тип'] || 'Детайл'}</b> • Описание: <b>${nom['Описание'] || 'Няма въведено'}</b>
+                        Тип: <b>${escapeHtml(nom['Тип'] || 'Детайл')}</b> • Описание: <b>${escapeHtml(nom['Описание'] || 'Няма въведено')}</b>
                     </div>
                 </div>
 
@@ -649,17 +652,17 @@
                     <div style="background:#fffbeb; border:1.5px solid #fde68a; border-radius:10px; padding:12px; text-align:center;">
                         <div style="font-size:0.75em; font-weight:800; color:#92400e; text-transform:uppercase;">📦 Склад Суровина</div>
                         <div style="font-size:1.6em; font-weight:900; color:#d97706; margin:4px 0;">
-                            ${rawStock !== null ? rawStock : '—'} <span style="font-size:0.6em;">${rawUnit}</span>
+                            ${rawStock !== null ? rawStock : '—'} <span style="font-size:0.6em;">${escapeHtml(rawUnit)}</span>
                         </div>
-                        <div style="font-size:0.75em; color:#92400e;">${rawStock !== null ? (parseFloat(rawMaterial['Минимално количество']) > 0 ? 'Мин. буфер: ' + parseFloat(rawMaterial['Минимално количество']).toLocaleString('bg-BG') + ' ' + rawUnit : 'Налични материали') : 'Не е суровина'}</div>
+                        <div style="font-size:0.75em; color:#92400e;">${rawStock !== null ? (parseFloat(rawMaterial['Минимално количество']) > 0 ? 'Мин. буфер: ' + parseFloat(rawMaterial['Минимално количество']).toLocaleString('bg-BG') + ' ' + escapeHtml(rawUnit) : 'Налични материали') : 'Не е суровина'}</div>
                     </div>
 
                     <div style="background:#faf5ff; border:1.5px solid #e9d5ff; border-radius:10px; padding:12px; text-align:center;">
                         <div style="font-size:0.75em; font-weight:800; color:#6b21a8; text-transform:uppercase;">📅 Месечен План</div>
                         <div style="font-size:1.6em; font-weight:900; color:#7c3aed; margin:4px 0;">
-                            ${planCardQty} <span style="font-size:0.6em;">бр.</span>
+                            ${escapeHtml(planCardQty)} <span style="font-size:0.6em;">бр.</span>
                         </div>
-                        <div style="font-size:0.75em; color:#6b21a8;">${planCardSub}</div>
+                        <div style="font-size:0.75em; color:#6b21a8;">${escapeHtml(planCardSub)}</div>
                     </div>
                 </div>
 
@@ -672,16 +675,16 @@
                         </div>
                         <div style="padding:10px; display:flex; flex-direction:column; gap:6px;">
                             ${planDemandEntries.map(e => `
-                                <div onclick="openSpotlightPartDossier('${escapeStr(e.planCode)}')"
+                                <div onclick="openSpotlightPartDossier(decodeURIComponent('${encodeUriArg(e.planCode)}'))"
                                      style="background:#ffffff; border:1px solid #e9d5ff; border-radius:8px; padding:8px 12px; font-size:0.84em; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px;"
                                      onmouseover="this.style.borderColor='#7c3aed'; this.style.background='#fdfaff';" onmouseout="this.style.borderColor='#e9d5ff'; this.style.background='#ffffff';">
                                     <div style="min-width:0;">
                                         <div style="font-weight:800; color:#1e293b;">
-                                            <span style="color:#6b21a8;">${e.planCode}</span>
-                                            ${e.internalName ? `<span style="color:#64748b; font-weight:600; font-size:0.92em;"> (${e.internalName})</span>` : ''}
-                                            <span style="margin-left:6px; background:#f3e8ff; color:#7c3aed; padding:1px 6px; border-radius:4px; font-size:0.85em;">${e.monthYear || 'Активен'}</span>
+                                            <span style="color:#6b21a8;">${escapeHtml(e.planCode)}</span>
+                                            ${e.internalName ? `<span style="color:#64748b; font-weight:600; font-size:0.92em;"> (${escapeHtml(e.internalName)})</span>` : ''}
+                                            <span style="margin-left:6px; background:#f3e8ff; color:#7c3aed; padding:1px 6px; border-radius:4px; font-size:0.85em;">${escapeHtml(e.monthYear || 'Активен')}</span>
                                         </div>
-                                        ${e.paths.length > 0 ? `<div style="font-size:0.85em; color:#64748b; margin-top:2px;">Верига: ${e.paths.join(' | ')} ➔ <b>${formalCode}</b></div>` : ''}
+                                        ${e.paths.length > 0 ? `<div style="font-size:0.85em; color:#64748b; margin-top:2px;">Верига: ${e.paths.map(p => escapeHtml(p)).join(' | ')} ➔ <b>${escapeHtml(formalCode)}</b></div>` : ''}
                                     </div>
                                     <div style="text-align:right; white-space:nowrap;">
                                         <div style="font-weight:900; color:#7c3aed; font-size:1.05em;">Нужни: ${e.neededQty} бр.</div>
@@ -698,7 +701,7 @@
                     <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden;">
                         <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
                             <span>🔼 Влага се в (BOM Родители: ${bomParents.length} ${bomParents.length === 1 ? 'изделие' : 'изделия'})</span>
-                            <button type="button" onclick="spotlightNavigateToTab('bom', '${escapeStr(formalCode)}')" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.82em; cursor:pointer; text-decoration:underline;">Виж в БОМ ➔</button>
+                            <button type="button" onclick="spotlightNavigateToTab('bom', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.82em; cursor:pointer; text-decoration:underline;">Виж в БОМ ➔</button>
                         </div>
                         <div style="padding:10px; display:flex; flex-wrap:wrap; gap:8px;">
                             ${bomParents.map(p => {
@@ -706,10 +709,10 @@
                                 const borderCol = inActivePlan ? '#a855f7' : '#cbd5e1';
                                 const bgCol = inActivePlan ? '#faf5ff' : '#f8fafc';
                                 return `
-                                <div onclick="openSpotlightPartDossier('${escapeStr(p.parent)}')"
+                                <div onclick="openSpotlightPartDossier(decodeURIComponent('${encodeUriArg(p.parent)}'))"
                                      style="background:${bgCol}; border:1px solid ${borderCol}; border-radius:6px; padding:6px 10px; font-size:0.82em; cursor:pointer;"
                                      onmouseover="this.style.borderColor='#4338ca'; this.style.background='#eef2ff';" onmouseout="this.style.borderColor='${borderCol}'; this.style.background='${bgCol}';">
-                                    ${inActivePlan ? '📅 ' : ''}<b style="color:#4338ca;">${p.parent}</b> <span style="color:#64748b;">(×${p.qty})</span>
+                                    ${inActivePlan ? '📅 ' : ''}<b style="color:#4338ca;">${escapeHtml(p.parent)}</b> <span style="color:#64748b;">(×${p.qty})</span>
                                 </div>`;
                             }).join('')}
                         </div>
@@ -723,7 +726,7 @@
                         <div style="display:flex; flex-wrap:wrap; gap:8px;">
                             ${wipOps.map(w => `
                                 <div style="background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:6px 10px; font-size:0.85em; display:flex; align-items:center; gap:6px;">
-                                    <span style="font-weight:700; color:#334155;">${w.op}:</span>
+                                    <span style="font-weight:700; color:#334155;">${escapeHtml(w.op)}:</span>
                                     <span style="font-weight:900; color:#2563eb;">${w.qty} бр.</span>
                                 </div>
                             `).join('')}
@@ -737,7 +740,7 @@
                 <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden;">
                     <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
                         <span>🔄 Технологичен маршрут (${routeOps.length} операции)</span>
-                        <button type="button" onclick="spotlightNavigateToTab('marshruti', '${escapeStr(formalCode)}')" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.82em; cursor:pointer; text-decoration:underline;">Редактирай в Маршрути ➔</button>
+                        <button type="button" onclick="spotlightNavigateToTab('marshruti', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.82em; cursor:pointer; text-decoration:underline;">Редактирай в Маршрути ➔</button>
                     </div>
                     ${routeOps.length > 0 ? `
                         <table style="width:100%; border-collapse:collapse; font-size:0.82em;">
@@ -752,10 +755,10 @@
                             <tbody>
                                 ${routeOps.map(r => `
                                     <tr style="border-bottom:1px solid #f1f5f9;">
-                                        <td style="padding:6px 10px; font-weight:bold; color:#4338ca;">${r['№ Операция'] || '10'}</td>
-                                        <td style="padding:6px 10px; font-weight:700; color:#1e293b;">${r['Име на операция']}</td>
-                                        <td style="padding:6px 10px; color:#475569;">${r['Машина'] || 'Обща'}</td>
-                                        <td style="padding:6px 10px; text-align:center; color:#059669; font-weight:bold;">${r['Норма (мин/бр)'] ? r['Норма (мин/бр)'] + ' мин' : '—'}</td>
+                                        <td style="padding:6px 10px; font-weight:bold; color:#4338ca;">${escapeHtml(r['№ Операция'] || '10')}</td>
+                                        <td style="padding:6px 10px; font-weight:700; color:#1e293b;">${escapeHtml(r['Име на операция'])}</td>
+                                        <td style="padding:6px 10px; color:#475569;">${escapeHtml(r['Машина'] || 'Обща')}</td>
+                                        <td style="padding:6px 10px; text-align:center; color:#059669; font-weight:bold;">${r['Норма (мин/бр)'] ? escapeHtml(r['Норма (мин/бр)']) + ' мин' : '—'}</td>
                                     </tr>
                                 `).join('')}
                             </tbody>
@@ -768,14 +771,14 @@
                     <div style="margin-bottom:14px; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden;">
                         <div style="background:#f8fafc; padding:8px 12px; font-weight:800; font-size:0.85em; color:#334155; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
                             <span>🧩 Вложени компоненти (BOM Спецификация: ${bomChildren.length} детайла)</span>
-                            <button type="button" onclick="spotlightNavigateToTab('bom', '${escapeStr(formalCode)}')" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.82em; cursor:pointer; text-decoration:underline;">Виж в БОМ ➔</button>
+                            <button type="button" onclick="spotlightNavigateToTab('bom', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:none; border:none; color:#2563eb; font-weight:bold; font-size:0.82em; cursor:pointer; text-decoration:underline;">Виж в БОМ ➔</button>
                         </div>
                         <div style="padding:10px; display:flex; flex-wrap:wrap; gap:8px;">
                             ${bomChildren.map(c => `
-                                <div onclick="openSpotlightPartDossier('${escapeStr(c['ID Компонент'])}')" 
+                                <div onclick="openSpotlightPartDossier(decodeURIComponent('${encodeUriArg(c['ID Компонент'])}'))" 
                                      style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:6px 10px; font-size:0.82em; cursor:pointer;"
                                      onmouseover="this.style.borderColor='#4338ca'; this.style.background='#eef2ff';" onmouseout="this.style.borderColor='#cbd5e1'; this.style.background='#f8fafc';">
-                                    <b style="color:#4338ca;">${c['ID Компонент']}</b> ➔ ${c['Количество'] || 1} бр.
+                                    <b style="color:#4338ca;">${escapeHtml(c['ID Компонент'])}</b> ➔ ${escapeHtml(c['Количество'] || 1)} бр.
                                 </div>
                             `).join('')}
                         </div>
@@ -784,10 +787,10 @@
 
                 <!-- Долни Бутони за Бърз Преход (Quick Navigation) -->
                 <div style="background:#f1f5f9; border-radius:10px; padding:12px; display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
-                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('plan', '${escapeStr(formalCode)}')" style="background:#0284c7; padding:6px 12px; font-size:0.85em;">📅 Виж в План</button>
-                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('sklad_inventory', '${escapeStr(formalCode)}')" style="background:#059669; padding:6px 12px; font-size:0.85em;">🏭 Виж в Склад</button>
-                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('nomenklatura', '${escapeStr(formalCode)}')" style="background:#475569; padding:6px 12px; font-size:0.85em;">🗂️ В Номенклатура</button>
-                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('otcheti', '${escapeStr(formalCode)}')" style="background:#d97706; padding:6px 12px; font-size:0.85em;">📊 Виж в Отчети</button>
+                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('plan', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:#0284c7; padding:6px 12px; font-size:0.85em;">📅 Виж в План</button>
+                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('sklad_inventory', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:#059669; padding:6px 12px; font-size:0.85em;">🏭 Виж в Склад</button>
+                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('nomenklatura', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:#475569; padding:6px 12px; font-size:0.85em;">🗂️ В Номенклатура</button>
+                    <button type="button" class="btn-primary" onclick="spotlightNavigateToTab('otcheti', decodeURIComponent('${encodeUriArg(formalCode)}'))" style="background:#d97706; padding:6px 12px; font-size:0.85em;">📊 Виж в Отчети</button>
                 </div>
             </div>
         `;
@@ -798,7 +801,7 @@
             container.innerHTML = `
                 <div style="padding:20px; background:#fef2f2; border:1px solid #fecaca; border-radius:10px; color:#b91c1c;">
                     <div style="font-weight:800; margin-bottom:6px;">⚠️ Грешка при зареждане на досието</div>
-                    <div style="font-size:0.9em;">${err && err.message ? err.message : err}</div>
+                    <div style="font-size:0.9em;">${escapeHtml(err && err.message ? err.message : err)}</div>
                     <button type="button" onclick="showSpotlightState('search', true)" style="margin-top:10px; background:#ffffff; border:1px solid #fca5a5; color:#b91c1c; padding:5px 12px; border-radius:6px; font-weight:700; cursor:pointer;">⬅️ Назад</button>
                 </div>
             `;
@@ -819,8 +822,27 @@
         }
     };
 
+    function escapeHtml(str) {
+        if (str === undefined || str === null) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function encodeUriArg(str) {
+        return encodeURIComponent(String(str == null ? '' : str)).replace(/'/g, '%27');
+    }
+
+    function safeHttpUrl(url) {
+        const clean = String(url || '').trim();
+        return /^https?:\/\//i.test(clean) ? escapeHtml(clean) : '';
+    }
+
     function escapeStr(str) {
-        return String(str || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+        return escapeHtml(str);
     }
 
 })();

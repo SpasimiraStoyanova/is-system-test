@@ -5,6 +5,11 @@
 let activeSpotAudits = [];
 let spotAuditRealtimeChannel = null;
 window.pendingBlockingSpotAudit = null;
+const _submittingSpotAuditIds = new Set();
+
+function escapeSpotIlike(val) {
+    return String(val || '').trim().replace(/[\\%_]/g, '\\$&');
+}
 
 function normalizeAuditStr(str) {
     if (!str) return '';
@@ -144,6 +149,31 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
     const area = document.getElementById('terminalSpotAuditArea');
     if (!area) return;
 
+    window._draftSpotAuditInputs = window._draftSpotAuditInputs || {};
+    let focusedId = null;
+    let focusedSelStart = null;
+    let focusedSelEnd = null;
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl.id && activeEl.id.startsWith('spot_input_')) {
+        focusedId = activeEl.id;
+        try {
+            focusedSelStart = activeEl.selectionStart;
+            focusedSelEnd = activeEl.selectionEnd;
+        } catch (e) {}
+    }
+    area.querySelectorAll('input[id^="spot_input_"]').forEach(inp => {
+        const aId = inp.id.slice(11);
+        if (inp.value !== '') {
+            window._draftSpotAuditInputs[aId] = inp.value;
+        } else {
+            delete window._draftSpotAuditInputs[aId];
+        }
+    });
+    const validIds = new Set((audits || []).map(a => String(a.id)));
+    Object.keys(window._draftSpotAuditInputs).forEach(k => {
+        if (!validIds.has(String(k))) delete window._draftSpotAuditInputs[k];
+    });
+
     let html = '';
     audits.forEach(audit => {
         let expQty = parseFloat(audit.expected_qty) || 0;
@@ -229,7 +259,7 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
                 </div>
 
                 <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <input type="number" id="spot_input_${audit.id}" min="0" placeholder="Въведете преброената бройка..." inputmode="numeric" style="
+                    <input type="number" id="spot_input_${audit.id}" min="0" value="${escapeAuditHtml((window._draftSpotAuditInputs && window._draftSpotAuditInputs[audit.id] !== undefined) ? window._draftSpotAuditInputs[audit.id] : '')}" data-audit-id="${audit.id}" oninput="window._draftSpotAuditInputs = window._draftSpotAuditInputs || {}; var aid = this.dataset.auditId; if (this.value !== '') { window._draftSpotAuditInputs[aid] = this.value; } else { delete window._draftSpotAuditInputs[aid]; }" placeholder="Въведете преброената бройка..." inputmode="numeric" style="
                         flex: 1 1 200px;
                         padding: 12px 14px;
                         font-size: 1.15em;
@@ -241,7 +271,7 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
                         color: #1e293b;
                         background: white;
                     ">
-                    <button type="button" onclick="submitSpotAuditCustom(${audit.id}, ${expQty})" style="
+                    <button type="button" id="spot_btn_${audit.id}" onclick="submitSpotAuditCustom(${audit.id}, ${expQty})" style="
                         flex: 0 0 auto;
                         background: #7c3aed;
                         color: white;
@@ -263,6 +293,17 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
 
     area.innerHTML = html;
     area.style.display = 'block';
+    if (focusedId) {
+        const restoredInp = document.getElementById(focusedId);
+        if (restoredInp) {
+            restoredInp.focus({ preventScroll: true });
+            try {
+                if (focusedSelStart !== null && restoredInp.setSelectionRange) {
+                    restoredInp.setSelectionRange(focusedSelStart, focusedSelEnd);
+                }
+            } catch (e) {}
+        }
+    }
 }
 
 /**
@@ -403,8 +444,8 @@ function showBlockingSpotAuditModal(audit) {
 }
 
 function escapeAuditHtml(str) {
-    if (!str) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    if (str === undefined || str === null) return '';
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 async function submitSpotAuditCustom(auditId, expectedQty) {
@@ -445,30 +486,40 @@ function evaluateAutoDeficitAudit(expectedQty, missingQty, reportedQty) {
 }
 
 async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
-    let diff = reportedQty - expectedQty;
-    let isDiscrepancy = (diff !== 0);
+    if (_submittingSpotAuditIds.has(auditId)) return;
+    _submittingSpotAuditIds.add(auditId);
 
-    const confirmRes = await Swal.fire({
-        title: 'Потвърждение на ревизия',
-        html: `Потвърждавате ли, че пред машината са преброени точно <b style="color:#7e22ce; font-size:1.3em;">${reportedQty} бр.</b>?`,
-        icon: 'question',
-        showCancelButton: true,
-        confirmButtonColor: '#7e22ce',
-        cancelButtonColor: '#94a3b8',
-        confirmButtonText: '✅ ДА, ПОТВЪРЖДАВАМ',
-        cancelButtonText: 'Отказ',
-        allowOutsideClick: false,
-        allowEscapeKey: false
-    });
-
-    if (!confirmRes.isConfirmed) {
-        window.pendingBlockingSpotAudit = null;
-        return;
-    }
-
-    Swal.fire({ title: 'Запис на ревизията...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    const cardBtn = document.getElementById('spot_btn_' + auditId) || document.querySelector('#spot_card_' + auditId + ' button');
+    const modalBtn = document.getElementById('btn_modal_submit_custom');
+    const btns = [cardBtn, modalBtn].filter(Boolean);
+    const prevBtnStates = btns.map(b => ({ el: b, disabled: b.disabled, text: b.innerHTML }));
+    btns.forEach(b => { b.disabled = true; });
 
     try {
+        let diff = reportedQty - expectedQty;
+        let isDiscrepancy = (diff !== 0);
+
+        const confirmRes = await Swal.fire({
+            title: 'Потвърждение на ревизия',
+            html: `Потвърждавате ли, че пред машината са преброени точно <b style="color:#7e22ce; font-size:1.3em;">${escapeAuditHtml(reportedQty)} бр.</b>?`,
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonColor: '#7e22ce',
+            cancelButtonColor: '#94a3b8',
+            confirmButtonText: '✅ ДА, ПОТВЪРЖДАВАМ',
+            cancelButtonText: 'Отказ',
+            allowOutsideClick: false,
+            allowEscapeKey: false
+        });
+
+        if (!confirmRes.isConfirmed) {
+            window.pendingBlockingSpotAudit = null;
+            return;
+        }
+
+        btns.forEach(b => { b.innerHTML = '⏳ ЗАПИС...'; });
+        Swal.fire({ title: 'Запис на ревизията...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+
         let targetAudit = activeSpotAudits.find(a => a.id === auditId);
         if (!targetAudit) {
             try {
@@ -530,6 +581,7 @@ async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
         }
 
         window.pendingBlockingSpotAudit = null;
+        if (window._draftSpotAuditInputs) delete window._draftSpotAuditInputs[auditId];
 
         if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
 
@@ -551,7 +603,7 @@ async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
             await Swal.fire({
                 icon: 'success',
                 title: 'Ревизията е записана!',
-                html: `Отчетът беше записан успешно на името на:<br><b style="color:#4338ca; font-size:1.15em;">${worker}</b><br><small style="color:#64748b;">Дата и час: ${new Date().toLocaleTimeString('bg-BG')}</small>`,
+                html: `Отчетът беше записан успешно на името на:<br><b style="color:#4338ca; font-size:1.15em;">${escapeAuditHtml(worker)}</b><br><small style="color:#64748b;">Дата и час: ${new Date().toLocaleTimeString('bg-BG')}</small>`,
                 timer: 2000,
                 showConfirmButton: false
             });
@@ -571,6 +623,14 @@ async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
     } catch (err) {
         console.error('Грешка при запис на ревизия:', err);
         Swal.fire('Грешка при запис', err.message, 'error');
+    } finally {
+        _submittingSpotAuditIds.delete(auditId);
+        prevBtnStates.forEach(s => {
+            if (document.body.contains(s.el)) {
+                s.el.disabled = s.disabled;
+                s.el.innerHTML = s.text;
+            }
+        });
     }
 }
 
@@ -601,7 +661,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, worker, evalRes = null) {
     try {
-        const partName = auditNotes.reported_part || (audit && audit.part_code);
+        const partName = String(auditNotes.reported_part || (audit && audit.part_code) || '').trim();
+        if (!partName) return;
         const rawMissingQty = parseFloat(auditNotes.missing_qty) || 0;
         const expectedQty = (audit && audit.expected_qty !== undefined && audit.expected_qty !== null)
             ? (parseFloat(audit.expected_qty) || 0)
@@ -615,6 +676,24 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
         const reportedOpName = auditNotes.reported_op_name;
         const reportedMachine = auditNotes.reported_machine;
 
+        const { data: pendingList } = await client
+            .from('material_requests')
+            .select('*')
+            .ilike('part_name', escapeSpotIlike(partName))
+            .eq('status', 'Чакаща')
+            .order('created_at', { ascending: false })
+            .limit(20);
+
+        const existingReqs = (pendingList || []).filter(r => {
+            try {
+                const n = JSON.parse(r.notes || '{}');
+                return n.type === 'discrepancy' && (n.phase === 'spot_audit_pending' || !n.phase);
+            } catch (e) { return false; }
+        });
+        const fallbackDiscReqs = existingReqs.length > 0 ? existingReqs : (pendingList || []).filter(r => {
+            try { return JSON.parse(r.notes || '{}').type === 'discrepancy'; } catch (e) { return false; }
+        });
+
         if (evaluation.hasTransit) {
             // СЛУЧАЙ А: Физически липсват бройки пред предходната операция с буфер (пълен или частичен транзит!)
             // Не пипаме ръчно inventory на upstream операцията: при каскадно доотчитане тригерът ще извади точните бройки.
@@ -622,24 +701,6 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
             if (intermediateOps.length > 0) {
                 const nextOp = intermediateOps[0];
                 const remainingOps = intermediateOps.slice(1);
-
-                const { data: pendingList } = await client
-                    .from('material_requests')
-                    .select('*')
-                    .ilike('part_name', partName.trim())
-                    .eq('status', 'Чакаща')
-                    .order('created_at', { ascending: false })
-                    .limit(20);
-
-                const existingReqs = (pendingList || []).filter(r => {
-                    try {
-                        const n = JSON.parse(r.notes || '{}');
-                        return n.type === 'discrepancy' && (n.phase === 'spot_audit_pending' || !n.phase);
-                    } catch (e) { return false; }
-                });
-                const fallbackDiscReqs = existingReqs.length > 0 ? existingReqs : (pendingList || []).filter(r => {
-                    try { return JSON.parse(r.notes || '{}').type === 'discrepancy'; } catch (e) { return false; }
-                });
 
                 const targetCascadePart = auditNotes.audit_target_part || (audit && audit.part_code) || partName;
                 const nextNotes = {
@@ -710,6 +771,43 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                             notes: JSON.stringify(nextNotes)
                         }]);
                 }
+            } else if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
+                const hasIssue = evaluation.overReportedQty > 0 || evaluation.remainingDiff < 0;
+                const transitNotes = {
+                    type: 'discrepancy',
+                    phase: hasIssue ? 'over_reporting_detected' : 'transit_confirmed',
+                    reported_by_part: partName,
+                    reported_qty: auditNotes.reported_qty,
+                    reported_by_op_num: reportedOpNum,
+                    reported_by_op_name: reportedOpName,
+                    missing_qty: rawMissingQty,
+                    transit_qty: evaluation.transitQty,
+                    over_reported_qty: evaluation.overReportedQty,
+                    remaining_diff: evaluation.remainingDiff,
+                    upstream_op_num: upstreamOpNum,
+                    upstream_op_name: upstreamOpName,
+                    upstream_machine: upstreamMachine,
+                    upstream_confirmed_qty: evaluation.reportedQty,
+                    upstream_expected_qty: evaluation.expectedQty,
+                    audit_confirmed_by: worker,
+                    audit_result: 'TRANSIT_CONFIRMED'
+                };
+                const transitReasons = `Ревизията на Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди ${evaluation.reportedQty} бр. при очаквани ${evaluation.expectedQty} бр. (${cascadeQty} бр. потвърден транзит, без междинни операции).` +
+                    (evaluation.overReportedQty > 0 ? ` Надписани на Оп. ${reportedOpNum}: ${evaluation.overReportedQty} бр.` : '') +
+                    (evaluation.remainingDiff < 0 ? ` Допълнителна липса пред ${upstreamMachine}: ${evaluation.remainingDiff} бр.` : '');
+                const updPayload = {
+                    reasons: transitReasons,
+                    notes: JSON.stringify(transitNotes)
+                };
+                if (!hasIssue) {
+                    updPayload.status = 'Осигурена';
+                    updPayload.resolved_at = new Date().toISOString();
+                    updPayload.resolved_by = `${worker} (потвърден транзит ${cascadeQty} бр.)`;
+                }
+                await client
+                    .from('material_requests')
+                    .update(updPayload)
+                    .eq('id', fallbackDiscReqs[0].id);
             }
         } else {
             // СЛУЧАЙ Б: Всички очаквани бройки стоят физически пред машината -> грешка/надписване при последния отчет!
@@ -732,22 +830,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
 
             const alertReasons = `🚨 Внимание: Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди физическа наличност от ${evaluation.reportedQty} бр. (очаквани ${evaluation.expectedQty} бр.)! Грешка при отчет на Оп. ${reportedOpNum} (${reportedOpName}) - надписани ${rawMissingQty} бр. Сигнал към Началник смяна.`;
 
-            const { data: pendingList } = await client
-                .from('material_requests')
-                .select('*')
-                .ilike('part_name', partName.trim())
-                .eq('status', 'Чакаща')
-                .order('created_at', { ascending: false })
-                .limit(20);
-
-            const existingReqs = (pendingList || []).filter(r => {
-                try {
-                    const n = JSON.parse(r.notes || '{}');
-                    return n.type === 'discrepancy';
-                } catch (e) { return false; }
-            });
-
-            if (existingReqs && existingReqs.length > 0) {
+            if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
                 await client
                     .from('material_requests')
                     .update({
@@ -757,7 +840,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                         reasons: alertReasons,
                         notes: JSON.stringify(alertNotes)
                     })
-                    .eq('id', existingReqs[0].id);
+                    .eq('id', fallbackDiscReqs[0].id);
             } else {
                 await client
                     .from('material_requests')

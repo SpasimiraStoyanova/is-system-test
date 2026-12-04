@@ -8,6 +8,37 @@ let customReportEnd = '';
 
 let reportCachedData = null;
 
+function formatReportLocalYmd(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function parseReportLocalDate(dateStr) {
+    const parts = String(dateStr || '').split('-');
+    if (parts.length === 3) {
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        const d = parseInt(parts[2], 10);
+        if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
+            return new Date(y, m - 1, d, 12, 0, 0);
+        }
+    }
+    return new Date(dateStr);
+}
+
+function escapeReportHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function openExecutiveReportModal() {
     const backdrop = document.getElementById('reportModalBackdrop');
     if (!backdrop) return;
@@ -61,7 +92,8 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         const startIso = startDate.toISOString();
         const endIso = endDate.toISOString();
         const nowIso = new Date().toISOString();
-        const next7DaysIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+        const next7DaysDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        const next7DaysIso = formatReportLocalYmd(next7DaysDate);
 
         // Fetch data in parallel
         const [otchetiRes, skladRes, invRes, eventsRes, persRes, reqsRes] = await Promise.all([
@@ -174,7 +206,7 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         const totalCriticalAlerts = criticalMaterials.length + criticalParts.length;
 
         // 3. Maintenance Events
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = formatReportLocalYmd(new Date());
         const upcomingEvents = events.filter(e => {
             if (e.status === 'completed') return false;
             const eDate = e.event_date;
@@ -207,7 +239,7 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         contentEl.innerHTML = `
             <div style="color:#dc2626; text-align:center; padding:30px; background:#fef2f2; border-radius:8px;">
                 <div style="font-size:1.4em; font-weight:800; margin-bottom:8px;">⚠️ Грешка при генериране на отчета</div>
-                <div>${err.message || err}</div>
+                <div>${escapeReportHtml(err.message || err)}</div>
             </div>
         `;
     }
@@ -217,7 +249,7 @@ function renderReportUI(data) {
     const contentEl = document.getElementById('reportModalContent');
     if (!contentEl) return;
 
-    const todayStr = data.todayStr || new Date().toISOString().split('T')[0];
+    const todayStr = data.todayStr || formatReportLocalYmd(new Date());
     const startFormatted = data.startDate.toLocaleDateString('bg-BG');
     const endFormatted = data.endDate.toLocaleDateString('bg-BG');
 
@@ -249,9 +281,9 @@ function renderReportUI(data) {
 
             <div id="reportCustomDatesRow" style="display:${currentReportPeriod === 'custom' ? 'flex' : 'none'}; gap:12px; align-items:center; background:#ffffff; padding:10px 16px; border-radius:8px; border:1px solid #cbd5e1; margin-top:-6px;">
                 <label style="font-weight:bold; font-size:0.9em; color:#334155;">От дата:</label>
-                <input type="date" id="reportCustomStart" class="form-input" style="width:auto; padding:5px 8px;" value="${data.startDate.toISOString().split('T')[0]}">
+                <input type="date" id="reportCustomStart" class="form-input" style="width:auto; padding:5px 8px;" value="${formatReportLocalYmd(data.startDate)}">
                 <label style="font-weight:bold; font-size:0.9em; color:#334155;">До дата:</label>
-                <input type="date" id="reportCustomEnd" class="form-input" style="width:auto; padding:5px 8px;" value="${data.endDate.toISOString().split('T')[0]}">
+                <input type="date" id="reportCustomEnd" class="form-input" style="width:auto; padding:5px 8px;" value="${formatReportLocalYmd(data.endDate)}">
                 <button class="btn-primary" onclick="setReportPeriod('custom')" style="padding:6px 14px; font-size:0.85em;">Приложи</button>
             </div>
 
@@ -275,7 +307,7 @@ function renderReportUI(data) {
                     <ul style="margin:6px 0 0 18px; padding:0; font-size:0.88em; color:#9a3412;">
                         ${data.pendingDiscrepancies.map(d => {
                             let o = {}; try { o = JSON.parse(d.notes || '{}'); } catch(e) {}
-                            return `<li><b>${d.part_name}</b>: на ${d.op_name} са отчетени <b>${o.reported_qty || ''} бр.</b>, а от предходна Оп. ${o.target_op_num || ''} (${o.target_machine || ''}) има само <b>${o.prev_qty || 0} бр.</b> (липсват <b>${o.missing_qty || ''} бр.</b>)</li>`;
+                            return `<li><b>${escapeReportHtml(d.part_name)}</b>: на ${escapeReportHtml(d.op_name)} са отчетени <b>${escapeReportHtml(o.reported_qty || '')} бр.</b>, а от предходна Оп. ${escapeReportHtml(o.target_op_num || '')} (${escapeReportHtml(o.target_machine || '')}) има само <b>${escapeReportHtml(o.prev_qty ?? 0)} бр.</b> (липсват <b>${escapeReportHtml(o.missing_qty || '')} бр.</b>)</li>`;
                         }).join('')}
                     </ul>
                 </div>
@@ -336,11 +368,11 @@ function renderReportUI(data) {
                                     const lastDateStr = it.lastDate ? new Date(it.lastDate).toLocaleDateString('bg-BG') : '—';
                                     return `
                                         <tr>
-                                            <td style="font-weight: 800; color:#1e293b;">${it.code}</td>
+                                            <td style="font-weight: 800; color:#1e293b;">${escapeReportHtml(it.code)}</td>
                                             <td style="text-align:center; font-weight:800; color:#047857; font-size:1.05em;">${it.produced.toLocaleString('bg-BG')} бр.</td>
                                             <td style="text-align:center; font-weight:bold; color:${it.scrap > 0 ? '#b91c1c' : '#94a3b8'};">${it.scrap} бр.</td>
                                             <td style="text-align:center; font-weight:bold; color:${parseFloat(pct) > 2 ? '#b91c1c' : '#64748b'};">${pct}%</td>
-                                            <td style="font-size:0.85em; color:#475569;"><div style="max-width:350px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${opsList}</div></td>
+                                            <td style="font-size:0.85em; color:#475569;"><div style="max-width:350px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeReportHtml(opsList)}</div></td>
                                             <td style="text-align:right; font-size:0.85em; color:#64748b;">${lastDateStr}</td>
                                         </tr>
                                     `;
@@ -370,7 +402,7 @@ function renderReportUI(data) {
                             <tbody>
                                 ${data.operatorStats.length > 0 ? data.operatorStats.map(op => `
                                     <tr>
-                                        <td style="font-weight: 800; color:#1e293b;">👤 ${op.name}</td>
+                                        <td style="font-weight: 800; color:#1e293b;">👤 ${escapeReportHtml(op.name)}</td>
                                         <td style="text-align:center; font-weight:800; color:#047857;">${op.produced.toLocaleString('bg-BG')}</td>
                                         <td style="text-align:center; font-weight:bold; color:${op.scrap > 0 ? '#b91c1c' : '#94a3b8'};">${op.scrap}</td>
                                         <td style="text-align:center; font-weight:bold; color:#475569;">${op.count}</td>
@@ -404,16 +436,16 @@ function renderReportUI(data) {
                                     ...data.criticalMaterials.map(m => `
                                         <tr>
                                             <td><span class="resolver-pill" style="background:#e0e7ff; color:#4338ca; font-size:0.75em;">📦 Суровина</span></td>
-                                            <td style="font-weight:800; color:#1e293b;">${m.code}</td>
-                                            <td style="text-align:center; font-weight:800; color:#b91c1c;">${m.stock.toLocaleString('bg-BG')} ${m.unit}</td>
-                                            <td style="text-align:center; font-weight:bold; color:#475569;">${m.minStock.toLocaleString('bg-BG')} ${m.unit}</td>
-                                            <td style="text-align:center;"><span class="resolver-stock-deficit">🔴 -${m.deficit.toLocaleString('bg-BG')} ${m.unit}</span></td>
+                                            <td style="font-weight:800; color:#1e293b;">${escapeReportHtml(m.code)}</td>
+                                            <td style="text-align:center; font-weight:800; color:#b91c1c;">${m.stock.toLocaleString('bg-BG')} ${escapeReportHtml(m.unit)}</td>
+                                            <td style="text-align:center; font-weight:bold; color:#475569;">${m.minStock.toLocaleString('bg-BG')} ${escapeReportHtml(m.unit)}</td>
+                                            <td style="text-align:center;"><span class="resolver-stock-deficit">🔴 -${m.deficit.toLocaleString('bg-BG')} ${escapeReportHtml(m.unit)}</span></td>
                                         </tr>
                                     `),
                                     ...data.criticalParts.map(p => `
                                         <tr>
                                             <td><span class="resolver-pill" style="background:#fef3c7; color:#92400e; font-size:0.75em;">🛠️ Детайл</span></td>
-                                            <td style="font-weight:800; color:#1e293b;">${p.code}</td>
+                                            <td style="font-weight:800; color:#1e293b;">${escapeReportHtml(p.code)}</td>
                                             <td style="text-align:center; font-weight:800; color:#b91c1c;">${p.stock.toLocaleString('bg-BG')} бр.</td>
                                             <td style="text-align:center; font-weight:bold; color:#475569;">${p.minStock.toLocaleString('bg-BG')} бр.</td>
                                             <td style="text-align:center;"><span class="resolver-stock-deficit">🔴 -${p.deficit.toLocaleString('bg-BG')} бр.</span></td>
@@ -449,12 +481,12 @@ function renderReportUI(data) {
                                     return `
                                         <tr>
                                             <td style="font-weight:800; color:${isOverdue ? '#b91c1c' : '#1e293b'};">
-                                                ${e.event_date ? new Date(e.event_date).toLocaleDateString('bg-BG') : '—'}
+                                                ${e.event_date ? parseReportLocalDate(e.event_date).toLocaleDateString('bg-BG') : '—'}
                                                 ${isOverdue ? '<span style="color:#b91c1c; font-size:0.75em; margin-left:4px;">(Просрочено!)</span>' : ''}
                                             </td>
-                                            <td style="font-weight:800; color:#4338ca;">${e.machine_name || 'Н/А'}</td>
-                                            <td style="font-weight:600; color:#1e293b;">${e.title || 'Поддръжка'}</td>
-                                            <td style="text-align:center;"><span class="resolver-pill" style="background:#fee2e2; color:#b91c1c; font-size:0.75em;">${e.priority || 'Нормален'}</span></td>
+                                            <td style="font-weight:800; color:#4338ca;">${escapeReportHtml(e.machine_name || 'Н/А')}</td>
+                                            <td style="font-weight:600; color:#1e293b;">${escapeReportHtml(e.title || 'Поддръжка')}</td>
+                                            <td style="text-align:center;"><span class="resolver-pill" style="background:#fee2e2; color:#b91c1c; font-size:0.75em;">${escapeReportHtml(e.priority || 'Нормален')}</span></td>
                                             <td style="text-align:right;"><span class="resolver-pill" style="background:#fef3c7; color:#92400e; font-size:0.75em;">⏳ В очакване</span></td>
                                         </tr>
                                     `;
@@ -549,8 +581,8 @@ async function sendReportPushNotification() {
         html: `
             <div style="text-align:left; font-size:0.95em; color:#334155;">
                 Системата ще изпрати оперативно Push съобщение през OneSignal до абонираните устройства:<br><br>
-                <b>Заглавие:</b> ${title}<br>
-                <b>Съобщение:</b> ${body}
+                <b>Заглавие:</b> ${escapeReportHtml(title)}<br>
+                <b>Съобщение:</b> ${escapeReportHtml(body)}
             </div>
         `,
         icon: 'question',
@@ -617,6 +649,6 @@ function exportReportToExcel() {
     const wsCrit = XLSX.utils.json_to_sheet(critRows);
     XLSX.utils.book_append_sheet(wb, wsCrit, 'Критичен Склад');
 
-    const fileName = `AMCI_Svodka_${d.startDate.toISOString().split('T')[0]}_${d.endDate.toISOString().split('T')[0]}.xlsx`;
+    const fileName = `AMCI_Svodka_${formatReportLocalYmd(d.startDate)}_${formatReportLocalYmd(d.endDate)}.xlsx`;
     XLSX.writeFile(wb, fileName);
 }

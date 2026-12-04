@@ -98,6 +98,7 @@ function updateBoxAssignmentSummary() {
 // -------------------------------------------------------------
 
 async function handlePackingSubmit(taskId, btn) {
+    if (btn && btn.disabled) return;
     let taskData = globalTasks.find(t => t.id === taskId);
     if (!taskData) {
         Swal.fire('Грешка', 'Задачата не е намерена в паметта! (ID: ' + taskId + ')', 'error');
@@ -136,8 +137,7 @@ async function handlePackingSubmit(taskId, btn) {
             cancelButtonText: 'Отказ'
         }).then(async (result) => {
             if (result.isConfirmed) {
-                btn.disabled = true; 
-                btn.innerHTML = "ЗАПИС..."; 
+                if (btn) { btn.disabled = true; btn.innerHTML = "ЗАПИС..."; }
                 Swal.fire({ title: 'Запис на отчета...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
                 
                 try {
@@ -177,7 +177,7 @@ async function handlePackingSubmit(taskId, btn) {
                     });
                 } catch(err) { 
                     Swal.fire('❌ Грешка при запис', err.message, 'error'); 
-                    btn.disabled = false; 
+                    if (btn) btn.disabled = false; 
                     updateTaskBtn(taskId);
                 }
             }
@@ -194,8 +194,7 @@ async function handlePackingSubmit(taskId, btn) {
             cancelButtonText: 'Отказ'
         }).then(async (result) => {
             if (result.isConfirmed) {
-                btn.disabled = true; 
-                btn.innerHTML = "ЗАПИС..."; 
+                if (btn) { btn.disabled = true; btn.innerHTML = "ЗАПИС..."; }
                 Swal.fire({ title: 'Запис на отчета...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
                 
                 try {
@@ -230,7 +229,7 @@ async function handlePackingSubmit(taskId, btn) {
                     });
                 } catch(err) { 
                     Swal.fire('❌ Грешка при запис', err.message, 'error'); 
-                    btn.disabled = false; 
+                    if (btn) btn.disabled = false; 
                     updateTaskBtn(taskId);
                 }
             }
@@ -243,6 +242,7 @@ async function handlePackingSubmit(taskId, btn) {
 // -------------------------------------------------------------
 
 async function executeBoxAssignment(btn) {
+    if (btn && btn.disabled) return;
     let masterBoxInput = document.getElementById('masterBoxNumber');
     let boxNum = masterBoxInput ? masterBoxInput.value.trim() : '';
 
@@ -284,8 +284,10 @@ async function executeBoxAssignment(btn) {
         cancelButtonText: 'Отказ'
     }).then(async (res) => {
         if (res.isConfirmed) {
-            btn.disabled = true;
-            btn.innerHTML = "ОБРАБОТВАНЕ...";
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = "ОБРАБОТВАНЕ...";
+            }
             Swal.fire({ title: 'Разпределяне в кашона...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
             try {
@@ -348,10 +350,12 @@ async function executeBoxAssignment(btn) {
                 document.querySelectorAll('.assign-qty-input').forEach(i => i.value = 0);
 
                 // Връщаме бутона в нормално начално състояние
-                btn.disabled = true;
-                btn.innerHTML = `📦 ПРИБЕРИ В КАШОНА`;
-                btn.style.opacity = '0.5';
-                btn.style.cursor = 'not-allowed';
+                if (btn) {
+                    btn.disabled = true;
+                    btn.innerHTML = `📦 ПРИБЕРИ В КАШОНА`;
+                    btn.style.opacity = '0.5';
+                    btn.style.cursor = 'not-allowed';
+                }
 
                 Swal.fire({
                     icon: 'success',
@@ -372,7 +376,7 @@ async function executeBoxAssignment(btn) {
             } catch (err) {
                 console.error("Box assignment error:", err);
                 Swal.fire('❌ Грешка при запис', err.message, 'error');
-                btn.disabled = false;
+                if (btn) btn.disabled = false;
                 updateBoxAssignmentSummary();
             }
         }
@@ -387,15 +391,23 @@ function printBoxByIndex(idx) {
     let boxNum = window.__boxedCartonList && window.__boxedCartonList[idx];
     if (!boxNum) return;
 
-    let month = window.currentActiveMonth || (typeof currentActiveMonth !== 'undefined' ? currentActiveMonth : '');
-    let year = window.currentActiveYear || (typeof currentActiveYear !== 'undefined' ? currentActiveYear : '');
+    let month = '';
+    let year = '';
 
-    // Резервно извличане от данните на кашона, ако липсват в глобалните променливи
-    if ((!month || !year) && typeof globalBoxedCartons !== 'undefined' && globalBoxedCartons[boxNum]) {
+    // Извличаме месец/година от самия кашон (приоритетно)
+    if (typeof globalBoxedCartons !== 'undefined' && globalBoxedCartons[boxNum]) {
         let box = globalBoxedCartons[boxNum];
-        if (box.items) {
+        if (box.month && box.year) {
+            month = box.month;
+            year = box.year;
+        } else if (box.items) {
             for (let k in box.items) {
                 let it = box.items[k];
+                if (it.month && it.year) {
+                    month = it.month;
+                    year = it.year;
+                    break;
+                }
                 if (it.plan_name) {
                     let parts = it.plan_name.trim().split(/\s+/);
                     if (parts.length >= 2) {
@@ -406,6 +418,11 @@ function printBoxByIndex(idx) {
                 }
             }
         }
+    }
+
+    if (!month || !year) {
+        month = window.currentActiveMonth || (typeof currentActiveMonth !== 'undefined' ? currentActiveMonth : '');
+        year = window.currentActiveYear || (typeof currentActiveYear !== 'undefined' ? currentActiveYear : '');
     }
 
     if (!month || !year) {
@@ -420,6 +437,13 @@ function printBoxByIndex(idx) {
 async function renameBoxByIndex(idx) {
     let oldBoxNum = window.__boxedCartonList && window.__boxedCartonList[idx];
     if (!oldBoxNum) return;
+
+    let box = globalBoxedCartons[oldBoxNum];
+    let reportIds = box && Array.isArray(box.reports) ? box.reports.map(r => r.id).filter(Boolean) : [];
+    if (reportIds.length === 0) {
+        Swal.fire('Грешка', 'Не са намерени активни записи за този кашон.', 'error');
+        return;
+    }
 
     const { value: newBoxNum } = await Swal.fire({
         title: 'Промяна на номер на кашон',
@@ -446,7 +470,9 @@ async function renameBoxByIndex(idx) {
             const { error: updErr } = await client
                 .from('otcheti')
                 .update({ "Операция": "Опаковане - Кашон № " + cleanNewBox })
-                .eq('Операция', 'Опаковане - Кашон № ' + oldBoxNum);
+                .eq('Операция', 'Опаковане - Кашон № ' + oldBoxNum)
+                .eq('Статус', 'Отчетено')
+                .in('id', reportIds);
             
             if (updErr) throw updErr;
 
@@ -464,6 +490,11 @@ async function unpackBoxByIndex(idx) {
     if (!boxNum) return;
 
     let box = globalBoxedCartons[boxNum];
+    let reportIds = box && Array.isArray(box.reports) ? box.reports.map(r => r.id).filter(Boolean) : [];
+    if (reportIds.length === 0) {
+        Swal.fire('Грешка', 'Не са намерени активни записи за този кашон.', 'error');
+        return;
+    }
     let countInfo = box ? `с общо <b>${box.totalQty} бр.</b>` : '';
 
     Swal.fire({
@@ -482,7 +513,9 @@ async function unpackBoxByIndex(idx) {
                 const { error: updErr } = await client
                     .from('otcheti')
                     .update({ "Операция": "Опаковане" })
-                    .eq('Операция', 'Опаковане - Кашон № ' + boxNum);
+                    .eq('Операция', 'Опаковане - Кашон № ' + boxNum)
+                    .eq('Статус', 'Отчетено')
+                    .in('id', reportIds);
                 
                 if (updErr) throw updErr;
 

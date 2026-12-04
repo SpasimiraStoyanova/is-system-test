@@ -1,3 +1,48 @@
+function _escActionHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _escapeActionIlike(val) {
+    return String(val || '').trim().replace(/[\\%_]/g, '\\$&');
+}
+
+function resolveSavedChildTarget(cName, child) {
+    let cNorm = _norm(cName);
+    let cRoutes = [];
+    if (child && Array.isArray(child._probaCustomRoutes) && child._probaCustomRoutes.length > 0) {
+        cRoutes = child._probaCustomRoutes.slice().sort((a, b) => (parseInt(a.op_num || a['№ Операция']) || 0) - (parseInt(b.op_num || b['№ Операция']) || 0));
+    } else if (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail) {
+        cRoutes = globalRoutesByDetail[normalizeStr(cName)]
+            || globalRoutesByDetail[cName]
+            || globalRoutesByDetail[Object.keys(globalRoutesByDetail).find(k => _norm(k) === cNorm)]
+            || [];
+    }
+    let isMat = false;
+    if (typeof globalNomData !== 'undefined' && Array.isArray(globalNomData)) {
+        let nomItem = globalNomData.find(n => _norm(n['ID Детайл']) === cNorm);
+        if (nomItem && nomItem['Тип'] && String(nomItem['Тип']).toLowerCase().includes('материал')) {
+            isMat = true;
+        }
+    }
+    if (!isMat && Array.isArray(window.globalSkladData)) {
+        if (window.globalSkladData.some(s => _norm(s['ID Детайл']) === cNorm)) {
+            isMat = true;
+        }
+    }
+    let opToLog = isMat
+        ? "Склад Материали"
+        : (cRoutes.length > 0
+            ? String(cRoutes[cRoutes.length - 1]['Име на операция'] || cRoutes[cRoutes.length - 1].op_name).trim()
+            : "готов продукт");
+    return { isMat, opToLog };
+}
+
 function updateHistoryUI() {
     var list = document.getElementById('historyList');
     if (!list) return;
@@ -13,16 +58,16 @@ function updateHistoryUI() {
             ? `<span style="background:#fee2e2; color:#b91c1c; font-size:0.75em; font-weight:800; padding:2px 6px; border-radius:4px; margin-right:4px;">БРАК</span>`
             : `<span style="background:#dcfce7; color:#15803d; font-size:0.75em; font-weight:800; padding:2px 6px; border-radius:4px; margin-right:4px;">ГОТОВО</span>`;
         var opBadge = item.op
-            ? `<span style="display:inline-block; background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; font-size:0.8em; font-weight:700; padding:2px 7px; border-radius:6px; margin-left:6px;">⚙️ ${item.op}</span>`
+            ? `<span style="display:inline-block; background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; font-size:0.8em; font-weight:700; padding:2px 7px; border-radius:6px; margin-left:6px;">⚙️ ${_escActionHtml(item.op)}</span>`
             : '';
         html += `
         <li class="history-item" style="padding: 10px 0; border-bottom: 1px dashed var(--border-subtle, #e2e8f0); display: flex; flex-direction: column; gap: 4px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <span class="history-time" style="color:var(--text-muted, #64748b); font-weight:bold; font-size:11px;">${item.time}</span>
-            <span>${typeBadge}<span style="color:${color}; font-weight:900;">${item.qty} бр.</span></span>
+            <span class="history-time" style="color:var(--text-muted, #64748b); font-weight:bold; font-size:11px;">${_escActionHtml(item.time)}</span>
+            <span>${typeBadge}<span style="color:${color}; font-weight:900;">${_escActionHtml(item.qty)} бр.</span></span>
           </div>
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px;">
-            <b style="color:#1e293b; font-size:0.95em;">${item.name}</b>
+            <b style="color:#1e293b; font-size:0.95em;">${_escActionHtml(item.name)}</b>
             ${opBadge}
           </div>
         </li>`;
@@ -107,7 +152,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
         client.from('otcheti').select('"ID Детайл", "Операция", "Количество", "Статус", "Оператор"').eq('ID План', pKey),
         client.from('probi_inventory').select('part_code, operation, quantity').eq('proba_id', taskData.probaId),
         client.from('probi_components').select('part_code, parent_part_code, qty_per_unit, is_new, material_code, material_norm, custom_routes').eq('proba_id', taskData.probaId),
-        client.from('sklad').select('"ID Детайл", Остатък').limit(10000)
+        fetchAllRows('sklad', '"ID Детайл", Остатък').catch(err => ({ error: err, data: [] }))
     ]);
 
     if (repRes.error || skladRes.error) return null;
@@ -220,7 +265,10 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
                 const lastCOp = normalizeStr(cRoutes[cRoutes.length - 1]['Име на операция'] || cRoutes[cRoutes.length - 1].op_name);
                 reports.forEach(rep => {
                     if (normalizeStr(rep['ID Детайл']) === cNorm && normalizeStr(rep['Операция']) === lastCOp && (rep['Статус'] === 'Отчетено' || rep['Статус'] === 'Изпратено')) {
-                        probaChildDone += (parseFloat(rep['Количество']) || 0);
+                        const isSavedSys = String(rep['Оператор'] || '').trim().toLowerCase().includes('система (спасен)');
+                        if (!isSavedSys) {
+                            probaChildDone += (parseFloat(rep['Количество']) || 0);
+                        }
                     }
                 });
             }
@@ -267,8 +315,8 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
 // Бързо извличане на живите наличности от inventory + sklad
 async function fetchFreshStockAndSklad() {
     const [invRes, skladRes] = await Promise.all([
-        client.from('inventory').select('"ID Детайл", "Операция", Количество').limit(10000),
-        client.from('sklad').select('"ID Детайл", Остатък').limit(10000)
+        fetchAllRows('inventory', '"ID Детайл", "Операция", Количество').catch(err => ({ error: err, data: [] })),
+        fetchAllRows('sklad', '"ID Детайл", Остатък').catch(err => ({ error: err, data: [] }))
     ]);
     if (invRes.error || skladRes.error) return null;
 
@@ -383,8 +431,8 @@ async function fetchLiveTaskStockLimits(taskData) {
             const { data: recentReps } = await client
                 .from('otcheti')
                 .select('"ID План", Количество, Статус')
-                .ilike('ID Детайл', String(taskData.name || '').trim())
-                .ilike('Операция', String(taskData.op || '').trim())
+                .ilike('ID Детайл', _escapeActionIlike(taskData.name))
+                .ilike('Операция', _escapeActionIlike(taskData.op))
                 .gte('Дата', taskData.tasksLoadedAtIso)
                 .in('Статус', ['Отчетено', 'Изпратено', 'Брак'])
                 .limit(50);
@@ -412,10 +460,10 @@ async function fetchLiveTaskStockLimits(taskData) {
     };
 }
 
-async function validateRealTimeStock(taskData, val, alreadyCheckedAtMs = 0) {
+async function validateRealTimeStock(taskData, val, alreadyCheckedAtMs = 0, forceLive = false) {
     if (!taskData.hasLimit) return { ok: true };
 
-    if (alreadyCheckedAtMs && (Date.now() - alreadyCheckedAtMs) < 8000) {
+    if (!forceLive && alreadyCheckedAtMs && (Date.now() - alreadyCheckedAtMs) < 8000) {
         const cachedAllowed = (taskData.realMaxAllowed !== undefined) ? taskData.realMaxAllowed : (taskData.maxAllowed || 0);
         if (val > cachedAllowed) return { ok: false, maxAllowed: cachedAllowed };
         return { ok: true, maxAllowed: cachedAllowed };
@@ -698,7 +746,8 @@ async function finishTask(taskId, btn) {
     let taskData = globalTasks.find(t => t.id === taskId);
     let startTime = window['startTime_' + taskId] || (taskData && taskData.startedAt);
     if (startTime) {
-        let diffSeconds = (new Date() - new Date(startTime)) / 1000;
+        let parsedStart = (typeof window.parseSafeUtcDate === 'function') ? window.parseSafeUtcDate(startTime) : new Date(startTime);
+        let diffSeconds = (new Date() - parsedStart) / 1000;
         if (diffSeconds < 5) {
             Swal.fire('⚡ Светкавица!', 'Но все пак нека наистина направим детайлите първо 😊', 'warning');
             return;
@@ -741,15 +790,15 @@ async function finishTask(taskId, btn) {
         let descHtml = '';
         if (isPrevOpDiscrepancy) {
             descHtml = `
-              На предходната операция <b>(${prevOpNumStr}${prevOpNameStr})</b> са отчетени само <b>${prevStock} бр.</b>
+              На предходната операция <b>(${_escActionHtml(prevOpNumStr)}${_escActionHtml(prevOpNameStr)})</b> са отчетени само <b>${_escActionHtml(prevStock)} бр.</b>
               <br><br>
-              Вие отчитате <b style="color:#16a34a; font-size:1.15em;">${val} бр.</b> (липсват <b>${missingQty} бр.</b> от предходната операция).
+              Вие отчитате <b style="color:#16a34a; font-size:1.15em;">${_escActionHtml(val)} бр.</b> (липсват <b>${_escActionHtml(missingQty)} бр.</b> от предходната операция).
           `;
         } else {
             descHtml = `
-              В системата / склада има налични материали само за <b>${taskData.maxAllowed} бр.</b>
+              В системата / склада има налични материали само за <b>${_escActionHtml(taskData.maxAllowed)} бр.</b>
               <br><br>
-              Вие отчитате <b style="color:#16a34a; font-size:1.15em;">${val} бр.</b> (надвишаване с <b>${missingQty} бр.</b>).
+              Вие отчитате <b style="color:#16a34a; font-size:1.15em;">${_escActionHtml(val)} бр.</b> (надвишаване с <b>${_escActionHtml(missingQty)} бр.</b>).
           `;
         }
 
@@ -764,10 +813,10 @@ async function finishTask(taskId, btn) {
                   ${descHtml}
               </div>
               <div style="font-size:1.05em; font-weight:700; color:#0f172a; margin-top:8px;">
-                  Имате ли физически всички ${val} бр. пред машината?
+                  Имате ли физически всички ${_escActionHtml(val)} бр. пред машината?
               </div>
               <div style="font-size:0.85em; color:#64748b; margin-top:6px;">
-                  При потвърждение отчетът се приема веднага, а системата ще изпрати известие ${notifyTargetStr}.
+                  При потвърждение отчетът се приема веднага, а системата ще изпрати известие ${_escActionHtml(notifyTargetStr)}.
               </div>
           `,
             icon: 'warning',
@@ -799,12 +848,14 @@ async function finishTask(taskId, btn) {
 
     if (!shouldProceed) { restoreSubmitBtn(); return; }
 
-    btn.disabled = true;
-    btn.innerHTML = "ЗАПИС...";
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = "ЗАПИС...";
+    }
     Swal.fire({ title: 'Проверка и Отчитане...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
     try {
         if (taskData.hasLimit && !isDiscrepancyAccepted) {
-            let validation = await validateRealTimeStock(taskData, val, taskData.__liveCheckedAt || 0);
+            let validation = await validateRealTimeStock(taskData, val, 0, true);
             if (!validation.ok) {
                 if (validation.maxAllowed <= 0) {
                     await forceCancelTask(taskId, taskData, "Някой друг вече е отчел всички бройки. Задачата се приключва автоматично.");
@@ -848,7 +899,13 @@ async function finishTask(taskId, btn) {
             await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preDiscrepancySnapshot);
         }
 
-        if (typeof autoResolveAndonForTask === 'function') { autoResolveAndonForTask(taskData, val); }
+        if (typeof autoResolveAndonForTask === 'function') {
+            try {
+                await autoResolveAndonForTask(taskData, val);
+            } catch (andonErr) {
+                console.warn('autoResolveAndonForTask warning:', andonErr);
+            }
+        }
         addLogToHistory('ГОТОВО', val, taskId);
         const remainingTaken = clearTaskActiveState(taskId);
         if (remainingTaken.length === 0) {
@@ -879,6 +936,7 @@ async function finishTask(taskId, btn) {
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
             }
             if (taskData.hasLimit) { taskData.maxAllowed -= val; if (taskData.maxAllowed < 0) taskData.maxAllowed = 0; }
+            restoreSubmitBtn();
             saveToOfflineQueue(inserts, taskId, 'Отчетени: ' + val + ' бр.');
         } else {
             Swal.fire('❌ Грешка при запис', err.message, 'error');
@@ -1055,7 +1113,7 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
             op_name: taskData.op,
             machine: myMachine,
             operator: currentOperator,
-            operator_email: (typeof currentEmail !== 'undefined' && currentEmail) ? currentEmail : (currentOperatorEmail || currentOperator),
+            operator_email: (typeof currentEmail !== 'undefined' && currentEmail) ? currentEmail : ((typeof currentOperator !== 'undefined' && currentOperator) ? currentOperator : ''),
             reasons: reasonsText,
             target_part: targetPart,
             target_op_num: targetOpNum,
@@ -1205,15 +1263,15 @@ async function reportScrap(taskId, btn) {
         let descHtml = '';
         if (isPrevOpDiscrepancy) {
             descHtml = `
-              На предходната операция <b>(${prevOpNumStr}${prevOpNameStr})</b> са отчетени само <b>${prevStock} бр.</b>
+              На предходната операция <b>(${_escActionHtml(prevOpNumStr)}${_escActionHtml(prevOpNameStr)})</b> са отчетени само <b>${_escActionHtml(prevStock)} бр.</b>
               <br><br>
-              Вие бракувате <b style="color:#ef4444; font-size:1.15em;">${val} бр.</b> (липсват <b>${missingQty} бр.</b> от предходната операция).
+              Вие бракувате <b style="color:#ef4444; font-size:1.15em;">${_escActionHtml(val)} бр.</b> (липсват <b>${_escActionHtml(missingQty)} бр.</b> от предходната операция).
           `;
         } else {
             descHtml = `
-              В системата / склада има налични материали само за <b>${taskData.maxAllowed} бр.</b>
+              В системата / склада има налични материали само за <b>${_escActionHtml(taskData.maxAllowed)} бр.</b>
               <br><br>
-              Вие бракувате <b style="color:#ef4444; font-size:1.15em;">${val} бр.</b> (надвишаване с <b>${missingQty} бр.</b>).
+              Вие бракувате <b style="color:#ef4444; font-size:1.15em;">${_escActionHtml(val)} бр.</b> (надвишаване с <b>${_escActionHtml(missingQty)} бр.</b>).
           `;
         }
 
@@ -1228,10 +1286,10 @@ async function reportScrap(taskId, btn) {
                   ${descHtml}
               </div>
               <div style="font-size:1.05em; font-weight:700; color:#0f172a; margin-top:8px;">
-                  Имате ли физически пред машината тези бракувани ${val} бр.?
+                  Имате ли физически пред машината тези бракувани ${_escActionHtml(val)} бр.?
               </div>
               <div style="font-size:0.85em; color:#64748b; margin-top:6px;">
-                  При потвърждение бракът се отразява веднага, а системата ще изпрати известие ${notifyTargetStr}.
+                  При потвърждение бракът се отразява веднага, а системата ще изпрати известие ${_escActionHtml(notifyTargetStr)}.
               </div>
           `,
             icon: 'warning',
@@ -1303,7 +1361,7 @@ async function reportScrap(taskId, btn) {
             let checkboxHtml = '<div style="text-align:left; margin-top:15px; font-size:14px; max-height: 250px; overflow-y: auto;"><p style="color:#e74c3c; font-weight:bold; margin-bottom:12px;">Кои компоненти вътре бяха счупени?<br><span style="font-size: 0.8em; color: #64748b;">(Отмаркирайте спасените детайли)</span></p>';
             children.forEach(c => {
                 let cName = String(c['ID Компонент']).trim();
-                let safeName = cName.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+                let safeName = _escActionHtml(cName);
                 let mult = parseFloat(c['Количество']) || 1;
                 let multBadge = mult !== 1 ? ` <span style="font-size:0.85em; color:#64748b; font-weight:600;">(× ${mult} бр.)</span>` : '';
                 checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:8px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="scrap-child-cb" value="${safeName}" checked style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700; font-size: 1.1em; color: #1e293b;">${safeName}${multBadge}</span></label>`;
@@ -1335,7 +1393,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
     Swal.fire({ title: 'Проверка и Отразяване на брака...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
     try {
         if (taskData.hasLimit && !isDiscrepancyAccepted) {
-            let validation = await validateRealTimeStock(taskData, val);
+            let validation = await validateRealTimeStock(taskData, val, 0, true);
             if (!validation.ok) {
                 if (validation.maxAllowed <= 0) {
                     await forceCancelTask(taskData.id, taskData, "Някой друг вече е отчел всички бройки. Задачата се приключва автоматично.");
@@ -1355,30 +1413,10 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             let multiplier = parseFloat(child['Количество']) || 1;
             let qty = val * multiplier;
             if (!scrappedChildrenNames.includes(cName)) {
-                let cNorm = _norm(cName);
-                let cRoutes = [];
-                if (Array.isArray(child._probaCustomRoutes) && child._probaCustomRoutes.length > 0) {
-                    cRoutes = child._probaCustomRoutes.slice().sort((a, b) => (parseInt(a.op_num || a['№ Операция']) || 0) - (parseInt(b.op_num || b['№ Операция']) || 0));
-                } else if (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail) {
-                    cRoutes = globalRoutesByDetail[normalizeStr(cName)]
-                        || globalRoutesByDetail[cName]
-                        || globalRoutesByDetail[Object.keys(globalRoutesByDetail).find(k => _norm(k) === cNorm)]
-                        || [];
-                }
-                let isMat = false;
-                if (typeof globalNomData !== 'undefined' && globalNomData) {
-                    let nomItem = globalNomData.find(n => _norm(n['ID Детайл']) === cNorm);
-                    if (nomItem && nomItem['Тип'] && String(nomItem['Тип']).toLowerCase().includes('материал')) {
-                        isMat = true;
-                    }
-                }
-                if (!isMat && cRoutes.length === 0) isMat = true;
-
+                const { isMat, opToLog } = resolveSavedChildTarget(cName, child);
                 if (isMat) {
                     savedMaterials.push({ name: cName, qty: qty });
                 }
-
-                let opToLog = isMat ? "Склад Материали" : (cRoutes.length > 0 ? String(cRoutes[cRoutes.length - 1]['Име на операция'] || cRoutes[cRoutes.length - 1].op_name).trim() : "Склад Материали");
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
             } else {
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt });
@@ -1407,7 +1445,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         if (savedMaterials.length > 0) {
             for (let mat of savedMaterials) {
                 try {
-                    await client.from('inventory').delete().ilike('ID Детайл', mat.name);
+                    await client.from('inventory').delete().ilike('ID Детайл', _escapeActionIlike(mat.name));
                 } catch (invErr) {
                     console.warn('Грешка при изтриване на спасен материал от inventory:', invErr);
                 }
@@ -1437,16 +1475,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
                 let multiplier = parseFloat(child['Количество']) || 1;
                 let qty = val * multiplier;
                 if (!scrappedChildrenNames.includes(cName)) {
-                    let cRoutes = (typeof globalRoutesByDetail !== 'undefined' && (globalRoutesByDetail[normalizeStr(cName)] || globalRoutesByDetail[cName])) ? (globalRoutesByDetail[normalizeStr(cName)] || globalRoutesByDetail[cName]) : [];
-                    let isMat = false;
-                    if (typeof globalNomData !== 'undefined' && globalNomData) {
-                        let nomItem = globalNomData.find(n => normalizeStr(n['ID Детайл']) === normalizeStr(cName));
-                        if (nomItem && nomItem['Тип'] && String(nomItem['Тип']).toLowerCase().includes('материал')) {
-                            isMat = true;
-                        }
-                    }
-                    if (!isMat && cRoutes.length === 0) isMat = true;
-                    let opToLog = isMat ? "Склад Материали" : (cRoutes.length > 0 ? String(cRoutes[cRoutes.length - 1]['Име на операция']).trim() : "Склад Материали");
+                    const { opToLog } = resolveSavedChildTarget(cName, child);
                     inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
                 } else {
                     inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt });
@@ -1454,6 +1483,7 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             });
 
             if (taskData.hasLimit) { taskData.maxAllowed -= val; if (taskData.maxAllowed < 0) taskData.maxAllowed = 0; }
+            if (typeof restoreScrapBtn === 'function') restoreScrapBtn();
             saveToOfflineQueue(inserts, taskData.id, 'БРАК: ' + val + ' бр.');
         } else {
             Swal.fire('❌ Грешка при запис', err.message, 'error');
@@ -1520,7 +1550,13 @@ function saveToOfflineQueue(insertsArray, taskId, successMsg) {
         text: 'Отчетът е запазен локално! Ще се изпрати автоматично при възстановяване на връзката.',
         timer: 3500,
         showConfirmButton: false
-    }).then(() => { loadTasks(true, true); });
+    }).then(() => {
+        if (navigator.onLine) {
+            loadTasks(true, true);
+        } else if (typeof renderTasks === 'function') {
+            renderTasks(globalTasks);
+        }
+    });
 }
 
 async function syncOfflineReports() {

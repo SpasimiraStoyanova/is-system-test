@@ -11,6 +11,43 @@ const client = supabase.createClient(
   }
 );
 
+window.fetchAllAdminRows = async function (table, select = '*', extraFilter = null, orderBy = null) {
+  const PAGE_SIZE = 1000;
+  let allRows = [];
+  let start = 0;
+
+  while (true) {
+    let query = client.from(table).select(select);
+    if (typeof extraFilter === 'function') {
+      query = extraFilter(query) || query;
+    }
+    if (orderBy) {
+      if (typeof orderBy === 'string') {
+        query = query.order(orderBy, { ascending: true });
+      } else if (Array.isArray(orderBy)) {
+        orderBy.forEach(o => {
+          if (o && o.column) {
+            query = query.order(o.column, { ascending: o.ascending !== false });
+          }
+        });
+      } else if (typeof orderBy === 'object' && orderBy.column) {
+        query = query.order(orderBy.column, { ascending: orderBy.ascending !== false });
+      }
+    }
+    query = query.range(start, start + PAGE_SIZE - 1);
+
+    const { data, error } = await query;
+    if (error) return { data: allRows, error };
+    if (!data || data.length === 0) break;
+
+    allRows = allRows.concat(data);
+    if (data.length < PAGE_SIZE) break;
+    start += PAGE_SIZE;
+  }
+
+  return { data: allRows, error: null };
+};
+
 const tableConfigs = {
   plan: { 
     label: '📅 Месечен План', 

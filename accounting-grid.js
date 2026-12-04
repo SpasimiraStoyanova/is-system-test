@@ -263,8 +263,10 @@
             if (!this.colHeaders && !this.nestedHeaders) return;
 
             if (this.nestedHeaders && this.nestedHeaders.length > 0) {
+                const lastHeaderRowIdx = this.nestedHeaders.length - 1;
                 this.nestedHeaders.forEach((headerRow, rowIdx) => {
                     const tr = document.createElement('tr');
+                    const isLastRow = rowIdx === lastHeaderRowIdx;
                     if (this.rowHeaders && rowIdx === 0) {
                         const cornerTh = document.createElement('th');
                         cornerTh.className = 'acc-row-header acc-corner-header';
@@ -272,14 +274,57 @@
                         cornerTh.textContent = '#';
                         tr.appendChild(cornerTh);
                     }
+                    let colCursor = 0;
                     headerRow.forEach(item => {
                         const th = document.createElement('th');
                         th.className = 'acc-col-header';
-                        if (item && typeof item === 'object') {
-                            th.colSpan = item.colspan || 1;
-                            th.innerHTML = item.label || '';
+                        const span = (item && typeof item === 'object') ? Math.max(1, parseInt(item.colspan, 10) || 1) : 1;
+                        const labelHtml = (item && typeof item === 'object')
+                            ? (item.label || '')
+                            : (item === undefined || item === null ? '' : String(item));
+                        const colIdx = colCursor;
+                        colCursor += span;
+
+                        if (span > 1) {
+                            th.colSpan = span;
+                            th.innerHTML = labelHtml;
                         } else {
-                            th.innerHTML = item === undefined || item === null ? '' : String(item);
+                            th.dataset.col = String(colIdx);
+                            const w = this._getColWidth(colIdx);
+                            if (w) {
+                                th.style.width = w + 'px';
+                                th.style.minWidth = w + 'px';
+                                th.style.maxWidth = w + 'px';
+                            }
+
+                            const wrap = document.createElement('div');
+                            wrap.className = 'acc-header-wrap';
+
+                            const titleSpan = document.createElement('span');
+                            titleSpan.className = 'acc-header-title';
+                            titleSpan.innerHTML = labelHtml;
+                            wrap.appendChild(titleSpan);
+
+                            if (this.filtersEnabled && isLastRow && this.columns[colIdx]) {
+                                const fBtn = document.createElement('button');
+                                fBtn.type = 'button';
+                                const isFiltered = Boolean(this.columnFilters[colIdx] && this.columnFilters[colIdx].trim());
+                                fBtn.className = 'acc-col-filter-btn' + (isFiltered ? ' active' : '');
+                                fBtn.title = 'Филтър / Сортиране';
+                                fBtn.textContent = isFiltered ? '⏷*' : '▾';
+                                fBtn.onclick = (ev) => {
+                                    ev.stopPropagation();
+                                    this._openColumnFilterMenu(colIdx, th);
+                                };
+                                wrap.appendChild(fBtn);
+                            }
+
+                            const resizer = document.createElement('span');
+                            resizer.className = 'acc-col-resizer';
+                            resizer.addEventListener('mousedown', (ev) => this._startResizeColumn(ev, colIdx, th));
+                            wrap.appendChild(resizer);
+
+                            th.appendChild(wrap);
                         }
                         tr.appendChild(th);
                     });
@@ -995,8 +1040,11 @@
             const onMove = (mv) => {
                 const nextW = Math.max(45, Math.round(startWidth + (mv.clientX - startX)));
                 this.customColWidths[colIdx] = nextW;
-                thEl.style.width = nextW + 'px';
-                thEl.style.minWidth = nextW + 'px';
+                this.theadEl.querySelectorAll(`th[data-col="${colIdx}"]`).forEach(th => {
+                    th.style.width = nextW + 'px';
+                    th.style.minWidth = nextW + 'px';
+                    th.style.maxWidth = nextW + 'px';
+                });
                 this.tbodyEl.querySelectorAll(`td[data-col="${colIdx}"]`).forEach(td => {
                     td.style.width = nextW + 'px';
                     td.style.minWidth = nextW + 'px';

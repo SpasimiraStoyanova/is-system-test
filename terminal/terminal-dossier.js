@@ -178,8 +178,9 @@ window.switchTermDossierTab = function (tabKey) {
 // ========================================================
 // Отваряне и валидация с парола
 // ========================================================
-async function openTerminalDossier(overrideEmail) {
-    const email = (overrideEmail && overrideEmail.trim()) || currentEmail || localStorage.getItem('mes_email');
+async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
+    const emailRaw = (overrideEmail && overrideEmail.trim()) || currentEmail || localStorage.getItem('mes_email');
+    const email = emailRaw ? String(emailRaw).trim().toLowerCase() : '';
     if (!email) {
         Swal.fire({
             icon: 'warning',
@@ -193,7 +194,7 @@ async function openTerminalDossier(overrideEmail) {
     // Изискваме парола / ПИН всеки път при натискане на Досие
     const { value: enteredPassword } = await Swal.fire({
         title: '🔒 Защитен достъп до лично досие',
-        html: `<div style="font-size:0.9em; color:#64748b; margin-bottom:12px;">Оператор: <b>${currentOperator || email}</b></div>Въведете вашата индивидуална парола / ПИН:`,
+        html: `<div style="font-size:0.9em; color:#64748b; margin-bottom:12px;">Оператор: <b>${dossierEsc(currentOperator || email)}</b></div>Въведете вашата индивидуална парола / ПИН:`,
         input: 'password',
         inputAttributes: {
             autocapitalize: 'off',
@@ -215,7 +216,7 @@ async function openTerminalDossier(overrideEmail) {
         const { data, error } = await termDosietaClient
             .from('personal')
             .select('password, Име')
-            .eq('Имейл', email)
+            .ilike('Имейл', escapeDossierIlike(email))
             .limit(1);
 
         if (error) throw error;
@@ -261,7 +262,9 @@ async function openTerminalDossier(overrideEmail) {
         modal.style.display = 'flex';
         const nameSpan = document.getElementById('termDossierWorkerName');
         if (nameSpan) nameSpan.innerText = `${currentDossierWorkerName} (${currentDossierEmail})`;
-        switchTermDossierTab('docs');
+        const allowedTabs = ['docs', 'salary', 'work', 'attendance', 'protocols'];
+        const tabToOpen = allowedTabs.includes(initialTab) ? initialTab : 'docs';
+        switchTermDossierTab(tabToOpen);
     }
 }
 
@@ -279,20 +282,21 @@ async function loadTermDocs(email) {
     listDiv.innerHTML = '<div style="text-align:center; padding:30px; color:#64748b;"><span style="font-size:1.4em;">⏳</span> Зареждане на вашите фишове и документи...</div>';
 
     try {
-        const { data, error } = await termDosietaClient.storage.from('dosieta').list(email);
+        const folderEmail = dossierNorm(email);
+        const { data, error } = await termDosietaClient.storage.from('dosieta').list(folderEmail);
         if (error) throw error;
 
         currentTermDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
         currentTermDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
         if (typeof markDossierTabSeen === 'function') {
-            markDossierTabSeen(email, 'docs', currentTermDocs.map(f => 'doc:' + f.name));
+            markDossierTabSeen(folderEmail, 'docs', currentTermDocs.map(f => 'doc:' + f.name));
         }
 
-        renderTermDocsList(email);
+        renderTermDocsList(folderEmail);
     } catch (err) {
         console.error('loadTermDocs error:', err);
-        listDiv.innerHTML = `<div style="color:#b91c1c; text-align:center; padding:20px; background:#fef2f2; border-radius:8px;">⚠️ Грешка при зареждане: ${err.message || err}</div>`;
+        listDiv.innerHTML = `<div style="color:#b91c1c; text-align:center; padding:20px; background:#fef2f2; border-radius:8px;">⚠️ Грешка при зареждане: ${dossierEsc(err.message || err)}</div>`;
     }
 }
 
@@ -329,6 +333,7 @@ function renderTermDocsList(email) {
         return;
     }
 
+    const folderEmail = dossierNorm(email);
     let html = '<div style="display:flex; flex-direction:column; gap:8px;">';
     filtered.forEach(file => {
         const parsed = parseTermDocName(file.name);
@@ -336,7 +341,8 @@ function renderTermDocsList(email) {
         const cat = parsed.catInfo;
         const sizeStr = file.metadata && file.metadata.size ? formatTermFileSize(file.metadata.size) : '';
         const dateStr = file.created_at ? new Date(file.created_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(email)}/${encodeURIComponent(file.name)}`;
+        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(folderEmail)}/${encodeURIComponent(file.name)}`;
+        const safeCleanName = dossierEsc(parsed.cleanName);
 
         html += `
             <div style="background:white; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
@@ -347,21 +353,21 @@ function renderTermDocsList(email) {
                             <span style="font-size:0.7em; font-weight:800; padding:2px 7px; border-radius:5px; background:${cat.badgeBg}; color:${cat.badgeColor}; border:1px solid ${cat.badgeBorder}; text-transform:uppercase;">
                                 ${cat.icon} ${cat.label}
                             </span>
-                            <div style="font-weight:700; color:#1e293b; font-size:0.9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:240px;" title="${parsed.cleanName}">
-                                ${parsed.cleanName}
+                            <div style="font-weight:700; color:#1e293b; font-size:0.9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:240px;" title="${safeCleanName}">
+                                ${safeCleanName}
                             </div>
                         </div>
                         <div style="font-size:0.75em; color:#94a3b8; margin-top:3px; display:flex; gap:10px;">
-                            ${dateStr ? `<span>🕒 ${dateStr}</span>` : ''}
-                            ${sizeStr ? `<span>💾 ${sizeStr}</span>` : ''}
+                            ${dateStr ? `<span>🕒 ${dossierEsc(dateStr)}</span>` : ''}
+                            ${sizeStr ? `<span>💾 ${dossierEsc(sizeStr)}</span>` : ''}
                         </div>
                     </div>
                 </div>
                 <div style="display:flex; gap:6px; flex-shrink:0; margin-left:8px;">
-                    <a href="${publicUrl}" target="_blank" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#e0e7ff; color:#4338ca; text-decoration:none; font-size:0.8em; font-weight:800;">
+                    <a href="${dossierEsc(publicUrl)}" target="_blank" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#e0e7ff; color:#4338ca; text-decoration:none; font-size:0.8em; font-weight:800;">
                         👁️ Отвори
                     </a>
-                    <a href="${publicUrl}" download="${parsed.cleanName}" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#f1f5f9; color:#475569; text-decoration:none; font-size:0.8em; font-weight:800;">
+                    <a href="${dossierEsc(publicUrl)}" download="${safeCleanName}" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#f1f5f9; color:#475569; text-decoration:none; font-size:0.8em; font-weight:800;">
                         ⬇️ Свали
                     </a>
                 </div>
@@ -387,9 +393,9 @@ async function loadTermWork(email, workerName) {
             .in('Статус', ['Отчетено', 'Брак'])
             .neq('Количество', 0);
         if (workerName && workerName.trim()) {
-            query = query.ilike('Оператор', `%${workerName.trim()}%`);
-        } else if (email) {
-            query = query.ilike('Оператор', `%${email}%`);
+            query = query.ilike('Оператор', escapeDossierIlike(workerName.trim()));
+        } else if (email && email.trim()) {
+            query = query.ilike('Оператор', escapeDossierIlike(email.trim()));
         }
 
         const { data, error } = await query.order('Дата', { ascending: false }).limit(60);
@@ -399,7 +405,7 @@ async function loadTermWork(email, workerName) {
         renderTermWorkList();
     } catch (err) {
         console.error('loadTermWork error:', err);
-        listDiv.innerHTML = `<div style="color:#b91c1c; text-align:center; padding:20px; background:#fef2f2; border-radius:8px;">⚠️ Грешка при зареждане: ${err.message || err}</div>`;
+        listDiv.innerHTML = `<div style="color:#b91c1c; text-align:center; padding:20px; background:#fef2f2; border-radius:8px;">⚠️ Грешка при зареждане: ${dossierEsc(err.message || err)}</div>`;
     }
 }
 
@@ -443,14 +449,14 @@ function renderTermWorkList() {
             <div style="background:white; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 1px 3px rgba(0,0,0,0.02);">
                 <div style="min-width:0; flex:1;">
                     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                        <span style="font-weight:900; color:#0f172a; font-size:0.95em;">${r['ID Детайл']}</span>
+                        <span style="font-weight:900; color:#0f172a; font-size:0.95em;">${dossierEsc(r['ID Детайл'])}</span>
                         ${statusBadge}
                     </div>
                     <div style="font-size:0.82em; color:#475569; margin-top:3px;">
-                        Операция: <b>${r['Операция'] || '–'}</b>
+                        Операция: <b>${dossierEsc(r['Операция'] || '–')}</b>
                     </div>
                     <div style="font-size:0.75em; color:#94a3b8; margin-top:3px;">
-                        🕒 ${dateStr}
+                        🕒 ${dossierEsc(dateStr)}
                     </div>
                 </div>
                 <div style="text-align:right; flex-shrink:0; margin-left:12px;">
@@ -478,7 +484,7 @@ async function loadTermAttendance(email) {
         const { data, error } = await client
             .from('chekiraniya')
             .select('*')
-            .eq('Имейл', email)
+            .ilike('Имейл', escapeDossierIlike(String(email || '').trim()))
             .order('Време', { ascending: false })
             .limit(50);
 
@@ -488,7 +494,7 @@ async function loadTermAttendance(email) {
         renderTermAttendanceList();
     } catch (err) {
         console.error('loadTermAttendance error:', err);
-        listDiv.innerHTML = `<div style="color:#b91c1c; text-align:center; padding:20px; background:#fef2f2; border-radius:8px;">⚠️ Грешка при зареждане: ${err.message || err}</div>`;
+        listDiv.innerHTML = `<div style="color:#b91c1c; text-align:center; padding:20px; background:#fef2f2; border-radius:8px;">⚠️ Грешка при зареждане: ${dossierEsc(err.message || err)}</div>`;
     }
 }
 
@@ -617,6 +623,26 @@ function dossierEsc(str) {
         .replace(/'/g, '&#39;');
 }
 
+function escapeDossierIlike(val) {
+    return String(val || '').trim().replace(/[\\%_]/g, '\\$&');
+}
+
+async function fetchDossierRowsPaged(table, selectCols, buildFilter = null, orderObj = null) {
+    let result = [];
+    let start = 0;
+    while (true) {
+        let query = termDosietaClient.from(table).select(selectCols).range(start, start + 999);
+        if (buildFilter) query = buildFilter(query);
+        if (orderObj) query = query.order(orderObj.col, { ascending: orderObj.asc });
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data) result.push(...data);
+        if (!data || data.length < 1000) break;
+        start += 1000;
+    }
+    return { data: result };
+}
+
 function parseDossierUtcDate(raw) {
     if (!raw) return null;
     let s = String(raw).trim();
@@ -625,7 +651,7 @@ function parseDossierUtcDate(raw) {
         const [y, m, d] = s.split('-').map(Number);
         return new Date(y, m - 1, d, 12, 0, 0);
     }
-    if (!s.endsWith('Z') && !s.includes('+') && !/\-\d{2}:?\d{2}$/.test(s)) {
+    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
         s += 'Z';
     }
     const dt = new Date(s);
@@ -652,10 +678,10 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     const targetNameNorm = dossierNorm(workerName);
 
     const [persRes, checkRes, otchRes, auditsRes, workers3sRes, draftLogsRes, rulesRes] = await Promise.all([
-        termDosietaClient.from('personal').select('*').ilike('Имейл', targetEmail).limit(1),
-        termDosietaClient.from('chekiraniya').select('*').gte('Време', qFrom).lte('Време', qTo).order('Време', { ascending: true }).limit(20000),
-        termDosietaClient.from('otcheti').select('id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата"').gte('Дата', qFrom).lte('Дата', qTo).limit(20000),
-        termDosietaClient.from('audit_3s_logs').select('*').gte('created_at', qFrom).lte('created_at', qTo).order('created_at', { ascending: false }).limit(2000),
+        termDosietaClient.from('personal').select('*').ilike('Имейл', escapeDossierIlike(targetEmail)).limit(1),
+        fetchDossierRowsPaged('chekiraniya', '*', q => q.gte('Време', qFrom).lte('Време', qTo), { col: 'Време', asc: true }),
+        fetchDossierRowsPaged('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата"', q => q.gte('Дата', qFrom).lte('Дата', qTo)),
+        fetchDossierRowsPaged('audit_3s_logs', '*', q => q.gte('created_at', qFrom).lte('created_at', qTo), { col: 'created_at', asc: false }),
         termDosietaClient.from('audit_3s_workers').select('*').eq('is_active', true),
         termDosietaClient.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year),
         termDosietaClient.from('salary_bonus_rules').select('rule_code, threshold, penalty_amount, is_active')
@@ -797,7 +823,7 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     // Отчети: непопълнен дневен отчет + брак по вина на оператора
     const myOtcheti = allOtcheti.filter(o => {
         const op = dossierNorm(o['Оператор']);
-        return op === targetEmail || op === displayNameNorm || (displayNameNorm.length >= 3 && op.includes(displayNameNorm));
+        return op === targetEmail || (displayNameNorm && op === displayNameNorm) || (targetNameNorm && op === targetNameNorm);
     });
     const reportedDates = new Set();
     const myScrapFaults = [];
@@ -1018,7 +1044,7 @@ window.loadTermSalary = async function (email) {
             termDosietaClient
                 .from('salary_monthly_logs')
                 .select('*')
-                .ilike('worker_email', targetEmail)
+                .ilike('worker_email', escapeDossierIlike(targetEmail))
                 .eq('status', 'Одобрено')
                 .order('year', { ascending: false })
         ]);
@@ -1049,7 +1075,7 @@ window.loadTermSalary = async function (email) {
             filterWrap.innerHTML = `
                 <select id="selTermSalaryMonth" onchange="renderSelectedWorkerPayslip(this.value)" style="padding: 4px 10px; border-radius: 6px; border: 1.5px solid #86efac; font-weight: 800; background: #fff; color: #166534; font-size: 0.85em; outline: none;">
                     ${currentWorkerSalaryLogs.map((log, idx) => `
-                        <option value="${idx}">📅 ${log.month} ${log.year} г.</option>
+                        <option value="${idx}">📅 ${dossierEsc(log.month)} ${dossierEsc(log.year)} г.</option>
                     `).join('')}
                 </select>
             `;
@@ -1059,7 +1085,7 @@ window.loadTermSalary = async function (email) {
         renderSelectedWorkerPayslip(0);
     } catch (err) {
         console.error('loadTermSalary error:', err);
-        contentDiv.innerHTML = `<div style="color: #b91c1c; text-align: center; padding: 20px; background: #fef2f2; border-radius: 8px;">⚠️ Грешка при зареждане: ${err.message || err}</div>`;
+        contentDiv.innerHTML = `<div style="color: #b91c1c; text-align: center; padding: 20px; background: #fef2f2; border-radius: 8px;">⚠️ Грешка при зареждане: ${dossierEsc(err.message || err)}</div>`;
     }
 };
 
@@ -1307,11 +1333,11 @@ window.checkDossierNotifications = async function (force = false) {
 
         const [docsRes, persRes, auditsRes, workers3sRes, salaryRes, protoRes] = await Promise.all([
             termDosietaClient.storage.from('dosieta').list(emailNorm),
-            termDosietaClient.from('personal').select('Име').ilike('Имейл', emailNorm).limit(1),
-            termDosietaClient.from('audit_3s_logs').select('id, sector, target_type, target_name').order('created_at', { ascending: false }).limit(300),
+            termDosietaClient.from('personal').select('Име').ilike('Имейл', escapeDossierIlike(emailNorm)).limit(1),
+            fetchDossierRowsPaged('audit_3s_logs', 'id, sector, target_type, target_name', null, { col: 'created_at', asc: false }),
             termDosietaClient.from('audit_3s_workers').select('sector, worker_name').eq('is_active', true),
-            termDosietaClient.from('salary_monthly_logs').select('id, month, year, status, details_json, manual_adjustment').ilike('worker_email', emailNorm),
-            client.from('equipment_protocols').select('id').ilike('worker_email', emailNorm)
+            termDosietaClient.from('salary_monthly_logs').select('id, month, year, status, details_json, manual_adjustment').ilike('worker_email', escapeDossierIlike(emailNorm)),
+            client.from('equipment_protocols').select('id').ilike('worker_email', escapeDossierIlike(emailNorm))
         ]);
 
         const displayName = String((persRes.data && persRes.data[0] && persRes.data[0]['Име']) || workerNameRaw || emailNorm).trim();

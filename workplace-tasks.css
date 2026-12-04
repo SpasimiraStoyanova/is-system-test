@@ -445,12 +445,12 @@ body {
 }
 
 /* Filter waiting: hide non-waiting */
-.machine-card.filter-waiting .task-card:not(.status-waiting) {
+.machine-card.filter-waiting .task-item:not(.status-waiting) {
     display: none !important;
 }
 
 /* Filter ready: hide non-ready */
-.machine-card.filter-ready .task-card:not(.status-ready) {
+.machine-card.filter-ready .task-item:not(.status-ready) {
     display: none !important;
 }
 

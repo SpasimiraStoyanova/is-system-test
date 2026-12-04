@@ -12,6 +12,35 @@ function escapeHtml(str) {
         .replace(/'/g, '&#039;');
 }
 
+function formatMaterialLocalYmd(dateObj = new Date()) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+async function fetchAllMaterialRows(tableName, extraFilter = null) {
+    if (!extraFilter && typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(tableName);
+    }
+    const all = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        let query = client.from(tableName).select('*').range(from, from + step - 1);
+        if (typeof extraFilter === 'function') {
+            query = extraFilter(query);
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data && data.length > 0) all.push(...data);
+        if (!data || data.length < step) break;
+        from += step;
+    }
+    return all;
+}
+
 let globalMaterialOrders = [];
 let materialOrdersPollInterval = null;
 let currentMaterialOrdersFilter = 'all';
@@ -753,15 +782,16 @@ window.checkMonthlyMaterialDeficits = async function(autoPrompt = false) {
     try {
         if (typeof client === 'undefined' || !client) return [];
 
-        // Взимаме всички материали от sklad
-        const { data: skladRows, error: skErr } = await client
-            .from('sklad')
-            .select('*');
-
-        if (skErr) {
+        // Взимаме всички материали от sklad (с пагинация) и всички чакащи поръчки
+        let skladRows = [];
+        try {
+            skladRows = await fetchAllMaterialRows('sklad');
+        } catch (skErr) {
             console.warn('Грешка при четене на sklad:', skErr.message);
             return [];
         }
+
+        const pendingOrdersAll = await fetchAllMaterialRows('porachki_materiali', q => q.eq('Статус', 'Поръчано'));
 
         // Ако поръчките не са заредени, ги зареждаме
         if (!globalMaterialOrders || globalMaterialOrders.length === 0) {
@@ -775,7 +805,7 @@ window.checkMonthlyMaterialDeficits = async function(autoPrompt = false) {
 
         // Карта на доставчици и имейли от историята на поръчките
         const supplierMap = {};
-        (globalMaterialOrders || []).forEach(o => {
+        [...(pendingOrdersAll || []), ...(globalMaterialOrders || [])].forEach(o => {
             const mat = (o['Материал'] || '').trim().toLowerCase();
             if (mat && !supplierMap[mat] && o['Доставчик']) {
                 supplierMap[mat] = {
@@ -805,7 +835,7 @@ window.checkMonthlyMaterialDeficits = async function(autoPrompt = false) {
                 const deficit = minQty - currentStock; // Точен недостиг до буфера
 
                 // Проверяваме дали за този материал вече има чакаща поръчка със статус 'Поръчано'
-                const pendingOrders = (globalMaterialOrders || []).filter(o => 
+                const pendingOrders = (pendingOrdersAll || []).filter(o => 
                     o['Статус'] === 'Поръчано' && 
                     (o['Материал'] || '').trim().toLowerCase() === matName.toLowerCase()
                 );
@@ -1172,7 +1202,7 @@ function renderMonthlyDeficitsTable() {
         const deficitColor = item.deficit > 0 ? '#dc2626' : '#16a34a';
 
         const pendingDisplay = item.pendingQty > 0 
-            ? `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:3px 8px; border-radius:10px; font-weight:800; font-size:0.83em; display:inline-flex; align-items:center; gap:3px;">⏳ Чака ${item.pendingQty} ${item.unit}</span>`
+            ? `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:3px 8px; border-radius:10px; font-weight:800; font-size:0.83em; display:inline-flex; align-items:center; gap:3px;">⏳ Чака ${escapeHtml(item.pendingQty)} ${escapeHtml(item.unit)}</span>`
             : `<span style="color:#94a3b8; font-size:0.85em;">—</span>`;
 
         const packBadge = item.packSize 
@@ -1192,13 +1222,13 @@ function renderMonthlyDeficitsTable() {
                     ${item.notes ? `<div style="font-size:0.78em; color:#64748b;">${escapeHtml(item.notes)}</div>` : ''}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:700; color:#334155;">
-                    ${item.stock} ${item.unit}
+                    ${escapeHtml(item.stock)} ${escapeHtml(item.unit)}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:700; color:#475569;">
-                    ${item.minQty} ${item.unit}
+                    ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:900; color:${deficitColor};">
-                    -${item.deficit} ${item.unit}
+                    -${escapeHtml(item.deficit)} ${escapeHtml(item.unit)}
                 </td>
                 <td style="padding:10px 12px; text-align:center;">
                     ${pendingDisplay}
@@ -1368,6 +1398,9 @@ window.updateMonthlyBatchOrderButtonSummary = function() {
 
 // 14. Изпълнение на единична поръчка с 1 клик (ЗАПИСВА В БАЗАТА + ОТВАРЯ GMAIL)
 window.executeSingleMonthlyMaterialOrder = async function(idx) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const item = globalMonthlyDeficits[idx];
     if (!item) return;
 
@@ -1386,7 +1419,7 @@ window.executeSingleMonthlyMaterialOrder = async function(idx) {
 
     try {
         Swal.fire({ title: 'Записване на поръчката...', didOpen: () => Swal.showLoading() });
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = formatMaterialLocalYmd(new Date());
 
         // Запазваме имейл за този доставчик в localStorage
         if (supplier && email) {
@@ -1450,7 +1483,7 @@ window.executeSingleMonthlyMaterialOrder = async function(idx) {
             html: `
                 <div style="text-align:left; font-size:0.92em; line-height:1.5;">
                     <div>Материал: <b style="color:#5b21b6;">${escapeHtml(item.material)}</b></div>
-                    <div>Количество: <b>${qty} ${item.unit}</b></div>
+                    <div>Количество: <b>${escapeHtml(qty)} ${escapeHtml(item.unit)}</b></div>
                     <div>Доставчик: <b>${escapeHtml(supplier || 'Непосочен')}</b> (${escapeHtml(email || 'без имейл')})</div>
                     <div style="margin-top:10px; background:#f5f3ff; border:1px solid #ddd6fe; padding:8px 10px; border-radius:8px; color:#5b21b6;">
                         ✉️ <b>Отворен е Gmail прозорец с готова бланка за изпращане.</b> Записът е вписан в дневника със статус <b>„Поръчано“</b>.
@@ -1469,6 +1502,9 @@ window.executeSingleMonthlyMaterialOrder = async function(idx) {
 
 // 15. Изпълнение на групова поръчка с 1 клик на ВСИЧКИ дефицити (ЗАПИСВА В БАЗАТА + ОТВАРЯ GMAIL БЛАНКИ)
 window.executeBatchMonthlyMaterialOrders = async function() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const itemsToOrder = [];
     document.querySelectorAll('.chk-monthly-def-row').forEach(cb => {
         if (cb.checked) {
@@ -1502,13 +1538,14 @@ window.executeBatchMonthlyMaterialOrders = async function() {
 
     const totalQty = itemsToOrder.reduce((acc, x) => acc + x.qty, 0);
 
-    // Групиране по доставчик / имейл
+    // Групиране по доставчик / имейл (нечувствително към главни/малки букви)
     const groups = {};
     itemsToOrder.forEach(x => {
-        const key = (x.supplier || 'Общ доставчик').trim();
+        const rawSupplier = (x.supplier || 'Общ доставчик').trim();
+        const key = rawSupplier.toLowerCase();
         if (!groups[key]) {
             groups[key] = {
-                supplier: key,
+                supplier: rawSupplier,
                 email: x.email || '',
                 items: []
             };
@@ -1544,7 +1581,7 @@ window.executeBatchMonthlyMaterialOrders = async function() {
     if (res.isConfirmed) {
         try {
             Swal.fire({ title: 'Генериране на поръчките...', didOpen: () => Swal.showLoading() });
-            const todayStr = new Date().toISOString().split('T')[0];
+            const todayStr = formatMaterialLocalYmd(new Date());
 
             const batchPayload = itemsToOrder.map(entry => ({
                 'Материал': entry.item.material,
@@ -1624,7 +1661,7 @@ window.executeBatchMonthlyMaterialOrders = async function() {
                                 <b style="color:#5b21b6;">${escapeHtml(grp.supplier)}</b>
                                 <div style="font-size:0.8em; color:#6d28d9;">${grp.items.length} позиции ${grp.email ? `• ${escapeHtml(grp.email)}` : '• (няма имейл)'}</div>
                             </div>
-                            <button onclick="window.open('${url}', 'GmailOrder_${Date.now()}_${Math.floor(Math.random()*1000)}', 'width=820,height=620,left=200,top=80,scrollbars=yes')" style="background:#7c3aed; color:white; border:none; padding:6px 12px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
+                            <button type="button" data-url="${escapeHtml(url)}" onclick="window.open(this.dataset.url, 'GmailOrder_' + Date.now() + '_' + Math.floor(Math.random()*1000), 'width=820,height=620,left=200,top=80,scrollbars=yes')" style="background:#7c3aed; color:white; border:none; padding:6px 12px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
                                 ✉️ Отвори Gmail
                             </button>
                         </div>

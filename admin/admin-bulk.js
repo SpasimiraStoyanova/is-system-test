@@ -3,6 +3,13 @@
 // ==============================================================================
 
 (function() {
+    function formatBulkLocalYmd(d = new Date()) {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
     // 1. Отмаркиране на всички избрани редове
     window.massDeselectAll = function() {
         if (typeof selectedIndices !== 'undefined') {
@@ -53,7 +60,7 @@
         const sheetName = config.label.replace(/[^а-яА-Яa-zA-Z0-9 ]/g, '').trim().substring(0, 31) || 'Selected';
         XLSX.utils.book_append_sheet(wb, ws, sheetName);
 
-        const today = new Date().toISOString().split('T')[0];
+        const today = formatBulkLocalYmd();
         const fileName = `IS_SYSTEM_${currentTab}_selected_${today}.xlsx`;
         XLSX.writeFile(wb, fileName);
 
@@ -72,6 +79,9 @@
 
     // 3. Масово приемане на поръчки (заприходяване в Склад Материали)
     window.massAcceptPorachki = async function() {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+            return window.showViewerReadOnlyAlert();
+        }
         if (currentTab !== 'porachki' || !selectedIndices || selectedIndices.size === 0) return;
         const selectedRows = Array.from(selectedIndices).map(idx => globalRows[idx]).filter(Boolean);
         const toAccept = selectedRows.filter(r => r['Статус'] !== 'Прието');
@@ -95,34 +105,36 @@
         Swal.fire({ title: 'Заприходяване в склад...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
         try {
-            const todayStr = new Date().toISOString().split('T')[0];
+            const todayStr = formatBulkLocalYmd();
 
             for (const order of toAccept) {
                 const orderId = order.id;
                 const itemCode = order['Материал'];
                 const qty = parseFloat(order['Количество']) || 0;
 
-                // 1. Обновяваме статуса на поръчката
-                const { error: updOrderErr } = await client.from('porachki_materiali')
-                    .update({ 'Статус': 'Прието', 'Дата на приемане': todayStr })
-                    .eq('id', orderId);
-                if (updOrderErr) throw updOrderErr;
-
-                // 2. Обновяваме наличността в склад материали
+                // 1. Обновяваме наличността в склад материали преди да маркираме поръчката като Прието
                 if (itemCode && qty > 0) {
                     const { data: skData, error: skErr } = await client.from('sklad')
                         .select('Доставено, Остатък')
                         .eq('ID Детайл', itemCode);
+                    if (skErr) throw skErr;
 
-                    if (!skErr && skData && skData.length > 0) {
+                    if (skData && skData.length > 0) {
                         let currentDostaveno = parseFloat(skData[0]['Доставено']) || 0;
                         let currentOstatuk = parseFloat(skData[0]['Остатък']) || 0;
-                        await client.from('sklad').update({
+                        const { error: updSkErr } = await client.from('sklad').update({
                             'Доставено': currentDostaveno + qty,
                             'Остатък': currentOstatuk + qty
                         }).eq('ID Детайл', itemCode);
+                        if (updSkErr) throw updSkErr;
                     }
                 }
+
+                // 2. Обновяваме статуса на поръчката
+                const { error: updOrderErr } = await client.from('porachki_materiali')
+                    .update({ 'Статус': 'Прието', 'Дата на приемане': todayStr })
+                    .eq('id', orderId);
+                if (updOrderErr) throw updOrderErr;
             }
 
             if (window.invalidateAdminCache) window.invalidateAdminCache();
@@ -137,6 +149,9 @@
 
     // 4. Масова смяна на статус в Месечен План
     window.massChangePlanStatus = async function() {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+            return window.showViewerReadOnlyAlert();
+        }
         if (currentTab !== 'plan' || !selectedIndices || selectedIndices.size === 0) return;
         const selectedRows = Array.from(selectedIndices).map(idx => globalRows[idx]).filter(Boolean);
         const count = selectedRows.length;
@@ -180,6 +195,9 @@
 
     // 5. Масова смяна на месец / година на планове
     window.massChangePlanPeriod = async function() {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+            return window.showViewerReadOnlyAlert();
+        }
         if (currentTab !== 'plan' || !selectedIndices || selectedIndices.size === 0) return;
         const selectedRows = Array.from(selectedIndices).map(idx => globalRows[idx]).filter(Boolean);
         const count = selectedRows.length;
@@ -241,6 +259,9 @@
 
     // 6. Масова смяна на машина в Маршрутни карти
     window.massChangeRouteMachine = async function() {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+            return window.showViewerReadOnlyAlert();
+        }
         if (currentTab !== 'marshruti' || !selectedIndices || selectedIndices.size === 0) return;
         const selectedRows = Array.from(selectedIndices).map(idx => globalRows[idx]).filter(Boolean);
         const count = selectedRows.length;

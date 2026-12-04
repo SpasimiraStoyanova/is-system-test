@@ -67,6 +67,88 @@ function normalizeStr(str) {
     return String(str).replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
 }
 
+function escapeHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function getLocalReportDateStr(dateVal) {
+    if (!dateVal) return '';
+    let s = String(dateVal).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) {
+        s = s.replace(' ', 'T');
+    }
+    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
+        s += 'Z';
+    }
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return s.split('T')[0];
+    return formatDateISO(d);
+}
+
+async function fetchAllRows(table, select = '*', extraFilter = null, maxRows = 100000) {
+    let result = [];
+    let start = 0;
+    while (true) {
+        let query = client.from(table).select(select).range(start, start + 999);
+        if (extraFilter) query = extraFilter(query);
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data) result.push(...data);
+        if (!data || data.length < 1000 || result.length >= maxRows) break;
+        start += 1000;
+    }
+    return result;
+}
+
+function getSelectedMonthBounds(monthStr) {
+    const mStr = monthStr || document.getElementById('month-picker')?.value || getMonthString();
+    const parts = mStr.split('-');
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    return {
+        startOfMonth: `${year}-${String(month).padStart(2, '0')}-01`,
+        endOfMonth: `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`
+    };
+}
+
+function getPendingAssignedQty(detailName, operationName, monthStr) {
+    const { startOfMonth, endOfMonth } = getSelectedMonthBounds(monthStr);
+    const normDetail = normalizeStr(detailName);
+    const normOp = normalizeStr(operationName);
+
+    const monthOtcheti = (globalState.otcheti || []).filter(r => {
+        if (!r['Дата'] || r['Статус'] !== 'Отчетено') return false;
+        const d = getLocalReportDateStr(r['Дата']);
+        return d >= startOfMonth && d <= endOfMonth;
+    });
+
+    let pendingTotal = 0;
+    (globalState.quotas || []).forEach(q => {
+        if (q.detail_name === detailName && q.operation_name === operationName && q.detail_name !== 'OFF' &&
+            q.date >= startOfMonth && q.date <= endOfMonth) {
+            let reportedForQ = 0;
+            monthOtcheti.forEach(r => {
+                if (getLocalReportDateStr(r['Дата']) === q.date &&
+                    String(r['Оператор'] || '').trim().toLowerCase() === String(q.operator_name || '').trim().toLowerCase() &&
+                    normalizeStr(r['ID Детайл']) === normDetail &&
+                    normalizeStr(r['Операция']) === normOp) {
+                    reportedForQ += (parseFloat(r['Количество']) || 0);
+                }
+            });
+            pendingTotal += Math.max(0, (q.qty || 0) - reportedForQ);
+        }
+    });
+    return pendingTotal;
+}
+
 window.onload = async function() {
     globalState.currentWeekMonday = getMonday(new Date());
     const monthPicker = document.getElementById('month-picker');
@@ -174,26 +256,24 @@ async function loadData() {
         dEnd.setDate(0);
         let nextMonthStr = `${dEnd.getFullYear()}-${String(dEnd.getMonth() + 1).padStart(2,'0')}-${String(dEnd.getDate()).padStart(2,'0')}`;
 
-        // Fetch Plans (Active only)
-        const plansRes = await client.from('plan').select('*').in('Статус', ['Активен']);
-        // Fetch otcheti
-        const otchetiRes = await client.from('otcheti').select('*').eq('Статус', 'Отчетено');
-        // Fetch quotas for 3 month range
-        const quotasRes = await client.from('planner_bobini').select('*').gte('date', prevMonthStr).lte('date', nextMonthStr);
-        // Fetch personal
-        const personalRes = await client.from('personal').select('Име, Имейл, Длъжност').eq('Статус', 'Активен');
-        
-        let personalData = personalRes.data || [];
+        // Fetch paginated datasets in parallel
+        const [, otchetiData, quotasData, personalData] = await Promise.all([
+            fetchAllRows('plan', '*', q => q.in('Статус', ['Активен'])),
+            fetchAllRows('otcheti', '*', q => q.eq('Статус', 'Отчетено')),
+            fetchAllRows('planner_bobini', '*', q => q.gte('date', prevMonthStr).lte('date', nextMonthStr)),
+            fetchAllRows('personal', 'Име, Имейл, Длъжност', q => q.eq('Статус', 'Активен'))
+        ]);
+
         let validNames = new Set();
-        personalData.forEach(p => {
+        (personalData || []).forEach(p => {
             let name = String(p['Име'] || '').trim();
             if (p['Длъжност'] && p['Длъжност'].toLowerCase().includes('бобин') && name) {
                 validNames.add(name);
             }
         });
 
-        globalState.otcheti = otchetiRes.data || [];
-        globalState.quotas = quotasRes.data || [];
+        globalState.otcheti = otchetiData || [];
+        globalState.quotas = quotasData || [];
         globalState.activeOperators = Array.from(validNames).sort();
 
         let allTasks = await generateTerminalTasks(client);
@@ -325,13 +405,9 @@ function renderTaskPool() {
     let doneCount = 0;
 
     let itemsWithMeta = (globalState.targetItems || []).map(item => {
+        // item.planQty is already the remaining shortage (t.totalNeed), so compare against pending quotas in this month only
         let planQty = item.planQty || 0;
-        let totalAssignedMonth = 0;
-        globalState.quotas.forEach(q => {
-            if (q.detail_name === item.detailName && q.operation_name === item.operationName && q.detail_name !== 'OFF') {
-                totalAssignedMonth += q.qty;
-            }
-        });
+        let totalAssignedMonth = getPendingAssignedQty(item.detailName, item.operationName);
         let remaining = Math.max(0, planQty - totalAssignedMonth);
         let isDone = (totalAssignedMonth >= planQty && planQty > 0);
         let isPartial = (totalAssignedMonth > 0 && totalAssignedMonth < planQty);
@@ -381,8 +457,6 @@ function renderTaskPool() {
         let { item, planQty, totalAssignedMonth, remaining, isDone, isPartial } = data;
         let detailNameStr = String(item.detailName || '');
         let opNameStr = String(item.operationName || '');
-        let safeDetail = detailNameStr.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/"/g, "&quot;").replace(/\r?\n/g, ' ');
-        let safeOp = opNameStr.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/"/g, "&quot;").replace(/\r?\n/g, ' ');
 
         let badgeHtml = '';
         let borderStyle = '';
@@ -410,11 +484,11 @@ function renderTaskPool() {
         let btnBg = isDone ? '#334155' : '#10b981';
 
         return `
-            <div style="${borderStyle} ${cardBg} padding:${cardPadding}; border-radius:10px; border:1px solid #334155; margin-bottom:8px; box-shadow:0 3px 6px rgba(0,0,0,0.3);" draggable="true" ondragstart="dragStart(event, '${safeDetail}', '${safeOp}', ${remaining}, ${totalAssignedMonth})">
+            <div style="${borderStyle} ${cardBg} padding:${cardPadding}; border-radius:10px; border:1px solid #334155; margin-bottom:8px; box-shadow:0 3px 6px rgba(0,0,0,0.3);" draggable="true" data-detail="${escapeHtml(detailNameStr)}" data-op="${escapeHtml(opNameStr)}" data-remaining="${remaining}" data-assigned="${totalAssignedMonth}" ondragstart="dragStart(event, this.dataset.detail, this.dataset.op, Number(this.dataset.remaining), Number(this.dataset.assigned))">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
                     <div style="flex:1; min-width:0;">
-                        <div style="font-weight:800; font-size:${titleSize}; color:#fff; line-height:1.25; word-wrap:break-word;">${item.detailName}</div>
-                        <div style="font-size:${opSize}; color:#94a3b8; margin-top:4px;">${item.operationName}</div>
+                        <div style="font-weight:800; font-size:${titleSize}; color:#fff; line-height:1.25; word-wrap:break-word;">${escapeHtml(detailNameStr)}</div>
+                        <div style="font-size:${opSize}; color:#94a3b8; margin-top:4px;">${escapeHtml(opNameStr)}</div>
                     </div>
                     <div style="flex-shrink:0;">${badgeHtml}</div>
                 </div>
@@ -424,7 +498,7 @@ function renderTaskPool() {
                         <span>Остават: <strong style="color:${remaining > 0 ? '#f59e0b' : '#10b981'}; font-size:1.18em;">${remaining} бр.</strong></span>
                         <span style="color:#64748b; margin-left:6px; font-size:0.9em;">(План: ${planQty})</span>
                     </div>
-                    <button class="btn-micro" style="background:${btnBg}; color:#fff; font-weight:800; padding:${btnPadding}; font-size:${btnFontSize}; border-radius:8px; min-height:${isModal ? '44px' : 'auto'}; cursor:pointer;" onclick="openWizardModal('${safeDetail}', '${safeOp}'); if(${isModal}) closePoolModal();">
+                    <button class="btn-micro" data-modal="${isModal ? '1' : '0'}" style="background:${btnBg}; color:#fff; font-weight:800; padding:${btnPadding}; font-size:${btnFontSize}; border-radius:8px; min-height:${isModal ? '44px' : 'auto'}; cursor:pointer;" onclick="var card=this.closest('[data-detail]'); openWizardModal(card.dataset.detail, card.dataset.op); if(this.dataset.modal==='1') closePoolModal();">
                         ${isDone ? '✏️ Преразпредели' : '⚡ Заложи'}
                     </button>
                 </div>
@@ -514,7 +588,8 @@ function renderWeeklyBoard() {
     if (globalState.otcheti) {
         globalState.otcheti.forEach(r => {
             if (!r['Дата']) return;
-            let dateStr = r['Дата'].split('T')[0];
+            let dateStr = getLocalReportDateStr(r['Дата']);
+            if (!dateStr) return;
             let name = String(r['Оператор']).trim();
             let detail = normalizeStr(r['ID Детайл']);
             let op = normalizeStr(r['Операция']);
@@ -561,9 +636,7 @@ function renderWeeklyBoard() {
             let opTotalAssigned = 0;
             let opTotalDone = 0;
 
-            let safeOp = opName.replace(/'/g, "\\'").replace(/"/g, "&quot;");
-
-            boardHtml += `<tr><td class="op-name">👤 ${opName}</td>`;
+            boardHtml += `<tr><td class="op-name">👤 ${escapeHtml(opName)}</td>`;
 
             workDays.forEach(wd => {
                 let fullDateStr = formatDateISO(wd);
@@ -573,7 +646,7 @@ function renderWeeklyBoard() {
                 let dayActualKeys = Object.keys(actualsMap).filter(k => k.startsWith(`${fullDateStr}|${opName}|`));
                 let cellClass = isOffDay ? 'day-cell off-day' : 'day-cell';
 
-                boardHtml += `<td class="${cellClass}" onclick="cellClick('${fullDateStr}', '${safeOp}')" ondragover="allowDrop(event)" ondrop="drop(event, '${safeOp}', '${fullDateStr}')" ondragenter="dragEnter(event)" ondragleave="dragLeave(event)">`;
+                boardHtml += `<td class="${cellClass}" data-date="${fullDateStr}" data-op="${escapeHtml(opName)}" onclick="cellClick(this.dataset.date, this.dataset.op)" ondragover="allowDrop(event)" ondrop="drop(event, this.dataset.op, this.dataset.date)" ondragenter="dragEnter(event)" ondragleave="dragLeave(event)">`;
 
                 if (isOffDay) {
                     boardHtml += `<div class="off-day-badge">ПОЧИВКА (X)</div>`;
@@ -597,15 +670,12 @@ function renderWeeklyBoard() {
                         
                         actualsMap[aKey] = -1; // Flag as handled
 
-                        let safeDetail = q.detail_name.replace(/'/g, "\\'").replace(/"/g, "&quot;");
-                        let safeOpName = q.operation_name.replace(/'/g, "\\'").replace(/"/g, "&quot;");
-
                         boardHtml += `
-                            <div class="assigned-card ${bgClass}" onclick="event.stopPropagation(); openTaskOptionsModal('${q.id}', '${safeDetail}', '${safeOpName}', ${q.qty})" title="Натиснете за редакция или разпъване">
-                                <div class="assigned-card-title">${q.detail_name}</div>
+                            <div class="assigned-card ${bgClass}" data-qid="${escapeHtml(q.id)}" data-detail="${escapeHtml(q.detail_name)}" data-op="${escapeHtml(q.operation_name)}" data-qty="${Number(q.qty) || 0}" onclick="event.stopPropagation(); openTaskOptionsModal(this.dataset.qid, this.dataset.detail, this.dataset.op, Number(this.dataset.qty))" title="Натиснете за редакция или разпъване">
+                                <div class="assigned-card-title">${escapeHtml(q.detail_name)}</div>
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px;">
                                     <strong>${displayQty}</strong>
-                                    <span style="font-size:0.75em; color:#94a3b8;">${q.operation_name}</span>
+                                    <span style="font-size:0.75em; color:#94a3b8;">${escapeHtml(q.operation_name)}</span>
                                 </div>
                             </div>
                         `;
@@ -620,12 +690,12 @@ function renderWeeklyBoard() {
                             opTotalDone += actualQty;
 
                             let originalDetail = detail;
-                            let report = globalState.otcheti.find(r => r['Дата'].startsWith(fullDateStr) && String(r['Оператор']).trim() === opName && normalizeStr(r['ID Детайл']) === detail);
+                            let report = globalState.otcheti.find(r => getLocalReportDateStr(r['Дата']) === fullDateStr && String(r['Оператор']).trim() === opName && normalizeStr(r['ID Детайл']) === detail);
                             if (report && report['ID Детайл']) originalDetail = report['ID Детайл'];
 
                             boardHtml += `
                                 <div class="assigned-card assigned-card-unplanned" onclick="event.stopPropagation();" title="Отчетено извънредно през терминала">
-                                    <div class="assigned-card-title">${originalDetail}</div>
+                                    <div class="assigned-card-title">${escapeHtml(originalDetail)}</div>
                                     <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px;">
                                         <strong>${actualQty} бр.</strong>
                                         <span style="font-size:0.75em; color:#f59e0b;">(Извънр.)</span>
@@ -637,7 +707,7 @@ function renderWeeklyBoard() {
 
                     // Fast touch "+ Добави" button
                     boardHtml += `
-                        <button class="cell-add-btn" onclick="event.stopPropagation(); openQuickCellModal('${safeOp}', '${fullDateStr}')">
+                        <button class="cell-add-btn" onclick="event.stopPropagation(); var td=this.closest('td'); openQuickCellModal(td.dataset.op, td.dataset.date)">
                           ➕ Добави
                         </button>
                     `;
@@ -695,7 +765,7 @@ function renderMonthlyOverview() {
     let rangeQuotas = globalState.quotas.filter(q => q.date >= rangeStart && q.date <= rangeEnd && q.detail_name !== 'OFF');
     let rangeOtcheti = globalState.otcheti.filter(r => {
         if (!r['Дата'] || r['Статус'] !== 'Отчетено') return false;
-        let d = r['Дата'].split('T')[0];
+        let d = getLocalReportDateStr(r['Дата']);
         return d >= rangeStart && d <= rangeEnd;
     });
 
@@ -703,7 +773,7 @@ function renderMonthlyOverview() {
     let monthEndStr = `${year}-${String(month).padStart(2,'0')}-${String(daysInMonth).padStart(2,'0')}`;
     let allMonthOtcheti = globalState.otcheti.filter(r => {
         if (!r['Дата'] || r['Статус'] !== 'Отчетено') return false;
-        let d = r['Дата'].split('T')[0];
+        let d = getLocalReportDateStr(r['Дата']);
         return d >= monthStartStr && d <= monthEndStr;
     });
 
@@ -717,8 +787,10 @@ function renderMonthlyOverview() {
     let tableRowsHtml = '';
 
     globalState.targetItems.forEach(item => {
-        let planQty = item.planQty || 0;
-        totalPlan += planQty;
+        // item.planQty is already the remaining shortage (t.totalNeed), and item.totalDone is already completed
+        let remaining = Math.max(0, item.planQty || 0);
+        let grossPlan = remaining + (item.totalDone || 0);
+        totalPlan += grossPlan;
 
         let assignedInPeriod = 0;
         rangeQuotas.forEach(q => {
@@ -744,19 +816,17 @@ function renderMonthlyOverview() {
         });
         totalDoneMonth += doneAllMonth;
 
-        let remaining = Math.max(0, planQty - doneAllMonth);
         totalRemaining += remaining;
 
-        let pct = planQty > 0 ? Math.min(100, Math.round((doneAllMonth / planQty) * 100)) : 0;
+        let pct = grossPlan > 0 ? Math.min(100, Math.round(((grossPlan - remaining) / grossPlan) * 100)) : 0;
         let barColor = pct >= 100 ? '#10b981' : (pct >= 50 ? '#38bdf8' : '#f59e0b');
 
-        // Calculate ETA completion date based on assigned quotas
-        let itemQuotas = globalState.quotas.filter(q => q.detail_name === item.detailName && q.operation_name === item.operationName && q.detail_name !== 'OFF');
-        let totalAssignedAll = 0;
+        // Calculate ETA completion date based on pending quotas in this month
+        let itemQuotas = globalState.quotas.filter(q => q.detail_name === item.detailName && q.operation_name === item.operationName && q.detail_name !== 'OFF' && q.date >= monthStartStr && q.date <= monthEndStr);
+        let totalPendingAssigned = getPendingAssignedQty(item.detailName, item.operationName, selectedMonth);
         let maxQuotaDate = null;
         let uniqueDaysSet = new Set();
         itemQuotas.forEach(q => {
-            totalAssignedAll += q.qty;
             uniqueDaysSet.add(q.date);
             if (!maxQuotaDate || q.date > maxQuotaDate) {
                 maxQuotaDate = q.date;
@@ -764,15 +834,15 @@ function renderMonthlyOverview() {
         });
 
         let etaHtml = '';
-        if (remaining === 0 && doneAllMonth >= planQty) {
+        if (remaining === 0) {
             etaHtml = `<span style="color:#10b981; font-weight:bold;">✅ Изпълнен</span>`;
         } else if (maxQuotaDate) {
             let maxD = new Date(maxQuotaDate + 'T00:00:00');
             let dateFormatted = `${String(maxD.getDate()).padStart(2,'0')}.${String(maxD.getMonth()+1).padStart(2,'0')}`;
-            if (totalAssignedAll >= remaining) {
+            if (totalPendingAssigned >= remaining) {
                 etaHtml = `<span style="color:#38bdf8; font-weight:bold; white-space:nowrap;" title="Завършва на ${dateFormatted}.${maxD.getFullYear()} г. за ${uniqueDaysSet.size} работни дни">🏁 ${dateFormatted} (${uniqueDaysSet.size} д.)</span>`;
             } else {
-                etaHtml = `<span style="color:#f59e0b; white-space:nowrap;" title="Заложени частично: ${totalAssignedAll} от ${remaining} бр.">⏳ ~${dateFormatted} (част.)</span>`;
+                etaHtml = `<span style="color:#f59e0b; white-space:nowrap;" title="Заложени частично: ${totalPendingAssigned} от ${remaining} бр.">⏳ ~${dateFormatted} (част.)</span>`;
             }
         } else {
             etaHtml = `<span style="color:#64748b; font-style:italic;">Не е заложен</span>`;
@@ -780,9 +850,9 @@ function renderMonthlyOverview() {
 
         tableRowsHtml += `
           <tr>
-            <td><strong>${item.detailName}</strong></td>
-            <td style="color:#94a3b8;">${item.operationName}</td>
-            <td style="text-align:right; font-weight:bold;">${planQty} бр.</td>
+            <td><strong>${escapeHtml(item.detailName)}</strong></td>
+            <td style="color:#94a3b8;">${escapeHtml(item.operationName)}</td>
+            <td style="text-align:right; font-weight:bold;">${grossPlan} бр.</td>
             <td style="text-align:right; color:#38bdf8; font-weight:bold;">${assignedInPeriod} бр.</td>
             <td style="text-align:right; color:#10b981; font-weight:bold;">${doneInPeriod} бр.</td>
             <td style="text-align:right; font-weight:bold;">${doneAllMonth} бр.</td>
@@ -890,7 +960,7 @@ function renderMonthlyOverview() {
 
         opTableHtml += `
           <tr>
-            <td><strong>👤 ${opName}</strong></td>
+            <td><strong>👤 ${escapeHtml(opName)}</strong></td>
             <td style="text-align:right; color:#38bdf8; font-weight:bold;">${opAssigned} бр.</td>
             <td style="text-align:right; color:#10b981; font-weight:bold;">${opDone} бр.</td>
             <td style="text-align:right; font-weight:bold; color:${effColor};">${eff !== '-' ? eff + '%' : 'Няма заложена норма'}</td>
@@ -948,7 +1018,7 @@ function renderFullMonthMatrix() {
     tableHtml += '</tr></thead><tbody>';
 
     globalState.activeOperators.forEach(opName => {
-        tableHtml += `<tr><td class="op-name">👤 ${opName}</td>`;
+        tableHtml += `<tr><td class="op-name">👤 ${escapeHtml(opName)}</td>`;
         for (let d = 1; d <= daysInMonth; d++) {
             let fullDateStr = `${year}-${String(month).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
             let dayQuotas = globalState.quotas.filter(q => q.operator_name === opName && q.date === fullDateStr);
@@ -962,7 +1032,7 @@ function renderFullMonthMatrix() {
                 dayQuotas.forEach(q => {
                     tableHtml += `
                       <div class="assigned-card assigned-card-forecast" style="margin-bottom:2px; padding:3px 5px;">
-                        <span style="font-weight:bold;">${q.detail_name}</span>
+                        <span style="font-weight:bold;">${escapeHtml(q.detail_name)}</span>
                         <div><strong>${q.qty} бр.</strong></div>
                       </div>
                     `;
@@ -1395,7 +1465,7 @@ window.openWizardModal = function(preselectedDetail, preselectedOp) {
     globalState.activeOperators.forEach(op => {
         let label = document.createElement('label');
         label.className = 'wizard-chip selected';
-        label.innerHTML = `<input type="checkbox" value="${op}" checked onchange="onWizardChipChange(this); updateWizardCalc();"> 👤 ${op}`;
+        label.innerHTML = `<input type="checkbox" value="${escapeHtml(op)}" checked onchange="onWizardChipChange(this); updateWizardCalc();"> 👤 ${escapeHtml(op)}`;
         opsCont.appendChild(label);
     });
 
@@ -1432,14 +1502,12 @@ window.onWizardDetailChange = function() {
     let op = parts[1];
 
     let targetItem = globalState.targetItems.find(t => t.detailName === detail && t.operationName === op);
-    let totalAssigned = 0;
-    let existingQuotasForDetail = [];
-    globalState.quotas.forEach(q => {
-        if (q.detail_name === detail && q.operation_name === op && q.detail_name !== 'OFF') {
-            totalAssigned += q.qty;
-            existingQuotasForDetail.push(q);
-        }
-    });
+    const { startOfMonth, endOfMonth } = getSelectedMonthBounds();
+    let totalAssigned = getPendingAssignedQty(detail, op);
+    let existingQuotasForDetail = globalState.quotas.filter(q =>
+        q.detail_name === detail && q.operation_name === op && q.detail_name !== 'OFF' &&
+        q.date >= startOfMonth && q.date <= endOfMonth
+    );
 
     let planQty = targetItem ? targetItem.planQty : 0;
     let remaining = Math.max(0, planQty - totalAssigned);
@@ -1497,12 +1565,7 @@ window.fillWizardRemaining = function() {
     let op = parts[1];
 
     let targetItem = globalState.targetItems.find(t => t.detailName === detail && t.operationName === op);
-    let totalAssigned = 0;
-    globalState.quotas.forEach(q => {
-        if (q.detail_name === detail && q.operation_name === op && q.detail_name !== 'OFF') {
-            totalAssigned += q.qty;
-        }
-    });
+    let totalAssigned = getPendingAssignedQty(detail, op);
     let remaining = targetItem ? Math.max(0, targetItem.planQty - totalAssigned) : 0;
     document.getElementById('wz-qty-input').value = remaining > 0 ? remaining : 10;
     updateWizardCalc();
@@ -1693,7 +1756,7 @@ window.confirmWizardAssign = async function() {
                 if (q.detail_name === detail && q.operation_name === op && scheduledDates.includes(q.date)) {
                     // Safety: Never delete quotas with terminal reports!
                     let hasReport = (globalState.otcheti || []).some(r =>
-                        r['Дата'] && r['Дата'].split('T')[0] === q.date &&
+                        r['Дата'] && getLocalReportDateStr(r['Дата']) === q.date &&
                         String(r['Оператор'] || '').trim().toLowerCase() === String(q.operator_name || '').trim().toLowerCase() &&
                         normalizeStr(r['ID Детайл']) === normalizeStr(q.detail_name) &&
                         normalizeStr(r['Операция']) === normalizeStr(q.operation_name) &&
@@ -1832,7 +1895,7 @@ async function deleteQuota(id) {
         const { error } = await client.from('planner_bobini').delete().eq('id', id);
         if (error) throw error;
         
-        globalState.quotas = globalState.quotas.filter(q => q.id !== id);
+        globalState.quotas = globalState.quotas.filter(q => String(q.id) !== String(id));
         renderCalendarUI();
         loader.style.display = 'none';
     } catch(err) {
@@ -1864,7 +1927,7 @@ async function reconcileScheduleSurplus() {
         // Get actual reported pieces for this month
         let monthOtcheti = (globalState.otcheti || []).filter(r => {
             if (!r['Дата'] || r['Статус'] !== 'Отчетено') return false;
-            let d = r['Дата'].split('T')[0];
+            let d = getLocalReportDateStr(r['Дата']);
             return d >= startOfMonth && d <= endOfMonth;
         });
 
@@ -1873,20 +1936,11 @@ async function reconcileScheduleSurplus() {
 
         // Process each target item
         globalState.targetItems.forEach(item => {
+            // item.planQty is ALREADY the remaining shortage (t.totalNeed) net of otcheti/physicalStock
             let planQty = item.planQty || 0;
             if (planQty <= 0) return;
 
-            // Total produced so far this month for this detail and operation
-            let doneAllMonth = 0;
-            monthOtcheti.forEach(r => {
-                if (normalizeStr(r['ID Детайл']) === normalizeStr(item.detailName) &&
-                    normalizeStr(r['Операция']) === normalizeStr(item.operationName)) {
-                    doneAllMonth += (parseFloat(r['Количество']) || 0);
-                }
-            });
-
-            // How many pieces still remain needed according to the monthly plan target
-            let remainingNeeded = Math.max(0, planQty - doneAllMonth);
+            let remainingNeeded = Math.max(0, planQty);
 
             // Filter all quotas in this month for this detail (excluding OFF)
             let itemQuotas = globalState.quotas.filter(q =>
@@ -1901,7 +1955,7 @@ async function reconcileScheduleSurplus() {
             itemQuotas.forEach(q => {
                 let reportedForQ = 0;
                 monthOtcheti.forEach(r => {
-                    let rDate = r['Дата'].split('T')[0];
+                    let rDate = getLocalReportDateStr(r['Дата']);
                     if (rDate === q.date &&
                         String(r['Оператор'] || '').trim().toLowerCase() === String(q.operator_name || '').trim().toLowerCase() &&
                         normalizeStr(r['ID Детайл']) === normalizeStr(q.detail_name) &&
@@ -1989,7 +2043,7 @@ async function clearMonth() {
     // Get actual reports for this month
     let monthOtcheti = (globalState.otcheti || []).filter(r => {
         if (!r['Дата'] || r['Статус'] !== 'Отчетено') return false;
-        let d = r['Дата'].split('T')[0];
+        let d = getLocalReportDateStr(r['Дата']);
         return d >= startOfMonth && d <= endOfMonth;
     });
 
@@ -2008,7 +2062,7 @@ async function clearMonth() {
 
         // Check if there is at least 1 reported piece for this quota
         let hasReports = monthOtcheti.some(r => {
-            let rDate = r['Дата'].split('T')[0];
+            let rDate = getLocalReportDateStr(r['Дата']);
             return rDate === q.date &&
                    String(r['Оператор'] || '').trim().toLowerCase() === String(q.operator_name || '').trim().toLowerCase() &&
                    normalizeStr(r['ID Детайл']) === normalizeStr(q.detail_name) &&
@@ -2061,17 +2115,13 @@ async function clearMonth() {
 
 async function generateTerminalTasks(client) {
   try {
-      const [plansRes, reportsRes, skladRes, bufferRes, invRes] = await Promise.all([
-          client.from('plan').select('*').in('Статус', ['Активен']).limit(100000), 
-          client.from('otcheti').select('*').order('Дата', {ascending: false}).limit(2000), 
-          client.from('sklad').select('*').limit(100000), 
-          client.from('sklad_bufferi').select('*').limit(100000),
-          client.from('inventory').select('*').limit(100000)
+      const [plansData, reportsData, skladData, bufferData, invData] = await Promise.all([
+          fetchAllRows('plan', '*', q => q.in('Статус', ['Активен'])),
+          fetchAllRows('otcheti', '*', q => q.order('Дата', {ascending: false})),
+          fetchAllRows('sklad', '*'),
+          fetchAllRows('sklad_bufferi', '*'),
+          fetchAllRows('inventory', '*')
       ]);
-
-      if (plansRes.error) throw plansRes.error; 
-      if (reportsRes.error) throw reportsRes.error;
-      if (invRes.error) throw invRes.error;
 
       let globalNomData = staticCache.nomData || [];
       let namesMap = {}; if (globalNomData) globalNomData.forEach(n => { let code = normalizeStr(n['ID Детайл']); namesMap[code] = n['Вътрешно име'] || ''; });
@@ -2079,8 +2129,8 @@ async function generateTerminalTasks(client) {
       let bufferMap = {};
       let bufferScrapMap = {};
 
-      if (bufferRes && bufferRes.data) {
-          bufferRes.data.forEach(b => {
+      if (bufferData) {
+          bufferData.forEach(b => {
               let bKey = normalizeStr(b['ID Детайл']);
               let bufVal = parseFloat(b['Буфер']) || 0;
               let scrapVal = parseFloat(b['% Брак']) || 0;
@@ -2093,20 +2143,19 @@ async function generateTerminalTasks(client) {
       let globalRoutesByDetail = staticCache.routesByDetail || {};
 
       let takenOps = {}; 
-      reportsRes.data.forEach(r => {
+      reportsData.forEach(r => {
           let code = normalizeStr(r['ID Детайл']);
           let op = normalizeStr(r['Операция']);
           let key = code + '_' + op; 
           
           if (r['Статус'] === 'Брак' || r['Статус'] === 'Отчетено' || r['Статус'] === 'Прекъсната') {
-              if (String(r['Оператор']).trim() === "".trim() && takenOps[key] === undefined) takenOps[key] = false;
+              if (takenOps[key] === undefined) takenOps[key] = false;
           }
           else if (r['Статус'] === 'Започната') {
-              if (String(r['Оператор']).trim() === "".trim() && takenOps[key] === undefined) takenOps[key] = true;
+              if (takenOps[key] === undefined) takenOps[key] = true;
           }
       });
 
-      let skladData = skladRes.data || [];
       let getSkladQty = (code) => { let c = normalizeStr(code); let item = skladData.find(s => normalizeStr(s['ID Детайл']) === c); return item ? (parseFloat(item['Остатък']) || 0) : 0; };
 
       let planRoots = {}; 
@@ -2116,7 +2165,7 @@ async function generateTerminalTasks(client) {
       let groupTotalTargets = {};
       let groupScrapDetails = {};
       
-      plansRes.data.forEach(plan => {
+      plansData.forEach(plan => {
           if (String(plan['Статус']).trim() === 'Изпратен') return;
           let planId = String(plan.id).trim(); 
           let rootItem = String(plan['Вътрешно име']).trim(); 
@@ -2147,8 +2196,8 @@ async function generateTerminalTasks(client) {
       });
 
       let physicalStock = {}; 
-      if (invRes.data) {
-          invRes.data.forEach(r => {
+      if (invData) {
+          invData.forEach(r => {
               let code = normalizeStr(r['ID Детайл']);
               let op = normalizeStr(r['Операция']);
               if (op === 'готов продукт') {
@@ -2406,13 +2455,7 @@ async function generateTerminalTasks(client) {
                       let isBlocked = hasLimit && maxAllowed <= 0; 
                       let machineName = route['Машина'] || '';
                       
-                      let matchMachine = false;
-                      if (!"" || "".trim() === "" || isTaken) {
-                          matchMachine = true;
-                      } else {
-                          let selectedMachines = "".split(',').map(m => m.toLowerCase().trim()); 
-                          matchMachine = selectedMachines.some(m => machineName.toLowerCase().includes(m));
-                      }
+                      let matchMachine = true;
 
                       if (matchMachine) {
                           blockingReasons = [...new Set(blockingReasons)];

@@ -78,7 +78,10 @@
             
             detailSelect.innerHTML = '<option value="">-- Избери детайл --</option>';
             uniqueDetails.forEach(det => {
-                detailSelect.innerHTML += `<option value="${det}">${det}</option>`;
+                const opt = document.createElement('option');
+                opt.value = det;
+                opt.textContent = det;
+                detailSelect.appendChild(opt);
             });
         }
 
@@ -95,7 +98,10 @@
             const relevantOps = activeTasks.filter(task => task.разрешен_детайл === selectedDetail);
             
             relevantOps.forEach(op => {
-                opSelect.innerHTML += `<option value="${op.име_операция}">${op.номер_операция} - ${op.име_операция}</option>`;
+                const opt = document.createElement('option');
+                opt.value = op.име_операция;
+                opt.textContent = `${op.номер_операция} - ${op.име_операция}`;
+                opSelect.appendChild(opt);
             });
         });
 
@@ -103,36 +109,59 @@
         document.getElementById('reportForm').addEventListener('submit', async function(e) {
             e.preventDefault(); // Спира презареждането на страницата
             
-            const btn = document.querySelector('button');
+            const btn = document.querySelector('button[type="submit"]');
             const msg = document.getElementById('message');
+            const operator = document.getElementById('operator').value.trim();
+            const detailVal = document.getElementById('detail').value;
+            const operationVal = document.getElementById('operation').value;
+            const qtyVal = parseFloat(document.getElementById('quantity').value);
+
+            if (!operator) {
+                msg.style.color = '#ef4444';
+                msg.innerText = 'Моля, въведете име на оператор!';
+                return;
+            }
+            if (!detailVal || !operationVal) {
+                msg.style.color = '#ef4444';
+                msg.innerText = 'Моля, изберете детайл и операция!';
+                return;
+            }
+            if (!Number.isFinite(qtyVal) || qtyVal <= 0) {
+                msg.style.color = '#ef4444';
+                msg.innerText = 'Моля, въведете валидно положително количество!';
+                return;
+            }
+
             btn.disabled = true;
             btn.innerText = 'Изпращане...';
 
             const payload = {
-                "ID Детайл": document.getElementById('detail').value,
-                "Оператор": document.getElementById('operator').value,
-                "Количество": document.getElementById('quantity').value,
-                "Операция": document.getElementById('operation').value,
+                "ID Детайл": detailVal,
+                "Оператор": operator,
+                "Количество": qtyVal,
+                "Операция": operationVal,
                 "Статус": "Отчетено", // Слагаме базов статус, за да не остава празна колоната
                 "Дата": new Date().toISOString() // Записва точния час и дата на изпращане
             };
 
-            const { error } = await client.from('otcheti').insert([payload]);
+            try {
+                const { error } = await client.from('otcheti').insert([payload]);
 
-            if (error) {
-                msg.style.color = '#ef4444';
-                msg.innerText = 'Възникна грешка при изпращането!';
-                console.error(error);
-            } else {
-                msg.style.color = '#16a34a';
-                msg.innerText = 'Отчетът е записан успешно!';
-                document.getElementById('reportForm').reset(); // Изчиства формата
-                document.getElementById('operation').innerHTML = '<option value="">-- Първо избери детайл --</option>';
+                if (error) {
+                    msg.style.color = '#ef4444';
+                    msg.innerText = 'Възникна грешка при изпращането!';
+                    console.error(error);
+                } else {
+                    msg.style.color = '#16a34a';
+                    msg.innerText = 'Отчетът е записан успешно!';
+                    document.getElementById('reportForm').reset(); // Изчиства формата
+                    document.getElementById('operation').innerHTML = '<option value="">-- Първо избери детайл --</option>';
+                }
+            } finally {
+                btn.disabled = false;
+                btn.innerText = 'Изпрати отчет';
+                setTimeout(() => msg.innerText = '', 4000); // Скрива съобщението след 4 секунди
             }
-
-            btn.disabled = false;
-            btn.innerText = 'Изпрати отчет';
-            setTimeout(() => msg.innerText = '', 4000); // Скрива съобщението след 4 секунди
         });
 
         // Стартираме приложението при отваряне на страницата

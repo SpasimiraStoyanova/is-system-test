@@ -5,19 +5,39 @@ document.getElementById('searchInput').addEventListener('keypress', function(e) 
 });
 
 // Set default dates (Last 30 days)
+function formatLocalDateYMD(d) {
+    const dt = (d instanceof Date) ? d : new Date(d);
+    if (isNaN(dt.getTime())) return '';
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function parseLocalDayStart(dateStr) {
+    const parts = String(dateStr || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return 0;
+    const [y, m, d] = parts;
+    return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+}
+
+function parseLocalDayEndExclusive(dateStr) {
+    const parts = String(dateStr || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return 0;
+    const [y, m, d] = parts;
+    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime() + 1;
+}
+
 let today = new Date();
 let thirtyDaysAgo = new Date();
 thirtyDaysAgo.setDate(today.getDate() - 30);
 
-document.getElementById('dateTo').value = today.toISOString().split('T')[0];
-document.getElementById('dateFrom').value = thirtyDaysAgo.toISOString().split('T')[0];
+document.getElementById('dateTo').value = formatLocalDateYMD(today);
+document.getElementById('dateFrom').value = formatLocalDateYMD(thirtyDaysAgo);
 
 window.fetchUserCheckInStatus = async function() { return true; };
 
 function parseSafeDate(dStr) {
     if (!dStr) return new Date();
     let s = String(dStr).trim();
-    if (s.includes('T') && !s.endsWith('Z') && !s.includes('+') && !s.slice(-6).includes('-')) {
+    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
         s += 'Z';
     }
     return new Date(s);
@@ -53,7 +73,33 @@ function escapeTraceHtml(str) {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function escapeTraceJsAttr(str) {
+    return escapeTraceHtml(
+        String(str === null || str === undefined ? '' : str)
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/"/g, '\\"')
+            .replace(/\r/g, '\\r')
+            .replace(/\n/g, '\\n')
+    );
+}
+
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+    let all = [];
+    let start = 0;
+    while (true) {
+        const { data, error } = await buildQuery().range(start, start + pageSize - 1);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        all.push(...data);
+        if (data.length < pageSize) break;
+        start += pageSize;
+    }
+    return all;
 }
 
 function isManualAdjustmentOtchet(r) {
@@ -70,17 +116,17 @@ let skladMap = {}; // upperCode / normCode -> { code, stock, unit }
 
 async function loadStaticData() {
     try {
-        const [nomRes, bomRes, skladRes] = await Promise.all([
-            client.from('Номенклатура').select('*').limit(10000),
-            client.from('bom').select('*').limit(50000),
-            client.from('sklad').select('*').limit(10000)
+        const [nomData, bomData, skladData] = await Promise.all([
+            fetchAllRows(() => client.from('Номенклатура').select('*')).catch(e => { console.warn('Номенклатура load error:', e); return null; }),
+            fetchAllRows(() => client.from('bom').select('*')).catch(e => { console.warn('BOM load error:', e); return null; }),
+            fetchAllRows(() => client.from('sklad').select('*')).catch(e => { console.warn('sklad load error:', e); return null; })
         ]);
 
-        if (nomRes.data) {
-            nomList = nomRes.data;
+        if (nomData) {
+            nomList = nomData;
             const dl = document.getElementById('dl_trace_parts');
             let optHtml = '';
-            nomRes.data.forEach(n => {
+            nomData.forEach(n => {
                 let code = String(n['ID Детайл'] || '').trim();
                 let name = String(n['Вътрешно име'] || '').trim();
                 let normC = normalizePartCode(code);
@@ -88,21 +134,21 @@ async function loadStaticData() {
                 if (normC) nomMap[normC] = n;
                 if (normN) nomMap[normN] = n;
                 if (code && name && code.toLowerCase() !== name.toLowerCase()) {
-                    optHtml += `<option value="${code}">${name}</option>`;
-                    optHtml += `<option value="${name}">${code}</option>`;
+                    optHtml += `<option value="${escapeTraceHtml(code)}">${escapeTraceHtml(name)}</option>`;
+                    optHtml += `<option value="${escapeTraceHtml(name)}">${escapeTraceHtml(code)}</option>`;
                 } else if (code) {
-                    optHtml += `<option value="${code}"></option>`;
+                    optHtml += `<option value="${escapeTraceHtml(code)}"></option>`;
                 }
             });
             if (dl) dl.innerHTML = optHtml;
         }
 
-        if (bomRes.data) {
-            bomCache = bomRes.data;
+        if (bomData) {
+            bomCache = bomData;
         }
 
-        if (skladRes.data) {
-            skladRes.data.forEach(s => {
+        if (skladData) {
+            skladData.forEach(s => {
                 let code = String(s['ID Детайл'] || '').trim();
                 if (!code) return;
                 let cNorm = normalizePartCode(code);
@@ -246,7 +292,7 @@ async function startSearch() {
       renderVSM('ALL');
   } catch (e) {
       console.error(e);
-      document.getElementById('workspace').innerHTML = `<div style="margin:auto; color:var(--danger); font-size: 1.2rem;">Грешка: ${e.message}</div>`;
+      document.getElementById('workspace').innerHTML = `<div style="margin:auto; color:var(--danger); font-size: 1.2rem;">Грешка: ${escapeTraceHtml(e.message)}</div>`;
   }
 }
 
@@ -295,14 +341,14 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
     globalAllData.targetId = searchCode || cleanInput;
     globalAllData.targetName = searchName || searchCode || cleanInput;
 
-    filterFromTs = new Date(dateFrom).getTime();
-    filterToTs = new Date(dateTo).getTime() + 86400000;
+    filterFromTs = parseLocalDayStart(dateFrom);
+    filterToTs = parseLocalDayEndExclusive(dateTo);
     globalTimeline = {};
 
     // 3. Подготвяме BOM деца и суровини синхронно от кеша
     if (bomCache.length === 0) {
         try {
-            let { data: bData } = await client.from('bom').select('*').limit(50000);
+            let bData = await fetchAllRows(() => client.from('bom').select('*'));
             if (bData) bomCache = bData;
         } catch(e) { console.warn('BOM fetch error:', e); }
     }
@@ -462,8 +508,8 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
         fetchTargetRobust('otcheti', 'ID Детайл', searchCode, searchName !== searchCode ? searchName : cleanInput).catch(() => []),
         parentQueryIds.length > 0 ? fetchInBatches('marshruti', '*', 'Код на детайла', parentQueryIds, 35).catch(() => []) : Promise.resolve([]),
         parentQueryIds.length > 0 ? fetchInBatches('otcheti', '*', 'ID Детайл', parentQueryIds, 25).catch(() => []) : Promise.resolve([]),
-        client.from('inventory').select('*').limit(10000),
-        client.from('audit_logs').select('*').in('table_name', ['inventory', 'inventory_gp', 'inventory_wip', 'sklad']).order('changed_at', { ascending: false }).limit(1000).then(r => r, () => ({ data: [] })),
+        fetchAllRows(() => client.from('inventory').select('*')).then(data => ({ data }), () => ({ data: [] })),
+        fetchAllRows(() => client.from('audit_logs').select('*').in('table_name', ['inventory', 'inventory_gp', 'inventory_wip', 'sklad']).order('changed_at', { ascending: false })).then(data => ({ data }), () => ({ data: [] })),
         client.from('inventory_checks').select('*').order('created_at', { ascending: false }).limit(100).then(r => r, () => ({ data: [] }))
     ]);
 
@@ -483,9 +529,11 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
         globalAllData.rawOtcheti.push(r);
         let dTs = parseSafeTs(r['Дата']);
         if (dTs >= filterFromTs && dTs < filterToTs) {
-            let dateStr = parseSafeDate(r['Дата']).toISOString().split('T')[0];
-            if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
-            globalTimeline[dateStr].rawOtcheti.push(r);
+            let dateStr = formatLocalDateYMD(parseSafeDate(r['Дата']));
+            if (dateStr) {
+                if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
+                globalTimeline[dateStr].rawOtcheti.push(r);
+            }
         }
     });
     globalAllData.rawOtcheti.sort((a,b) => parseSafeTs(a['Дата']) - parseSafeTs(b['Дата']));
@@ -528,9 +576,11 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
                 globalAllData.parentOtcheti.push(r);
                 let dTs = parseSafeTs(r['Дата']);
                 if (dTs >= filterFromTs && dTs < filterToTs) {
-                    let dateStr = parseSafeDate(r['Дата']).toISOString().split('T')[0];
-                    if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
-                    globalTimeline[dateStr].parentOtcheti.push(r);
+                    let dateStr = formatLocalDateYMD(parseSafeDate(r['Дата']));
+                    if (dateStr) {
+                        if (!globalTimeline[dateStr]) globalTimeline[dateStr] = { rawOtcheti: [], parentOtcheti: [] };
+                        globalTimeline[dateStr].parentOtcheti.push(r);
+                    }
                 }
             }
         });
@@ -1031,18 +1081,22 @@ async function renderVSM(dateKey) {
         curToTs = filterToTs;
         targetTs = filterToTs;
     } else {
-        curFromTs = new Date(dateKey).getTime();
-        curToTs = curFromTs + 86400000;
+        curFromTs = parseLocalDayStart(dateKey);
+        curToTs = parseLocalDayEndExclusive(dateKey);
         targetTs = curToTs;
     }
 
-    let opsProduced = {};   // Произведени в текущия интервал (за периода или за деня)
-    let opsManualAdj = {};  // Ръчни админ корекции в текущия интервал
-    let opsScrap = {};      // Брак в текущия интервал
-    let opsPrior = {};      // Натрупани ПРЕДИ текущия интервал
-    let cumProduced = {};   // Общо до края на текущия интервал
-    let cumManualAdj = {};  // Общо ръчни админ корекции до края на интервала
-    let cumScrap = {};      // Общо брак до края на текущия интервал
+    let opsProduced = {};       // Произведени в текущия интервал (за периода или за деня)
+    let opsManualAdj = {};      // Ръчни админ корекции в текущия интервал
+    let opsScrap = {};          // Общо брак в текущия интервал
+    let opsOpScrap = {};        // Брак от оператор в текущия интервал (взима от предходна оп.)
+    let opsManualScrap = {};    // Ръчен админ брак в текущия интервал (взима от текущата оп.)
+    let opsPrior = {};          // Натрупани ПРЕДИ текущия интервал
+    let cumProduced = {};       // Общо до края на текущия интервал
+    let cumManualAdj = {};      // Общо ръчни админ корекции до края на интервала
+    let cumScrap = {};          // Общо брак до края на интервала
+    let cumOpScrap = {};        // Общо брак от оператор до края на интервала
+    let cumManualScrap = {};    // Общо ръчен админ брак до края на интервала
 
     let opsProba = {};      // 🧪 Произведени от Проба (Лилава карта) в текущия интервал
     let opsPriorProba = {}; // 🧪 Натрупани ПРЕДИ текущия интервал от Проба
@@ -1071,7 +1125,13 @@ async function renderVSM(dateKey) {
                     }
                 }
             } else if (st === 'брак') {
-                opsScrap[op] = (opsScrap[op] || 0) + Math.abs(q);
+                let absQ = Math.abs(q);
+                opsScrap[op] = (opsScrap[op] || 0) + absQ;
+                if (isManualAdj) {
+                    opsManualScrap[op] = (opsManualScrap[op] || 0) + absQ;
+                } else {
+                    opsOpScrap[op] = (opsOpScrap[op] || 0) + absQ;
+                }
             }
         } else if (dTs < curFromTs) {
             if (st === 'отчетено' || st === 'завършено') {
@@ -1093,7 +1153,13 @@ async function renderVSM(dateKey) {
                     if (isPr) cumProba[op] = (cumProba[op] || 0) + q;
                 }
             } else if (st === 'брак') {
-                cumScrap[op] = (cumScrap[op] || 0) + Math.abs(q);
+                let absQ = Math.abs(q);
+                cumScrap[op] = (cumScrap[op] || 0) + absQ;
+                if (isManualAdj) {
+                    cumManualScrap[op] = (cumManualScrap[op] || 0) + absQ;
+                } else {
+                    cumOpScrap[op] = (cumOpScrap[op] || 0) + absQ;
+                }
             }
         }
     });
@@ -1107,12 +1173,37 @@ async function renderVSM(dateKey) {
         if (opChain.length === 0) opChain = ['Без оп.'];
     }
     
+    const normalizeOp = (s) => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase();
+    const opChainNorm = opChain.map(normalizeOp);
+    const opChainNormSet = new Set(opChainNorm);
+    const resolveOpToTarget = (rawOpKey) => {
+        const kNorm = normalizeOp(rawOpKey);
+        if (!kNorm) return null;
+        if (opChainNormSet.has(kNorm)) return kNorm;
+        let best = null;
+        for (const rOp of opChainNorm) {
+            if (rOp && (kNorm.includes(rOp) || rOp.includes(kNorm))) {
+                if (!best || rOp.length > best.length) best = rOp;
+            }
+        }
+        return best;
+    };
+    const sumMapForOp = (mapObj, targetOpNorm) => {
+        let total = 0;
+        for (let k in mapObj) {
+            if (resolveOpToTarget(k) === targetOpNorm) {
+                total += mapObj[k];
+            }
+        }
+        return total;
+    };
+
     let targetProduced = 0; 
     let targetProba = 0;
     if (opChain.length > 0) {
-        let firstOp = opChain[0];
-        targetProduced = opsProduced[firstOp] || 0; 
-        targetProba = opsProba[firstOp] || 0;
+        let firstOpNorm = opChainNorm[0];
+        targetProduced = sumMapForOp(opsProduced, firstOpNorm); 
+        targetProba = sumMapForOp(opsProba, firstOpNorm);
         if (targetProduced === 0) {
             targetProduced = Math.max(0, ...Object.values(opsProduced));
             targetProba = Math.max(0, ...Object.values(opsProba));
@@ -1129,37 +1220,51 @@ async function renderVSM(dateKey) {
             let cName = String(b['ID Компонент']).toUpperCase();
             let normStr = String(b['Количество'] || '1').replace(',', '.');
             let norm = parseFloat(normStr) || 1;
-            let consumedChild = Math.round((targetProduced * norm) * 100) / 100;
-            let consumedProbaChild = Math.round((targetProba * norm) * 100) / 100;
+            let injOpNum = parseInt(b['Влага се на Оп. №'], 10);
+            let childTargetProd = targetProduced;
+            let childTargetProba = targetProba;
+            if (!isNaN(injOpNum) && injOpNum > 0 && globalAllData.tRoutes && globalAllData.tRoutes.length > 0) {
+                let matchRoute = globalAllData.tRoutes.find(r => parseInt(r['№ Операция'], 10) === injOpNum);
+                if (matchRoute) {
+                    let matchOpNorm = normalizeOp(matchRoute['Име на операция'] || matchRoute['Име'] || '');
+                    childTargetProd = sumMapForOp(opsProduced, matchOpNorm);
+                    childTargetProba = sumMapForOp(opsProba, matchOpNorm);
+                }
+            }
+            let consumedChild = Math.round((childTargetProd * norm) * 100) / 100;
+            let consumedProbaChild = Math.round((childTargetProba * norm) * 100) / 100;
             let cNorm = normalizePartCode(cName);
             let sklEntry = skladMap[cName] || skladMap[cNorm] || null;
             let nomEntry = nomMap[cNorm] || null;
             let unit = (nomEntry ? nomEntry['Единици'] : (sklEntry ? sklEntry.unit : b['Единици'])) || 'бр.';
-            let safeCName = cName.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+            let safeCNameJs = escapeTraceJsAttr(cName);
+            let safeCNameHtml = escapeTraceHtml(cName);
+            let safeUnitHtml = escapeTraceHtml(unit);
             
-            let isProbaConsumed = targetProba > 0;
+            let isProbaConsumed = childTargetProba > 0;
             let probaBadge = '';
             if (isProbaConsumed) {
-                if (targetProba === targetProduced && targetProduced > 0) {
+                if (childTargetProba === childTargetProd && childTargetProd > 0) {
                     probaBadge = `<span style="background:rgba(124, 58, 237, 0.25); color:#c084fc; border:1px solid #a855f7; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px; box-shadow:0 0 8px rgba(168,85,247,0.3);">🧪 Проба</span>`;
                 } else if (consumedProbaChild > 0) {
-                    probaBadge = `<span style="background:rgba(124, 58, 237, 0.25); color:#c084fc; border:1px solid #a855f7; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px; box-shadow:0 0 8px rgba(168,85,247,0.3);">🧪 Проба (${consumedProbaChild} ${unit})</span>`;
+                    probaBadge = `<span style="background:rgba(124, 58, 237, 0.25); color:#c084fc; border:1px solid #a855f7; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px; box-shadow:0 0 8px rgba(168,85,247,0.3);">🧪 Проба (${consumedProbaChild} ${safeUnitHtml})</span>`;
                 }
             }
 
             let isManufactured = (nomEntry && (nomEntry['Тип'] || '').toLowerCase().includes('детайл')) ||
                                  (bomCache.some(x => normalizePartCode(x['ID Родител']) === cNorm));
             let icon = isManufactured ? '🔍' : '📦';
-            let skladInfoHtml = sklEntry ? `<span style="color:#64748b; font-size:0.85rem;" title="Наличност в Склад материали">(Склад: <b style="color:#94a3b8;">${sklEntry.stock} ${unit}</b>)</span>` : '';
+            let sklStock = sklEntry ? escapeTraceHtml(sklEntry.stock) : '';
+            let skladInfoHtml = sklEntry ? `<span style="color:#64748b; font-size:0.85rem;" title="Наличност в Склад материали">(Склад: <b style="color:#94a3b8;">${sklStock} ${safeUnitHtml}</b>)</span>` : '';
 
             cNodes.push(`
-              <div class="vsm-node vsm-node-clickable" style="justify-content: flex-end; ${isProbaConsumed ? 'border-color: #8b5cf6; background: rgba(124, 58, 237, 0.08);' : ''}" onclick="jumpToPart('${safeCName}')" title="Кликнете за анализ на ${safeCName} в Детектива">
-                <span class="vsm-stat consumed" style="color:var(--text-muted); font-size:0.95rem;">(Норма: ${norm} ${unit})</span>
-                <span class="vsm-stat consumed" style="color:var(--warning)">Изразходвани: ${consumedChild} ${unit}</span>
+              <div class="vsm-node vsm-node-clickable" style="justify-content: flex-end; ${isProbaConsumed ? 'border-color: #8b5cf6; background: rgba(124, 58, 237, 0.08);' : ''}" onclick="jumpToPart('${safeCNameJs}')" title="Кликнете за анализ на ${safeCNameHtml} в Детектива">
+                <span class="vsm-stat consumed" style="color:var(--text-muted); font-size:0.95rem;">(Норма: ${norm} ${safeUnitHtml})</span>
+                <span class="vsm-stat consumed" style="color:var(--warning)">Изразходвани: ${consumedChild} ${safeUnitHtml}</span>
                 ${skladInfoHtml}
                 ${probaBadge ? `<span class="vsm-divider">|</span>${probaBadge}` : ''}
                 <span class="vsm-divider">|</span>
-                <span class="vsm-name">${icon} ${cName}</span>
+                <span class="vsm-name">${icon} ${safeCNameHtml}</span>
               </div>
             `);
         });
@@ -1268,13 +1373,14 @@ async function renderVSM(dateKey) {
             
             // 🌟 Показваме родителя САМО когато реално са вложени бройки (> 0) в избрания период
             if (consumedHere > 0) {
-                let safePName = originalName.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+                let safePNameJs = escapeTraceJsAttr(originalName);
+                let safePNameHtml = escapeTraceHtml(originalName);
                 let isProbaParent = consumedProbaHere > 0;
                 let probaPlanNames = parentProbaPlans[pName] ? Array.from(parentProbaPlans[pName]).join(', ') : '';
 
                 let parentProbaBadge = '';
                 if (isProbaParent) {
-                    let pLabel = probaPlanNames ? `Лилава карта (${probaPlanNames})` : 'Лилава карта (Проба)';
+                    let pLabel = probaPlanNames ? `Лилава карта (${escapeTraceHtml(probaPlanNames)})` : 'Лилава карта (Проба)';
                     if (consumedProbaHere === consumedHere) {
                         parentProbaBadge = `<span style="background:rgba(124, 58, 237, 0.25); color:#c084fc; border:1px solid #a855f7; padding:2px 8px; border-radius:10px; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px; box-shadow:0 0 8px rgba(168,85,247,0.3);">🧪 ${pLabel}</span>`;
                     } else {
@@ -1286,15 +1392,15 @@ async function renderVSM(dateKey) {
                     : '';
 
                 pNodes.push(`
-                  <div class="vsm-node vsm-node-clickable" style="display:flex; flex-direction:column; align-items:flex-start; ${isProbaParent ? 'border-color: #8b5cf6; background: rgba(124, 58, 237, 0.08);' : ''}" onclick="jumpToPart('${safePName}')" title="Кликнете за анализ на ${safePName}">
+                  <div class="vsm-node vsm-node-clickable" style="display:flex; flex-direction:column; align-items:flex-start; ${isProbaParent ? 'border-color: #8b5cf6; background: rgba(124, 58, 237, 0.08);' : ''}" onclick="jumpToPart('${safePNameJs}')" title="Кликнете за анализ на ${safePNameHtml}">
                     <div style="display:flex; gap: 8px; align-items:center; flex-wrap:wrap;">
-                        <span class="vsm-name">🔍 ${originalName}</span>
+                        <span class="vsm-name">🔍 ${safePNameHtml}</span>
                         <span class="vsm-divider">|</span>
                         <span class="vsm-stat consumed">Вложени: ${consumedHere} бр.</span>
                         ${parentScrapBadge}
                         ${parentProbaBadge}
                     </div>
-                    ${targetOpName ? `<div style="font-size:0.85rem; color:#94a3b8; margin-top: -3px;">(на оп. ${targetOpName})</div>` : ''}
+                    ${targetOpName ? `<div style="font-size:0.85rem; color:#94a3b8; margin-top: -3px;">(на оп. ${escapeTraceHtml(targetOpName)})</div>` : ''}
                   </div>
                 `);
             }
@@ -1309,64 +1415,60 @@ async function renderVSM(dateKey) {
     let targetFlowHtml = '';
     for (let i = 0; i < opChain.length; i++) {
         let opName = opChain[i];
-        let prodHere = 0;
-        let manualAdjHere = 0;
-        let scrapHere = 0;
-        let priorHere = 0;
-        let cProdHere = 0;
-        let cManualAdjHere = 0;
-        let cScrapHere = 0;
+        let normOp = opChainNorm[i];
+        let prodHere = sumMapForOp(opsProduced, normOp);
+        let manualAdjHere = sumMapForOp(opsManualAdj, normOp);
+        let scrapHere = sumMapForOp(opsScrap, normOp);
+        let manualScrapHere = sumMapForOp(opsManualScrap, normOp);
+        let priorHere = sumMapForOp(opsPrior, normOp);
+        let cProdHere = sumMapForOp(cumProduced, normOp);
+        let cManualAdjHere = sumMapForOp(cumManualAdj, normOp);
+        let cScrapHere = sumMapForOp(cumScrap, normOp);
+        let cManualScrapHere = sumMapForOp(cumManualScrap, normOp);
         
-        let probaHere = 0;
-        let priorProbaHere = 0;
-        let cProbaHere = 0;
+        let probaHere = sumMapForOp(opsProba, normOp);
+        let priorProbaHere = sumMapForOp(opsPriorProba, normOp);
+        let cProbaHere = sumMapForOp(cumProba, normOp);
         let opPlans = new Set();
-
-        for (let k in opsProduced) if (k.includes(opName) || opName.includes(k)) prodHere += opsProduced[k];
-        for (let k in opsManualAdj) if (k.includes(opName) || opName.includes(k)) manualAdjHere += opsManualAdj[k];
-        for (let k in opsScrap) if (k.includes(opName) || opName.includes(k)) scrapHere += opsScrap[k];
-        for (let k in opsPrior) if (k.includes(opName) || opName.includes(k)) priorHere += opsPrior[k];
-        for (let k in opsProba) if (k.includes(opName) || opName.includes(k)) probaHere += opsProba[k];
-        for (let k in opsPriorProba) if (k.includes(opName) || opName.includes(k)) priorProbaHere += opsPriorProba[k];
-        
-        for (let k in cumProduced) if (k.includes(opName) || opName.includes(k)) cProdHere += cumProduced[k];
-        for (let k in cumManualAdj) if (k.includes(opName) || opName.includes(k)) cManualAdjHere += cumManualAdj[k];
-        for (let k in cumScrap) if (k.includes(opName) || opName.includes(k)) cScrapHere += cumScrap[k];
-        for (let k in cumProba) if (k.includes(opName) || opName.includes(k)) cProbaHere += cumProba[k];
         for (let k in probaPlans) {
-            if (k.includes(opName) || opName.includes(k)) {
+            if (resolveOpToTarget(k) === normOp) {
                 probaPlans[k].forEach(p => opPlans.add(p));
             }
         }
         
         let movedForward = 0;
         let cMovedForward = 0;
+        let nextOpScrap = 0;
         if (i < opChain.length - 1) {
-            let nextOp = opChain[i+1];
-            for (let k in opsProduced) if (k.includes(nextOp) || nextOp.includes(k)) movedForward += opsProduced[k];
-            for (let k in cumProduced) if (k.includes(nextOp) || nextOp.includes(k)) cMovedForward += cumProduced[k];
+            let nextOpNorm = opChainNorm[i + 1];
+            nextOpScrap = sumMapForOp(opsOpScrap, nextOpNorm);
+            movedForward = sumMapForOp(opsProduced, nextOpNorm) + nextOpScrap;
+            cMovedForward = sumMapForOp(cumProduced, nextOpNorm) + sumMapForOp(cumOpScrap, nextOpNorm);
         }
         
         let isLastOp = (i === opChain.length - 1);
         let consumedDisplay = isLastOp ? totalConsumed : 0;
         let cConsumedDisplay = isLastOp ? cumTotalConsumed : 0;
         
-        let balance = prodHere + manualAdjHere - movedForward - consumedDisplay;
+        let balance = prodHere + manualAdjHere - manualScrapHere - movedForward - consumedDisplay;
         let balanceColor = balance < 0 ? 'var(--danger)' : (balance > 0 ? 'var(--success)' : 'var(--text-main)');
         let balanceSign = balance > 0 ? '+' : '';
         
-        let cBalance = cProdHere + cManualAdjHere - cMovedForward - cConsumedDisplay;
+        let cBalance = cProdHere + cManualAdjHere - cManualScrapHere - cMovedForward - cConsumedDisplay;
         let cBalanceColor = cBalance < 0 ? 'var(--danger)' : (cBalance > 0 ? 'var(--success)' : 'var(--text-main)');
         let cBalanceSign = cBalance > 0 ? '+' : '';
         
-        let normOp = opName.toLowerCase().trim();
         let stockHere = 0;
         for (let sOp in (globalAllData.stockByOp || {})) {
             if (!sOp) continue;
-            let sNorm = sOp.toLowerCase().trim();
-            if (sNorm.includes(normOp) || normOp.includes(sNorm)) {
+            let sNormLow = sOp.toLowerCase().trim();
+            let sNormUp = normalizeOp(sOp);
+            let isFinished = (sNormLow === 'готов продукт' || sNormLow.includes('готов') || sNormLow.includes('склад'));
+            if (sNormUp === normOp) {
                 stockHere += globalAllData.stockByOp[sOp];
-            } else if (isLastOp && (sNorm === 'готов продукт' || sNorm.includes('готов') || sNorm.includes('склад'))) {
+            } else if (isLastOp && isFinished && !opChainNormSet.has(sNormUp)) {
+                stockHere += globalAllData.stockByOp[sOp];
+            } else if (!isFinished && resolveOpToTarget(sOp) === normOp) {
                 stockHere += globalAllData.stockByOp[sOp];
             }
         }
@@ -1443,8 +1545,10 @@ async function renderVSM(dateKey) {
 
         // Check for recent spot-checks for this operation
         let opChecks = (globalAllData.recentChecks || []).filter(c => {
-            let cOp = String(c.operation || '').trim().toUpperCase();
-            return cOp.includes(opName) || opName.includes(cOp);
+            let cOp = normalizeOp(c.operation);
+            if (!cOp) return false;
+            if (cOp === normOp) return true;
+            return !opChainNormSet.has(cOp) && resolveOpToTarget(cOp) === normOp;
         });
         let lastCheckHtml = '';
         if (opChecks.length > 0) {
@@ -1459,8 +1563,8 @@ async function renderVSM(dateKey) {
                      <b style="color:#ffffff; font-size:0.95rem;">${lc.actual_qty} бр.</b>
                   </div>
                   <div style="color: #94a3b8; font-size: 0.75rem; margin-top: 3px;">
-                     ${chkDate} | От <b>${lc.checked_by || 'Администратор'}</b> <span style="color:${diffColor}; font-weight:bold;">(${diffSign}${lc.difference} бр.)</span>
-                     ${lc.notes ? `<div style="color:#e2e8f0; font-style:italic; margin-top:2px;">"${lc.notes}"</div>` : ''}
+                     ${escapeTraceHtml(chkDate)} | От <b>${escapeTraceHtml(lc.checked_by || 'Администратор')}</b> <span style="color:${diffColor}; font-weight:bold;">(${diffSign}${lc.difference} бр.)</span>
+                     ${lc.notes ? `<div style="color:#e2e8f0; font-style:italic; margin-top:2px;">"${escapeTraceHtml(lc.notes)}"</div>` : ''}
                   </div>
                </div>
             `;
@@ -1468,7 +1572,7 @@ async function renderVSM(dateKey) {
 
         let checkButtonHtml = `
             ${lastCheckHtml}
-            <button type="button" onclick="openRevisionModal('${opName.replace(/'/g, "\\'")}', ${cBalance}, ${stockHere}, ${isLastOp})" style="margin-top: 10px; width: 100%; background: #1e293b; border: 1px dashed #38bdf8; color: #38bdf8; padding: 7px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 700; cursor: pointer; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 6px;" onmouseover="this.style.background='#0284c7'; this.style.color='#ffffff';" onmouseout="this.style.background='#1e293b'; this.style.color='#38bdf8';">
+            <button type="button" onclick="openRevisionModal('${escapeTraceJsAttr(opName)}', ${cBalance}, ${stockHere}, ${isLastOp})" style="margin-top: 10px; width: 100%; background: #1e293b; border: 1px dashed #38bdf8; color: #38bdf8; padding: 7px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 700; cursor: pointer; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 6px;" onmouseover="this.style.background='#0284c7'; this.style.color='#ffffff';" onmouseout="this.style.background='#1e293b'; this.style.color='#38bdf8';">
                <span>📋</span> <span>Засечи наличност (Ревизия)</span>
             </button>
         `;
@@ -1477,7 +1581,7 @@ async function renderVSM(dateKey) {
         let isProbaOperation = probaHere > 0;
         let probaBadgeHtml = '';
         if (isProbaOperation) {
-            let planText = opPlans.size > 0 ? ` (${Array.from(opPlans).join(', ')})` : '';
+            let planText = opPlans.size > 0 ? ` (${escapeTraceHtml(Array.from(opPlans).join(', '))})` : '';
             probaBadgeHtml = `
                <div style="display:flex; justify-content:center; margin-top:6px;">
                   <span style="background:linear-gradient(135deg, rgba(124,58,237,0.3) 0%, rgba(168,85,247,0.2) 100%); color:#e9d5ff; border:1px solid #a855f7; padding:4px 12px; border-radius:20px; font-size:0.85rem; font-weight:800; display:inline-flex; align-items:center; gap:6px; box-shadow:0 0 12px rgba(168,85,247,0.35);">
@@ -1522,9 +1626,9 @@ async function renderVSM(dateKey) {
         let windowHtml = `
          <div class="vsm-target-node" style="${cardStyle}">
             <div class="target-title" style="font-size:1.3rem;">
-               ${displayName} 
-               ${displayCode ? `<br><span style="font-size:0.9rem; color:#94a3b8; font-weight:600;">${displayCode}</span>` : ''}
-               <br><span style="font-size:1rem; color:var(--primary)">(${opName})</span>
+               ${escapeTraceHtml(displayName)} 
+               ${displayCode ? `<br><span style="font-size:0.9rem; color:#94a3b8; font-weight:600;">${escapeTraceHtml(displayCode)}</span>` : ''}
+               <br><span style="font-size:1rem; color:var(--primary)">(${escapeTraceHtml(opName)})</span>
                ${probaBadgeHtml}
             </div>
             <div class="target-stats">
@@ -1533,7 +1637,7 @@ async function renderVSM(dateKey) {
                ${i < opChain.length - 1 ? `
                <div class="target-row">
                  <span style="color:#cbd5e1">Към следваща оп.:</span>
-                 <span class="vsm-stat" style="color:var(--text-muted)">-${movedForward} бр.</span>
+                 <span class="vsm-stat" style="color:var(--text-muted)">-${movedForward} бр.${nextOpScrap > 0 ? ` <span style="font-size:0.8em; color:#f87171;">(вкл. ${nextOpScrap} брак на сл. оп.)</span>` : ''}</span>
                </div>` : `
                <div class="target-row">
                  <span style="color:#cbd5e1">Изразходвани в други:</span>
@@ -1573,7 +1677,7 @@ async function renderVSM(dateKey) {
           <div style="margin:auto; text-align:center; color:#94a3b8; padding:30px;">
              <div style="font-size:2.5rem; margin-bottom:10px;">🔍</div>
              <div style="font-size:1.3rem; font-weight:bold; color:#f8fafc; margin-bottom:8px;">Няма намерени записи</div>
-             <div>Не бяха открити отчети или технологичен маршрут за <b>${globalAllData.targetName || globalAllData.targetId}</b> в избрания период.</div>
+             <div>Не бяха открити отчети или технологичен маршрут за <b>${escapeTraceHtml(globalAllData.targetName || globalAllData.targetId)}</b> в избрания период.</div>
           </div>
         `;
         return;
@@ -1608,10 +1712,10 @@ window.openRevisionModal = async function(opName, cBalance, currentStock, isLast
     let html = `
       <div style="text-align:left; font-size:0.95rem; color:#334155;">
         <div style="margin-bottom:14px; padding:10px 14px; background:#f1f5f9; border-radius:6px; border-left:4px solid #3b82f6;">
-          <div style="font-size:1.05rem; font-weight:bold; color:#0f172a; margin-bottom:2px;">${targetName}</div>
-          <div style="font-size:0.85rem; color:#64748b; margin-bottom:4px;">Код: <b>${targetId}</b></div>
+          <div style="font-size:1.05rem; font-weight:bold; color:#0f172a; margin-bottom:2px;">${escapeTraceHtml(targetName)}</div>
+          <div style="font-size:0.85rem; color:#64748b; margin-bottom:4px;">Код: <b>${escapeTraceHtml(targetId)}</b></div>
           <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed #cbd5e1; padding-top:6px; margin-top:4px;">
-             <span>Операция: <b style="color:#2563eb;">${opName}</b> ${opScopeHint}</span>
+             <span>Операция: <b style="color:#2563eb;">${escapeTraceHtml(opName)}</b> ${opScopeHint}</span>
              <span>По система (WIP): <b>${cBalance} бр.</b></span>
           </div>
           ${currentStock !== null ? `<div style="font-size:0.85rem; color:#475569; text-align:right;">Склад (текущо): <b>${currentStock} бр.</b></div>` : ''}
@@ -1619,13 +1723,13 @@ window.openRevisionModal = async function(opName, cBalance, currentStock, isLast
 
         <div style="margin-bottom:12px;">
           <label style="display:block; font-weight:bold; margin-bottom:4px; color:#1e293b;">Физически преброено количество (бр.):</label>
-          <input type="number" id="swal_rev_qty" value="${baseQty}" step="any" min="0" style="width:100%; padding:10px; border:2px solid #3b82f6; border-radius:6px; font-size:1.2rem; font-weight:bold; color:#0f172a; box-sizing:border-box;">
+          <input type="number" id="swal_rev_qty" value="${escapeTraceHtml(baseQty)}" step="any" min="0" style="width:100%; padding:10px; border:2px solid #3b82f6; border-radius:6px; font-size:1.2rem; font-weight:bold; color:#0f172a; box-sizing:border-box;">
           <div id="swal_rev_diff" style="margin-top:5px; font-size:0.9rem; font-weight:bold; color:#64748b;">Разлика: 0 бр.</div>
         </div>
 
         <div style="margin-bottom:12px;">
           <label style="display:block; font-weight:bold; margin-bottom:4px; color:#1e293b;">Проверил (Име):</label>
-          <input type="text" id="swal_rev_user" value="${savedChecker}" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.95rem; box-sizing:border-box;">
+          <input type="text" id="swal_rev_user" value="${escapeTraceHtml(savedChecker)}" style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.95rem; box-sizing:border-box;">
         </div>
 
         <div style="margin-bottom:14px;">
@@ -1717,8 +1821,7 @@ window.openRevisionModal = async function(opName, cBalance, currentStock, isLast
 
                 // 2. Актуализация на склада в inventory
                 if (updateInv) {
-                    let { data: allInv, error: invFetchErr } = await client.from('inventory').select('*');
-                    if (invFetchErr) throw invFetchErr;
+                    let allInv = await fetchAllRows(() => client.from('inventory').select('*'));
 
                     // Нормализирани кодове за надеждно намиране
                     let normCodes = new Set([
@@ -1727,16 +1830,12 @@ window.openRevisionModal = async function(opName, cBalance, currentStock, isLast
                     ]);
                     normCodes.delete('');
 
-                    // Търсим първо запис за конкретната операция (първо точно съвпадение, после частично)
+                    // Търсим запис за конкретната операция (точно съвпадение)
                     let curOp = normalizePartCode(opName);
                     let matchedInv = (allInv || []).find(i => {
                         let dbId = normalizePartCode(i['ID Детайл']);
                         let dbOp = normalizePartCode(i['Операция']);
                         return normCodes.has(dbId) && dbOp && dbOp === curOp;
-                    }) || (allInv || []).find(i => {
-                        let dbId = normalizePartCode(i['ID Детайл']);
-                        let dbOp = normalizePartCode(i['Операция']);
-                        return normCodes.has(dbId) && dbOp && (dbOp.includes(curOp) || curOp.includes(dbOp));
                     });
 
                     // Ако е последна операция и няма ред с нейното име, търсим 'готов продукт' / 'склад'
@@ -1797,7 +1896,7 @@ window.openRevisionModal = async function(opName, cBalance, currentStock, isLast
                 await Swal.fire({
                     icon: 'success',
                     title: 'Успешно документирано!',
-                    html: `Наличността за <b>${targetName}</b> на операция <b>${opName}</b> е засечена на <b>${actualQty} бр.</b><br><span style="font-size:0.85em; color:#64748b;">Дата: ${new Date().toLocaleString('bg-BG')}</span>`,
+                    html: `Наличността за <b>${escapeTraceHtml(targetName)}</b> на операция <b>${escapeTraceHtml(opName)}</b> е засечена на <b>${actualQty} бр.</b><br><span style="font-size:0.85em; color:#64748b;">Дата: ${escapeTraceHtml(new Date().toLocaleString('bg-BG'))}</span>`,
                     timer: 2500,
                     showConfirmButton: false
                 });

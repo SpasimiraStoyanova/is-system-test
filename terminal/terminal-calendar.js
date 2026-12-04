@@ -139,6 +139,22 @@ function initTerminalCalendarUi() {
     }
 }
 
+function toLocalIsoDate(d = new Date()) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function parseLocalIsoDate(dateStr) {
+    if (!dateStr) return new Date();
+    const m = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+    const d = new Date(dateStr);
+    d.setHours(0, 0, 0, 0);
+    return d;
+}
+
 // Проверка за задачи по поддръжка
 window.checkTerminalMaintenance = async function(isSilent = false) {
     if (typeof client === 'undefined') return;
@@ -189,8 +205,7 @@ window.checkTerminalMaintenance = async function(isSilent = false) {
             if (!matchesMachine) return;
 
             // Проверка за срок за известяване
-            const evDate = new Date(ev.event_date);
-            evDate.setHours(0, 0, 0, 0);
+            const evDate = parseLocalIsoDate(ev.event_date);
             const diffDays = Math.ceil((evDate - today) / (1000 * 60 * 60 * 24));
             const notifyDays = ev.notify_days_before !== undefined ? ev.notify_days_before : 30;
 
@@ -510,7 +525,7 @@ window.completeTerminalMaintenance = async function(eventId) {
     Swal.fire({ title: 'Записване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
     try {
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = toLocalIsoDate(new Date());
         let uploadedPhotoUrl = null;
         if (formValues.photoBlob) {
             uploadedPhotoUrl = await uploadMaintPhotoToStorage(formValues.photoBlob);
@@ -550,9 +565,9 @@ window.completeTerminalMaintenance = async function(eventId) {
             else if (unit === 'months') nextDate.setMonth(nextDate.getMonth() + val);
             else if (unit === 'years') nextDate.setFullYear(nextDate.getFullYear() + val);
 
-            nextDateStr = nextDate.toISOString().split('T')[0];
+            nextDateStr = toLocalIsoDate(nextDate);
 
-            await client.from('factory_events').insert([{
+            const { error: nextEvErr } = await client.from('factory_events').insert([{
                 title: ev.title,
                 category: 'Машини',
                 machine_name: ev.machine_name,
@@ -567,6 +582,7 @@ window.completeTerminalMaintenance = async function(eventId) {
                 notes: ev.notes,
                 allow_terminal_completion: true
             }]);
+            if (nextEvErr) throw nextEvErr;
         }
 
         // Обновяване на състоянието на терминала веднага
@@ -719,8 +735,15 @@ window.openTerminalManualMaintModal = async function() {
 
     let machineOptions = [];
     try {
-        const { data: macs } = await client.from('factory_machines').select('name').order('name');
-        machineOptions = (macs || []).map(m => m.name).filter(Boolean);
+        let macs = [];
+        if (typeof fetchAllRows === 'function') {
+            const res = await fetchAllRows('factory_machines', 'name', null, { col: 'name', asc: true });
+            macs = res.data || [];
+        } else {
+            const { data } = await client.from('factory_machines').select('name').order('name');
+            macs = data || [];
+        }
+        machineOptions = macs.map(m => m.name).filter(Boolean);
     } catch (e) {}
 
     selectedList.forEach(m => {
@@ -826,7 +849,7 @@ window.openTerminalManualMaintModal = async function() {
     Swal.fire({ title: 'Записване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
     try {
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = toLocalIsoDate(new Date());
         let uploadedPhotoUrl = null;
         if (formValues.photoBlob) {
             uploadedPhotoUrl = await uploadMaintPhotoToStorage(formValues.photoBlob);
@@ -866,7 +889,7 @@ function formatDateDisplay(dateStr) {
 }
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

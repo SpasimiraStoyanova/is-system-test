@@ -48,6 +48,25 @@ let currentWorkerDocs = [];
 let currentDocFilter = 'ALL';
 let isDossierSalaryDocsUnlocked = false;
 
+function personnelEsc(str) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function normalizePersonnelUtcTs(val) {
+    const pVal = String(val || '').trim();
+    if (pVal.includes('T') && !pVal.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(pVal)) {
+        return pVal + 'Z';
+    }
+    return pVal;
+}
+
 function transliterateBg(text) {
     if (!text) return '';
     const map = {
@@ -126,14 +145,14 @@ async function loadPersonnelSidebar() {
     } catch (err) { loading.innerText = 'Грешка: ' + err.message; }
 }
 
-async function openWorkerFolder(email) { 
-    currentFolderEmail = email; 
+async function openWorkerFolder(email) {
+    currentFolderEmail = email;
     isDossierSalaryDocsUnlocked = false;
     currentDocFilter = 'ALL';
     document.querySelectorAll('#docCategoryFilters .doc-filter-btn').forEach((b, idx) => {
         b.classList.toggle('active', idx === 0);
     });
-    document.getElementById('currentWorkerName').innerText = email; 
+    document.getElementById('currentWorkerName').innerText = email;
     const bonusesTabBtn = document.getElementById('tabBonusesBtn');
     if (bonusesTabBtn) {
         bonusesTabBtn.style.display = (typeof window.canViewFinance === 'function' && window.canViewFinance()) ? '' : 'none';
@@ -143,8 +162,8 @@ async function openWorkerFolder(email) {
         pwInput.value = '';
         pwInput.readOnly = (typeof isViewerMode === 'function' && isViewerMode());
     }
-    document.getElementById('folderModalBackdrop').style.display = 'flex'; 
-    switchFolderTab('att'); 
+    document.getElementById('folderModalBackdrop').style.display = 'flex';
+    switchFolderTab('att');
     loadWorkerPassword(email);
 }
 
@@ -204,8 +223,8 @@ async function saveWorkerPassword() {
     }
 }
 
-function closeFolderModal(preserveFinanceUnlock = false) { 
-    document.getElementById('folderModalBackdrop').style.display = 'none'; 
+function closeFolderModal(preserveFinanceUnlock = false) {
+    document.getElementById('folderModalBackdrop').style.display = 'none';
     isDossierSalaryDocsUnlocked = false;
     if (!preserveFinanceUnlock && !window.isPersonnelFinanceVisible && (typeof currentTab === 'undefined' || currentTab !== 'salaries')) {
         window.isFinancePinUnlocked = false;
@@ -224,7 +243,7 @@ function openSalariesFromDossier() {
     }
 }
 
-async function switchFolderTab(tabId) { 
+async function switchFolderTab(tabId) {
     if (tabId !== 'docs') {
         isDossierSalaryDocsUnlocked = false;
         currentDocFilter = 'ALL';
@@ -247,22 +266,22 @@ async function switchFolderTab(tabId) {
             window.applyFinanceVisibilityGuards();
         }
     }
-    ['att', 'work', 'docs', '3s', 'bonuses', 'equipment'].forEach(id => { 
+    ['att', 'work', 'docs', '3s', 'bonuses', 'equipment'].forEach(id => {
         const btn = document.getElementById('tab' + id.charAt(0).toUpperCase() + id.slice(1) + 'Btn');
         const cont = document.getElementById('f-' + id);
-        if (btn) btn.classList.remove('active'); 
-        if (cont) cont.classList.remove('active'); 
-    }); 
+        if (btn) btn.classList.remove('active');
+        if (cont) cont.classList.remove('active');
+    });
     const activeBtn = document.getElementById('tab' + tabId.charAt(0).toUpperCase() + tabId.slice(1) + 'Btn');
     const activeCont = document.getElementById('f-' + tabId);
-    if (activeBtn) activeBtn.classList.add('active'); 
-    if (activeCont) activeCont.classList.add('active'); 
-    if (tabId === 'att') loadWorkerAttendance(); 
-    if (tabId === 'work') loadWorkerWork(); 
-    if (tabId === 'docs') loadWorkerDocs(); 
-    if (tabId === '3s') loadWorker3sAudits(); 
-    if (tabId === 'bonuses') loadWorkerBonuses(); 
-    if (tabId === 'equipment') loadWorkerEquipmentProtocols(); 
+    if (activeBtn) activeBtn.classList.add('active');
+    if (activeCont) activeCont.classList.add('active');
+    if (tabId === 'att') loadWorkerAttendance();
+    if (tabId === 'work') loadWorkerWork();
+    if (tabId === 'docs') loadWorkerDocs();
+    if (tabId === '3s') loadWorker3sAudits();
+    if (tabId === 'bonuses') loadWorkerBonuses();
+    if (tabId === 'equipment') loadWorkerEquipmentProtocols();
 }
 
 async function loadWorkerEquipmentProtocols() {
@@ -332,7 +351,7 @@ async function loadWorkerEquipmentProtocols() {
             }
 
             let dateCreated = p.created_at ? new Date(p.created_at).toLocaleDateString('bg-BG') : '--';
-            let signedInfo = p.signed_at 
+            let signedInfo = p.signed_at
                 ? `<div style="font-size:0.78em; color:#166534; font-weight:700; margin-top:6px;">🔒 Подписан от работника с личен ПИН на ${new Date(p.signed_at).toLocaleString('bg-BG')}</div>`
                 : '';
 
@@ -373,7 +392,7 @@ async function loadWorkerEquipmentProtocols() {
 
         list.innerHTML = summaryHeader + itemsHtml;
 
-    } catch(err) {
+    } catch (err) {
         list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на зачислените вещи: ${err.message}</div>`;
     }
 }
@@ -414,20 +433,20 @@ async function loadWorker3sAudits() {
             return `
                 <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; margin-bottom:10px; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                        <span style="font-weight:800; color:#1e293b; font-size:0.95em;">📅 ${dateStr} &nbsp;|&nbsp; Проверяващ: ${a.auditor_name || '--'} (${a.sector || '--'})</span>
+                        <span style="font-weight:800; color:#1e293b; font-size:0.95em;">📅 ${personnelEsc(dateStr)} &nbsp;|&nbsp; Проверяващ: ${personnelEsc(a.auditor_name || '--')} (${personnelEsc(a.sector || '--')})</span>
                         <span style="background:${badgeBg}; color:${badgeColor}; font-weight:900; padding:2px 8px; border-radius:6px; font-size:0.9em;">
                             ${a.total_points} / ${a.max_points} т. (${pct}%)
                         </span>
                     </div>
-                    ${a.notes ? `<div style="font-size:0.86em; color:#475569; margin-top:6px; background:#f8fafc; padding:6px 10px; border-radius:6px;">📝 <em>"${a.notes}"</em></div>` : ''}
-                    ${a.photo_url ? `<div style="margin-top:6px;"><button type="button" class="btn-secondary" onclick="preview3sPhoto('${a.photo_url}')" style="padding:3px 8px; font-size:0.8em;">📷 Виж снимката</button></div>` : ''}
+                    ${a.notes ? `<div style="font-size:0.86em; color:#475569; margin-top:6px; background:#f8fafc; padding:6px 10px; border-radius:6px;">📝 <em>"${personnelEsc(a.notes)}"</em></div>` : ''}
+                    ${a.photo_url ? `<div style="margin-top:6px;"><button type="button" class="btn-secondary" data-photo="${encodeURIComponent(String(a.photo_url))}" onclick="preview3sPhoto(decodeURIComponent(this.dataset.photo))" style="padding:3px 8px; font-size:0.8em;">📷 Виж снимката</button></div>` : ''}
                 </div>
             `;
         }).join('');
 
         list.innerHTML = html;
     } catch (err) {
-        list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на одитите: ${err.message}</div>`;
+        list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на одитите: ${personnelEsc(err.message)}</div>`;
     }
 }
 
@@ -543,7 +562,7 @@ async function loadWorkerBonuses() {
         list.innerHTML = html;
     } catch (err) {
         console.error("loadWorkerBonuses error:", err);
-        list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на бонусите: ${err.message}</div>`;
+        list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на бонусите: ${personnelEsc(err.message)}</div>`;
     }
 }
 
@@ -554,23 +573,38 @@ async function loadWorkerAttendance() {
         if (!data || data.length === 0) { tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94a3b8;">Няма записи.</td></tr>'; return; }
         let html = '';
         data.forEach(item => {
-            let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(item['Време']); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
-            let noteText = String(item['Бележка'] || '');
-            let locText = String(item['Локация'] || '').toLowerCase();
-            let hasLocOrGpsIssue = noteText.includes('ИЗВЪН ОБЕКТА') || noteText.includes('ЛИПСВА') || noteText.includes('GPS') || noteText.includes('ОБХВАТ') || noteText.includes('НЕПРАВИЛНО') || locText.includes('отказан') || locText.includes('обхват') || locText.includes('таймаут');
-            let rowStyle = ''; if (isLate || hasLocOrGpsIssue) rowStyle = 'background-color: #fef2f2; border-left: 4px solid #ef4444'; else if (item['Действие'] === 'Авто излизане') rowStyle = 'background-color: #fffbeb; border-left: 4px solid #f59e0b';
-            let timeStr = item['Време'] ? new Date(item['Време']).toLocaleString('bg-BG') : ''; let actionHtml = item['Действие'];
-            if (actionHtml === 'Влизане') actionHtml = `<span style="color:#15803d; font-weight:800;">🟢 Влизане</span>`; if (actionHtml === 'Излизане') actionHtml = `<span style="color:#b91c1c; font-weight:800;">🔴 Излизане</span>`; if (actionHtml === 'Авто излизане') actionHtml = `<span style="color:#b45309; font-weight:800;">🕒 Авто излизане</span>`;
-            let noteHtml = noteText; if (hasLocOrGpsIssue && noteHtml) noteHtml = `<b style="color:#dc2626;">${noteHtml}</b>`; let locHtml = item['Локация'] || '';
-            if (locHtml.includes(',')) { 
-                let m = locHtml.match(/([0-9]+\.[0-9]+)\s*,\s*([0-9]+\.[0-9]+)/);
-                let coords = m ? `${m[1]},${m[2]}` : locHtml.replace(/\s/g, ''); 
-                locHtml = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; 
+            const normTs = item['Време'] ? normalizePersonnelUtcTs(item['Време']) : '';
+            const parsedDate = normTs ? new Date(normTs) : null;
+            let isLate = false;
+            if (item['Действие'] === 'Влизане' && parsedDate && !isNaN(parsedDate.getTime())) {
+                if (parsedDate.getHours() > 8 || (parsedDate.getHours() === 8 && parsedDate.getMinutes() > 0)) isLate = true;
+            }
+            const noteText = String(item['Бележка'] || '');
+            const rawLoc = String(item['Локация'] || '');
+            const locText = rawLoc.toLowerCase();
+            const hasLocOrGpsIssue = noteText.includes('ИЗВЪН ОБЕКТА') || noteText.includes('ЛИПСВА') || noteText.includes('GPS') || noteText.includes('ОБХВАТ') || noteText.includes('НЕПРАВИЛНО') || locText.includes('отказан') || locText.includes('обхват') || locText.includes('таймаут');
+            let rowStyle = '';
+            if (isLate || hasLocOrGpsIssue) rowStyle = 'background-color: #fef2f2; border-left: 4px solid #ef4444';
+            else if (item['Действие'] === 'Авто излизане') rowStyle = 'background-color: #fffbeb; border-left: 4px solid #f59e0b';
+            const timeStr = (parsedDate && !isNaN(parsedDate.getTime())) ? parsedDate.toLocaleString('bg-BG') : personnelEsc(item['Време'] || '');
+            let actionHtml = personnelEsc(item['Действие'] || '');
+            if (item['Действие'] === 'Влизане') actionHtml = `<span style="color:#15803d; font-weight:800;">🟢 Влизане</span>`;
+            else if (item['Действие'] === 'Излизане') actionHtml = `<span style="color:#b91c1c; font-weight:800;">🔴 Излизане</span>`;
+            else if (item['Действие'] === 'Авто излизане') actionHtml = `<span style="color:#b45309; font-weight:800;">🕒 Авто излизане</span>`;
+            const safeNote = personnelEsc(noteText);
+            const noteHtml = (hasLocOrGpsIssue && safeNote) ? `<b style="color:#dc2626;">${safeNote}</b>` : safeNote;
+            let locHtml = personnelEsc(rawLoc);
+            if (rawLoc.includes(',')) {
+                const m = rawLoc.match(/([+-]?[0-9]+\.[0-9]+)\s*,\s*([+-]?[0-9]+\.[0-9]+)/);
+                if (m) {
+                    const coords = encodeURIComponent(`${m[1]},${m[2]}`);
+                    locHtml = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`;
+                }
             }
             html += `<tr style="${rowStyle}"><td><b>${timeStr}</b></td><td>${actionHtml}</td><td>${locHtml}</td><td>${noteHtml}</td></tr>`;
         });
         tbody.innerHTML = html;
-    } catch(err) { tbody.innerHTML = `<tr><td colspan="4" style="color:red;">Грешка: ${err.message}</td></tr>`; }
+    } catch (err) { tbody.innerHTML = `<tr><td colspan="4" style="color:red;">Грешка: ${personnelEsc(err.message)}</td></tr>`; }
 }
 
 async function loadWorkerWork() {
@@ -578,21 +612,28 @@ async function loadWorkerWork() {
     try {
         const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', currentFolderEmail).limit(1);
         let operatorName = (pData && pData.length > 0) ? pData[0]['Име'] : null;
-        
+
         let query = client.from('otcheti').select('*')
             .in('Статус', ['Отчетено', 'Брак'])
             .neq('Количество', 0);
-        if (operatorName) {
-            query = query.ilike('Оператор', `%${operatorName}%`);
+        const cleanOpName = operatorName ? String(operatorName).trim() : '';
+        const cleanEmail = String(currentFolderEmail || '').trim();
+        const escapeLike = (v) => String(v || '').replace(/[\\%_]/g, '\\$&');
+        if (cleanOpName && cleanEmail) {
+            const safeOp = escapeLike(cleanOpName).replace(/"/g, '\\"');
+            const safeEm = escapeLike(cleanEmail).replace(/"/g, '\\"');
+            query = query.or(`"Оператор".ilike."${safeOp}","Оператор".ilike."${safeEm}"`);
+        } else if (cleanOpName) {
+            query = query.ilike('Оператор', escapeLike(cleanOpName));
         } else {
-            query = query.ilike('Оператор', `%${currentFolderEmail}%`);
+            query = query.ilike('Оператор', escapeLike(cleanEmail));
         }
-        
+
         const { data, error } = await query.order('Дата', { ascending: false }).limit(50); if (error) throw error;
         const rows = (data || []).filter(r => (parseFloat(r['Количество']) || 0) !== 0);
         if (rows.length === 0) tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#94a3b8;">Няма отчетена работа.</td></tr>';
-        else { let html = ''; rows.forEach(r => { let d = new Date(r['Дата']).toLocaleDateString('bg-BG'); let statusColor = r['Статус'] === 'Брак' ? 'color:#dc2626; font-weight:800;' : 'color:#16a34a; font-weight:800;'; html += `<tr><td>${d}</td><td style="font-weight:800;">${r['ID Детайл']}</td><td>${r['Операция']}</td><td style="font-weight:800;">${r['Количество']}</td><td style="${statusColor}">${r['Статус']}</td></tr>`; }); tbody.innerHTML = html; }
-    } catch(err) { tbody.innerHTML = `<tr><td colspan="5" style="color:red;">Грешка: ${err.message}</td></tr>`; }
+        else { let html = ''; rows.forEach(r => { let d = new Date(normalizePersonnelUtcTs(r['Дата'])).toLocaleDateString('bg-BG'); let statusColor = r['Статус'] === 'Брак' ? 'color:#dc2626; font-weight:800;' : 'color:#16a34a; font-weight:800;'; html += `<tr><td>${personnelEsc(d)}</td><td style="font-weight:800;">${personnelEsc(r['ID Детайл'])}</td><td>${personnelEsc(r['Операция'])}</td><td style="font-weight:800;">${personnelEsc(r['Количество'])}</td><td style="${statusColor}">${personnelEsc(r['Статус'])}</td></tr>`; }); tbody.innerHTML = html; }
+    } catch (err) { tbody.innerHTML = `<tr><td colspan="5" style="color:red;">Грешка: ${personnelEsc(err.message)}</td></tr>`; }
 }
 
 async function filterWorkerDocs(categoryFilter, btnElement) {
@@ -623,7 +664,7 @@ async function loadWorkerDocs() {
     const countBadge = document.getElementById('workerDocsCount');
     if (!listDiv) return;
     listDiv.innerHTML = '<div style="text-align:center; padding:25px; color:#64748b;"><span style="font-size:1.4em;">⏳</span> Зареждане на документи от досието...</div>';
-    
+
     try {
         console.log('Loading worker docs for:', currentFolderEmail);
         const { data, error } = await dosietaClient.storage.from('dosieta').list(currentFolderEmail);
@@ -645,7 +686,7 @@ async function loadWorkerDocs() {
         console.error('loadWorkerDocs error:', err);
         listDiv.innerHTML = `
             <div style="background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; padding:15px; border-radius:8px; text-align:center;">
-                ⚠️ <b>Грешка при зареждане на документи:</b> ${err.message || err}
+                ⚠️ <b>Грешка при зареждане на документи:</b> ${personnelEsc(err.message || err)}
                 <div style="margin-top:8px;">
                     <button class="btn-secondary" onclick="loadWorkerDocs()" style="font-size:0.85em; padding:4px 12px; cursor:pointer;">Опитай пак</button>
                 </div>
@@ -711,9 +752,10 @@ function renderWorkerDocsList() {
         const cat = parsed.catInfo;
         const sizeStr = file.metadata && file.metadata.size ? formatFileSize(file.metadata.size) : '';
         const dateStr = file.created_at ? new Date(file.created_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        
+
         // Public download/view URL
         const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(currentFolderEmail)}/${encodeURIComponent(file.name)}`;
+        const safeCleanName = personnelEsc(parsed.cleanName);
 
         html += `
             <div class="worker-doc-row">
@@ -724,8 +766,8 @@ function renderWorkerDocsList() {
                             <span class="worker-doc-badge" style="background:${cat.badgeBg}; color:${cat.badgeColor}; border:1px solid ${cat.badgeBorder};">
                                 ${cat.icon} ${cat.label}
                             </span>
-                            <a href="${publicUrl}" target="_blank" class="worker-doc-name" title="Отвори ${parsed.cleanName}">
-                                ${parsed.cleanName}
+                            <a href="${publicUrl}" target="_blank" class="worker-doc-name" title="Отвори ${safeCleanName}">
+                                ${safeCleanName}
                             </a>
                         </div>
                         <div class="worker-doc-sub">
@@ -738,7 +780,7 @@ function renderWorkerDocsList() {
                     <a href="${publicUrl}" target="_blank" class="doc-btn doc-btn-view" title="Преглед на документа">
                         👁️ Отвори
                     </a>
-                    <a href="${publicUrl}" download="${parsed.cleanName}" class="doc-btn doc-btn-download" title="Свали файла">
+                    <a href="${publicUrl}" download="${safeCleanName}" class="doc-btn doc-btn-download" title="Свали файла">
                         ⬇️ Свали
                     </a>
                     <button type="button" class="doc-btn doc-btn-del" onclick="deleteWorkerDoc('${encodeURIComponent(file.name)}', '${encodeURIComponent(parsed.cleanName)}')" title="Изтрий документа">
@@ -783,7 +825,7 @@ async function uploadWorkerDoc() {
 
     Swal.fire({
         title: 'Качване на документ...',
-        html: `Качване на <b>${file.name}</b> в досието на <b>${currentFolderEmail}</b>`,
+        html: `Качване на <b>${personnelEsc(file.name)}</b> в досието на <b>${personnelEsc(currentFolderEmail)}</b>`,
         allowOutsideClick: false,
         didOpen: () => {
             Swal.showLoading();
@@ -834,7 +876,7 @@ async function deleteWorkerDoc(encodedName, encodedCleanName) {
 
     const result = await Swal.fire({
         title: 'Изтриване на документ?',
-        html: `Сигурни ли сте, че искате да изтриете <b>${cleanName}</b> от досието?<br><span style="color:#ef4444; font-size:0.85em;">Това действие е необратимо.</span>`,
+        html: `Сигурни ли сте, че искате да изтриете <b>${personnelEsc(cleanName)}</b> от досието?<br><span style="color:#ef4444; font-size:0.85em;">Това действие е необратимо.</span>`,
         icon: 'warning',
         showCancelButton: true,
         confirmButtonColor: '#ef4444',
@@ -875,43 +917,48 @@ async function deleteWorkerDoc(encodedName, encodedCleanName) {
 async function runInvisibleAutoCheckout() {
     if (typeof isViewerMode === 'function' && isViewerMode()) return;
     try {
-        const { data, error } = await client.from('chekiraniya').select('*').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).order('Време', { ascending: false }).limit(2000); if(error) return;
-        let userState = {}; let userLastTime = {}; 
-        data.forEach(r => { 
+        const { data, error } = await client.from('chekiraniya').select('*').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).order('Време', { ascending: false }).limit(2000); if (error) return;
+        let userState = {}; let userLastTime = {};
+        data.forEach(r => {
             if (!userState[r['Имейл']]) {
-                userState[r['Имейл']] = r['Действие']; 
-                userLastTime[r['Имейл']] = r['Време']; 
+                userState[r['Имейл']] = r['Действие'];
+                userLastTime[r['Имейл']] = r['Време'];
             }
-        }); 
+        });
         let toCheckout = []; let now = new Date();
-        for(let email in userState) {
-            if(userState[email] === 'Влизане') {
-                let loginTime = new Date(userLastTime[email]);
+        for (let email in userState) {
+            if (userState[email] === 'Влизане') {
+                let loginTime = new Date(normalizePersonnelUtcTs(userLastTime[email]));
                 if (loginTime.toDateString() !== now.toDateString() || (now.getHours() >= 17 && loginTime.getHours() < 17)) {
                     let checkoutTime = new Date(loginTime); checkoutTime.setHours(17, 0, 0, 0);
                     toCheckout.push({ 'Имейл': email, 'Действие': 'Авто излизане', 'Време': checkoutTime.toISOString(), 'Локация': 'Системно', 'Бележка': 'Авто корекция (Липсва излизане)' });
                 }
             }
         }
-        if(toCheckout.length > 0) { 
-            await client.from('chekiraniya').insert(toCheckout); 
-            
+        if (toCheckout.length > 0) {
+            await client.from('chekiraniya').insert(toCheckout);
+
             const { data: pData } = await client.from('personal').select('Име, Имейл');
             let emailToName = {};
             if (pData) {
-                pData.forEach(p => { emailToName[p['Имейл']] = p['Име']; });
+                pData.forEach(p => {
+                    const em = String(p['Имейл'] || '').toLowerCase().trim();
+                    if (em) emailToName[em] = p['Име'];
+                });
             }
-            
+
             for (let item of toCheckout) {
-                let email = item['Имейл'];
-                let name = emailToName[email];
+                let email = String(item['Имейл'] || '').trim();
+                let name = emailToName[email.toLowerCase()];
                 if (name) {
-                    await client.from('otcheti').delete().eq('Оператор', name).eq('Статус', 'Започната');
+                    await client.from('otcheti').delete().ilike('Оператор', name).eq('Статус', 'Започната');
                 }
-                await client.from('otcheti').delete().ilike('Оператор', `%${email}%`).eq('Статус', 'Започната');
+                if (email) {
+                    await client.from('otcheti').delete().ilike('Оператор', `%${email}%`).eq('Статус', 'Започната');
+                }
             }
-            
-            loadCurrentTableData(); 
+
+            loadCurrentTableData();
         }
-    } catch(e) { console.error("Auto checkout error", e); }
+    } catch (e) { console.error("Auto checkout error", e); }
 }

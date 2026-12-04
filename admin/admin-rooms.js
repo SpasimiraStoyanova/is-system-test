@@ -152,21 +152,43 @@ async function loadRoomsData() {
     }
 }
 
-function showSqlMissingNotice() {
-    const alertBanner = document.getElementById('adminGlobalAlertBanner');
-    if (alertBanner) {
-        alertBanner.style.display = 'block';
-        alertBanner.innerHTML = `
-            <div style="background:#fef2f2; border:1.5px solid #f87171; border-radius:10px; padding:12px 16px; color:#991b1b; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                <div>
-                    <b>⚠️ Таблицата "factory_rooms" все още не е създадена в базата!</b><br>
-                    <span style="font-size:0.88em; color:#7f1d1d;">Моля изпълнете файла <code>setup_factory_rooms.sql</code> в Supabase SQL Editor.</span>
-                </div>
-                <button type="button" onclick="copyRoomsSqlToClipboard()" style="background:#b91c1c; color:white; border:none; padding:8px 14px; border-radius:6px; font-weight:bold; cursor:pointer;">
-                    📋 Копирай SQL кода
-                </button>
-            </div>`;
+function setRoomsGlobalAlertSub(html) {
+    const banner = document.getElementById('adminGlobalAlertBanner');
+    if (!banner) return;
+    const subIds = ['alertSub_requests', 'alertSub_calendar', 'alertSub_rooms'];
+    subIds.forEach(id => {
+        if (!document.getElementById(id)) {
+            const div = document.createElement('div');
+            div.id = id;
+            div.style.display = 'none';
+            banner.appendChild(div);
+        }
+    });
+    const target = document.getElementById('alertSub_rooms');
+    if (target) {
+        target.innerHTML = html || '';
+        const hasContent = Boolean(html && html.trim());
+        target.style.display = hasContent ? 'block' : 'none';
+        target.style.marginBottom = hasContent ? '8px' : '0';
     }
+    const anyVisible = subIds.some(id => {
+        const el = document.getElementById(id);
+        return el && el.innerHTML.trim() !== '';
+    });
+    banner.style.display = anyVisible ? 'block' : 'none';
+}
+
+function showSqlMissingNotice() {
+    setRoomsGlobalAlertSub(`
+        <div style="background:#fef2f2; border:1.5px solid #f87171; border-radius:10px; padding:12px 16px; color:#991b1b; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+                <b>⚠️ Таблицата "factory_rooms" все още не е създадена в базата!</b><br>
+                <span style="font-size:0.88em; color:#7f1d1d;">Моля изпълнете файла <code>setup_factory_rooms.sql</code> в Supabase SQL Editor.</span>
+            </div>
+            <button type="button" onclick="copyRoomsSqlToClipboard()" style="background:#b91c1c; color:white; border:none; padding:8px 14px; border-radius:6px; font-weight:bold; cursor:pointer;">
+                📋 Копирай SQL кода
+            </button>
+        </div>`);
 }
 
 window.copyRoomsSqlToClipboard = function () {
@@ -2230,12 +2252,16 @@ window.printRoomPassport = function (roomNumber) {
     `;
 
     let win = window.open('', '_blank');
+    if (!win) {
+        Swal.fire('Блокиран изскачащ прозорец', 'Моля, разрешете изскачащите прозорци (pop-ups) в браузъра, за да разпечатате описа.', 'warning');
+        return;
+    }
     win.document.write(printHtml);
     win.document.close();
 };
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

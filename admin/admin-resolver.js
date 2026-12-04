@@ -23,26 +23,53 @@ function closeResolverModal() {
     resolverHistory = [];
 }
 
+function escapeResolverHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function safeResolverUrl(url) {
+    const clean = String(url || '').trim();
+    return /^https?:\/\//i.test(clean) ? escapeResolverHtml(clean) : '';
+}
+
+async function fetchAllResolverRows(tableName) {
+    if (typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(tableName);
+    }
+    const all = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        const { data, error } = await client.from(tableName).select('*').range(from, from + step - 1);
+        if (error) throw error;
+        if (data && data.length > 0) all.push(...data);
+        if (!data || data.length < step) break;
+        from += step;
+    }
+    return all;
+}
+
 async function ensureResolverData(forceReload = false) {
     if (forceReload || !cachedBom || !cachedRoutes || !cachedSklad || !cachedInventory || !cachedNomenklatura) {
-        const [bomRes, routesRes, skladRes, invRes, nomRes] = await Promise.all([
-            client.from('bom').select('*').limit(50000),
-            client.from('marshruti').select('*').limit(50000),
-            client.from('sklad').select('*').limit(50000),
-            client.from('inventory').select('*').limit(50000),
-            client.from('Номенклатура').select('*').limit(50000)
+        const [bomData, routesData, skladData, invData, nomData] = await Promise.all([
+            fetchAllResolverRows('bom').catch(err => { console.error('BOM error:', err); return []; }),
+            fetchAllResolverRows('marshruti').catch(err => { console.error('Routes error:', err); return []; }),
+            fetchAllResolverRows('sklad').catch(err => { console.error('Sklad error:', err); return []; }),
+            fetchAllResolverRows('inventory').catch(err => { console.error('Inventory error:', err); return []; }),
+            fetchAllResolverRows('Номенклатура').catch(err => { console.error('Nomenklatura error:', err); return []; })
         ]);
-        if (bomRes.error) console.error('BOM error:', bomRes.error);
-        if (routesRes.error) console.error('Routes error:', routesRes.error);
-        if (skladRes.error) console.error('Sklad error:', skladRes.error);
-        if (invRes.error) console.error('Inventory error:', invRes.error);
-        if (nomRes.error) console.error('Nomenklatura error:', nomRes.error);
 
-        cachedBom = bomRes.data || [];
-        cachedRoutes = routesRes.data || [];
-        cachedSklad = skladRes.data || [];
-        cachedInventory = invRes.data || [];
-        cachedNomenklatura = nomRes.data || [];
+        cachedBom = bomData || [];
+        cachedRoutes = routesData || [];
+        cachedSklad = skladData || [];
+        cachedInventory = invData || [];
+        cachedNomenklatura = nomData || [];
     }
 }
 
@@ -81,7 +108,7 @@ async function openResolverTree(partCode, isBreadcrumbDrilldown = false) {
             contentEl.innerHTML = `
                 <div style="color:#dc2626; text-align:center; padding: 30px; background:#fef2f2; border-radius:8px; border:1px solid #fecaca;">
                     <div style="font-size: 1.5em; margin-bottom: 8px;">⚠️ Грешка при зареждане</div>
-                    <div>${err.message || err}</div>
+                    <div>${escapeResolverHtml(err.message || err)}</div>
                     <button class="btn-primary" onclick="reloadResolverData()" style="margin: 15px auto 0 auto;">🔄 Опитай отново</button>
                 </div>
             `;
@@ -314,7 +341,7 @@ function resolveStockForPart(partCode, requiredQty = 1, skladMap = {}, invMap = 
         const free = inv.totalFree;
         const total = inv.totalStock;
         const sStock = sklad.stock;
-        const sUnit = sklad.unit || 'бр.';
+        const sUnit = escapeResolverHtml(sklad.unit || 'бр.');
         badgeHtml = `
             <div style="display:inline-flex; flex-direction:column; gap:3px;">
                 <span class="${free >= requiredQty ? 'resolver-stock-ok' : (free > 0 ? 'resolver-stock-deficit' : 'resolver-stock-none')}">
@@ -342,7 +369,7 @@ function resolveStockForPart(partCode, requiredQty = 1, skladMap = {}, invMap = 
         }
     } else if (hasSklad) {
         const stock = sklad.stock;
-        const unit = sklad.unit || 'бр.';
+        const unit = escapeResolverHtml(sklad.unit || 'бр.');
         if (stock >= requiredQty) {
             badgeHtml = `<span class="resolver-stock-ok">🟢 В наличност: <b>${stock.toLocaleString('bg-BG')} ${unit}</b></span>`;
             isOk = true;
@@ -409,8 +436,8 @@ function formatStockOpBreakdown(inv, routes = []) {
         let text = isGp ? '#166534' : '#0369a1';
         let border = isGp ? '#86efac' : '#7dd3fc';
         let icon = isGp ? '🏁' : '⚙️';
-        return `<span style="display:inline-flex; align-items:center; gap:5px; background:${bg}; color:${text}; border:1.5px solid ${border}; padding:4px 10px; border-radius:6px; font-weight:800; font-size:0.92em; white-space:nowrap; box-shadow:0 1px 2px rgba(0,0,0,0.04);" title="Наличност на операция ${op}">
-            <span>${icon}</span> <span>${displayOp}:</span> <b>${qty.toLocaleString('bg-BG')} бр.</b>
+        return `<span style="display:inline-flex; align-items:center; gap:5px; background:${bg}; color:${text}; border:1.5px solid ${border}; padding:4px 10px; border-radius:6px; font-weight:800; font-size:0.92em; white-space:nowrap; box-shadow:0 1px 2px rgba(0,0,0,0.04);" title="Наличност на операция ${escapeResolverHtml(op)}">
+            <span>${icon}</span> <span>${escapeResolverHtml(displayOp)}:</span> <b>${qty.toLocaleString('bg-BG')} бр.</b>
         </span>`;
     });
 
@@ -435,7 +462,7 @@ function formatStockOpBreakdownInline(inv) {
     });
     let entries = Object.entries(byOp).filter(([op, qty]) => qty > 0);
     if (entries.length <= 1) return '';
-    let texts = entries.map(([op, qty]) => `${qty} на ${op}`);
+    let texts = entries.map(([op, qty]) => `${qty} на ${escapeResolverHtml(op)}`);
     return `<div style="font-size:0.8em; color:#475569; margin-top:2px; font-weight:normal;">(${texts.join(', ')})</div>`;
 }
 
@@ -476,7 +503,7 @@ function renderResolverView() {
         breadcrumbsHtml += `
             <button class="resolver-crumb-btn ${isLast ? 'active' : ''}" 
                     onclick="navigateResolverHistory(${idx})">
-                ${idx === 0 ? '🏠 ' : ''}${h.code}
+                ${idx === 0 ? '🏠 ' : ''}${escapeResolverHtml(h.code)}
             </button>
         `;
     });
@@ -657,7 +684,7 @@ function renderResolverView() {
                         🏭 Склад Детайли: <b>${currentStock.inv.totalFree.toLocaleString('bg-BG')} бр. свободни</b> (общо: ${currentStock.inv.totalStock.toLocaleString('bg-BG')} бр.)
                     </span>
                     <span class="${currentStock.sklad.stock > 0 ? 'resolver-stock-ok' : 'resolver-stock-none'}" style="font-size:0.92em; padding:6px 12px;">
-                        📦 Склад Материали: <b>${currentStock.sklad.stock.toLocaleString('bg-BG')} ${currentStock.sklad.unit}</b>
+                        📦 Склад Материали: <b>${currentStock.sklad.stock.toLocaleString('bg-BG')} ${escapeResolverHtml(currentStock.sklad.unit)}</b>
                     </span>
                 </div>
                 ${opBreakdownHtml}
@@ -672,7 +699,7 @@ function renderResolverView() {
         } else if (currentStock.hasSklad) {
             stockDetailsHtml = `
                 <span class="${currentStock.sklad.stock > 0 ? 'resolver-stock-ok' : 'resolver-stock-none'}" style="font-size:0.95em; padding:6px 14px;">
-                    📦 Склад Материали: <b>${currentStock.sklad.stock.toLocaleString('bg-BG')} ${currentStock.sklad.unit}</b> в наличност
+                    📦 Склад Материали: <b>${currentStock.sklad.stock.toLocaleString('bg-BG')} ${escapeResolverHtml(currentStock.sklad.unit)}</b> в наличност
                 </span>
             `;
         } else {
@@ -696,7 +723,7 @@ function renderResolverView() {
                         </div>
                     </div>
                 </div>
-                ${nomInfo['Местоположение'] ? `<div style="font-size:0.85em; color:#475569; background:#ffffff; padding:4px 10px; border-radius:6px; border:1px solid #cbd5e1;">📍 Локация: <b>${nomInfo['Местоположение']}</b></div>` : ''}
+                ${nomInfo['Местоположение'] ? `<div style="font-size:0.85em; color:#475569; background:#ffffff; padding:4px 10px; border-radius:6px; border:1px solid #cbd5e1;">📍 Локация: <b>${escapeResolverHtml(nomInfo['Местоположение'])}</b></div>` : ''}
             </div>
         `;
     }
@@ -704,12 +731,13 @@ function renderResolverView() {
     let originBoxHtml = '';
     if (originMaterialInfo) {
         let stockBadge = '<span class="resolver-stock-none">⚪ Без складов запис</span>';
+        const safeOriginUnit = escapeResolverHtml(originMaterialInfo.unit);
         if (originMaterialInfo.sklad) {
             if (originMaterialInfo.sklad.stock >= originMaterialInfo.totalQty) {
-                stockBadge = `<span class="resolver-stock-ok">🟢 В наличност: ${originMaterialInfo.sklad.stock.toLocaleString('bg-BG')} ${originMaterialInfo.unit}</span>`;
+                stockBadge = `<span class="resolver-stock-ok">🟢 В наличност: ${originMaterialInfo.sklad.stock.toLocaleString('bg-BG')} ${safeOriginUnit}</span>`;
             } else {
                 const def = originMaterialInfo.totalQty - originMaterialInfo.sklad.stock;
-                stockBadge = `<span class="resolver-stock-deficit">🔴 Недостиг: ${originMaterialInfo.sklad.stock.toLocaleString('bg-BG')} ${originMaterialInfo.unit} (дефицит: ${def.toLocaleString('bg-BG')})</span>`;
+                stockBadge = `<span class="resolver-stock-deficit">🔴 Недостиг: ${originMaterialInfo.sklad.stock.toLocaleString('bg-BG')} ${safeOriginUnit} (дефицит: ${def.toLocaleString('bg-BG')})</span>`;
             }
         }
         originBoxHtml = `
@@ -720,8 +748,8 @@ function renderResolverView() {
                         <div>
                             <div style="font-size:0.8em; color:#1e40af; font-weight:800; text-transform:uppercase; letter-spacing:0.04em;">Изходен материал / Заготовка (от Номенклатура):</div>
                             <div style="display:flex; align-items:center; gap:10px; margin-top:2px; flex-wrap:wrap;">
-                                <span style="font-size:1.15em; font-weight:900; color:#0f172a; font-family:monospace; background:#ffffff; padding:2px 10px; border-radius:6px; border:1.5px solid #93c5fd; box-shadow:0 1px 2px rgba(0,0,0,0.05);">${originMaterialInfo.code}</span>
-                                <span style="font-size:0.92em; font-weight:700; color:#1e3a8a;">Разходна норма: <b>${originMaterialInfo.norm} ${originMaterialInfo.unit}</b> / бр.</span>
+                                <span style="font-size:1.15em; font-weight:900; color:#0f172a; font-family:monospace; background:#ffffff; padding:2px 10px; border-radius:6px; border:1.5px solid #93c5fd; box-shadow:0 1px 2px rgba(0,0,0,0.05);">${escapeResolverHtml(originMaterialInfo.code)}</span>
+                                <span style="font-size:0.92em; font-weight:700; color:#1e3a8a;">Разходна норма: <b>${originMaterialInfo.norm} ${safeOriginUnit}</b> / бр.</span>
                             </div>
                         </div>
                     </div>
@@ -733,17 +761,18 @@ function renderResolverView() {
         `;
     }
 
+    const safeDrawingHref = safeResolverUrl(drawingLink);
     const heroHtml = `
         <div class="resolver-hero-card">
             <div style="width:100%;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
                     <div>
                         <div class="resolver-hero-title">
-                            <span>${currentPartCode}</span>
-                            <span class="resolver-pill resolver-pill-type">🏷️ ${partType}</span>
-                            ${drawingLink ? `<a href="${drawingLink}" target="_blank" class="resolver-drill-btn" style="background:#0284c7; text-decoration:none;">📐 Чертеж</a>` : ''}
+                            <span>${escapeResolverHtml(currentPartCode)}</span>
+                            <span class="resolver-pill resolver-pill-type">🏷️ ${escapeResolverHtml(partType)}</span>
+                            ${safeDrawingHref ? `<a href="${safeDrawingHref}" target="_blank" rel="noopener noreferrer" class="resolver-drill-btn" style="background:#0284c7; text-decoration:none;">📐 Чертеж</a>` : ''}
                         </div>
-                        ${desc && desc !== currentPartCode ? `<div class="resolver-hero-desc">📝 ${desc}</div>` : ''}
+                        ${desc && desc !== currentPartCode ? `<div class="resolver-hero-desc">📝 ${escapeResolverHtml(desc)}</div>` : ''}
                     </div>
                     <div class="resolver-hero-badges">
                         <span class="resolver-pill resolver-pill-stat">🛠️ <b>${partsList.length}</b> полуфабриката / детайла</span>
@@ -804,14 +833,14 @@ function renderResolverView() {
 
                                 let routesText = '—';
                                 if (p.routes.length > 0) {
-                                    routesText = p.routes.map(r => `<span class="op-badge">${r['№ Операция']}. ${r['Име на операция']} <small>(${r['Машина'] || 'Н/А'})</small></span>`).join(' ');
+                                    routesText = p.routes.map(r => `<span class="op-badge">${escapeResolverHtml(r['№ Операция'])}. ${escapeResolverHtml(r['Име на операция'])} <small>(${escapeResolverHtml(r['Машина'] || 'Н/А')})</small></span>`).join(' ');
                                 }
 
-                                const safeChild = encodeURIComponent(p.code);
+                                const safeChild = encodeURIComponent(p.code).replace(/'/g, '%27');
                                 return `
                                     <tr>
                                         <td>
-                                            <div style="font-weight: 800; color: #1e293b; font-size: 1.05em;">${p.code}</div>
+                                            <div style="font-weight: 800; color: #1e293b; font-size: 1.05em;">${escapeResolverHtml(p.code)}</div>
                                             ${p.subChildrenCount > 0 ? `<div style="font-size: 0.8em; color: #6366f1; font-weight: bold; margin-top: 2px;">↳ Съдържа още ${p.subChildrenCount} подкомпонента</div>` : ''}
                                         </td>
                                         <td style="text-align:center; font-weight:bold; color:#475569;">${p.unitQty} бр.</td>
@@ -866,24 +895,25 @@ function renderResolverView() {
                                 const stockInfo = resolveStockForPart(m.code, m.totalQty, skladMap, invMap, nomMap);
                                 let stockBadge = '<span class="resolver-stock-none">⚪ Без складов запис</span>';
                                 const unit = m.unitName || (stockInfo && stockInfo.hasSklad ? stockInfo.sklad.unit : (m.sklad ? m.sklad.unit : 'бр.'));
+                                const safeUnit = escapeResolverHtml(unit);
                                 let bufferText = '—';
 
                                 if (stockInfo && stockInfo.hasSklad) {
                                     const s = stockInfo.sklad;
                                     bufferText = s.minStock ? `Мин: ${s.minStock.toLocaleString('bg-BG')}` : '—';
                                     if (s.stock >= m.totalQty) {
-                                        stockBadge = `<span class="resolver-stock-ok">🟢 В наличност: ${s.stock.toLocaleString('bg-BG')} ${unit}</span>`;
+                                        stockBadge = `<span class="resolver-stock-ok">🟢 В наличност: ${s.stock.toLocaleString('bg-BG')} ${safeUnit}</span>`;
                                     } else {
                                         const deficit = m.totalQty - s.stock;
-                                        stockBadge = `<span class="resolver-stock-deficit">🔴 Недостиг: ${s.stock.toLocaleString('bg-BG')} ${unit} (дефицит: ${deficit.toLocaleString('bg-BG')})</span>`;
+                                        stockBadge = `<span class="resolver-stock-deficit">🔴 Недостиг: ${s.stock.toLocaleString('bg-BG')} ${safeUnit} (дефицит: ${deficit.toLocaleString('bg-BG')})</span>`;
                                     }
                                 } else if (m.sklad) {
                                     bufferText = m.sklad.minStock ? `Мин: ${m.sklad.minStock.toLocaleString('bg-BG')}` : '—';
                                     if (m.sklad.stock >= m.totalQty) {
-                                        stockBadge = `<span class="resolver-stock-ok">🟢 В наличност: ${m.sklad.stock.toLocaleString('bg-BG')} ${unit}</span>`;
+                                        stockBadge = `<span class="resolver-stock-ok">🟢 В наличност: ${m.sklad.stock.toLocaleString('bg-BG')} ${safeUnit}</span>`;
                                     } else {
                                         const deficit = m.totalQty - m.sklad.stock;
-                                        stockBadge = `<span class="resolver-stock-deficit">🔴 Недостиг: ${m.sklad.stock.toLocaleString('bg-BG')} ${unit} (дефицит: ${deficit.toLocaleString('bg-BG')})</span>`;
+                                        stockBadge = `<span class="resolver-stock-deficit">🔴 Недостиг: ${m.sklad.stock.toLocaleString('bg-BG')} ${safeUnit} (дефицит: ${deficit.toLocaleString('bg-BG')})</span>`;
                                     }
                                 }
 
@@ -895,15 +925,15 @@ function renderResolverView() {
                                     <tr>
                                         <td>
                                             <div style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
-                                                <span style="font-weight: 700; color: #1e293b;">${m.code}</span>
+                                                <span style="font-weight: 700; color: #1e293b;">${escapeResolverHtml(m.code)}</span>
                                                 ${tagHtml}
                                             </div>
-                                            ${m.opNum ? `<div style="font-size:0.8em; color:#d97706; margin-top:2px;">Влага се на Оп. № ${m.opNum}</div>` : ''}
+                                            ${m.opNum ? `<div style="font-size:0.8em; color:#d97706; margin-top:2px;">Влага се на Оп. № ${escapeResolverHtml(m.opNum)}</div>` : ''}
                                         </td>
-                                        <td style="text-align:center; font-weight:bold; color:#475569;">${m.unitQty} ${unit}</td>
-                                        <td style="text-align:center; font-weight:800; color:#0f172a; background:#f8fafc;">${m.totalQty.toLocaleString('bg-BG')} ${unit}</td>
+                                        <td style="text-align:center; font-weight:bold; color:#475569;">${m.unitQty} ${safeUnit}</td>
+                                        <td style="text-align:center; font-weight:800; color:#0f172a; background:#f8fafc;">${m.totalQty.toLocaleString('bg-BG')} ${safeUnit}</td>
                                         <td>${stockBadge}</td>
-                                        <td style="text-align:right; font-size:0.85em; color:#64748b;">${unit} (${bufferText})</td>
+                                        <td style="text-align:right; font-size:0.85em; color:#64748b;">${safeUnit} (${bufferText})</td>
                                     </tr>
                                 `;
                             }).join('')}
@@ -934,10 +964,10 @@ function renderResolverView() {
                 <div style="padding: 16px 20px; display:flex; flex-direction:column; gap:10px;">
                     ${rootRoutes.map(r => `
                         <div class="resolver-route-step">
-                            <span style="background:#eab308; color:#ffffff; padding:2px 8px; border-radius:12px; font-weight:800; font-size:0.85em;">Оп. ${r['№ Операция']}</span>
-                            <span style="font-weight:700; color:#1e293b; font-size:1.02em;">${r['Име на операция']}</span>
-                            ${r['Машина'] ? `<span style="background:#ffffff; border:1px solid #fde047; padding:2px 8px; border-radius:4px; font-size:0.85em; color:#854d0e;">⚙️ Машина: <b>${r['Машина']}</b></span>` : ''}
-                            ${r['Инструкция за оставяне'] ? `<span style="font-size:0.85em; color:#64748b;">📍 Оставяне: ${r['Инструкция за оставяне']}</span>` : ''}
+                            <span style="background:#eab308; color:#ffffff; padding:2px 8px; border-radius:12px; font-weight:800; font-size:0.85em;">Оп. ${escapeResolverHtml(r['№ Операция'])}</span>
+                            <span style="font-weight:700; color:#1e293b; font-size:1.02em;">${escapeResolverHtml(r['Име на операция'])}</span>
+                            ${r['Машина'] ? `<span style="background:#ffffff; border:1px solid #fde047; padding:2px 8px; border-radius:4px; font-size:0.85em; color:#854d0e;">⚙️ Машина: <b>${escapeResolverHtml(r['Машина'])}</b></span>` : ''}
+                            ${r['Инструкция за оставяне'] ? `<span style="font-size:0.85em; color:#64748b;">📍 Оставяне: ${escapeResolverHtml(r['Инструкция за оставяне'])}</span>` : ''}
                         </div>
                     `).join('')}
                 </div>
@@ -973,20 +1003,21 @@ function renderResolverView() {
                                 const parentStockInfo = resolveStockForPart(w.parentCode, 1, skladMap, invMap, nomMap);
                                 const parentStockBadge = parentStockInfo ? parentStockInfo.badgeHtml : '<span class="resolver-stock-none">⚪ 0 бр.</span>';
                                 const totalReq = w.norm * currentResolverMultiplier;
-                                const safeParent = encodeURIComponent(w.parentCode);
+                                const safeParent = encodeURIComponent(w.parentCode).replace(/'/g, '%27');
+                                const safeWUnit = escapeResolverHtml(w.unit);
 
                                 return `
                                     <tr>
                                         <td>
-                                            <div style="font-weight: 800; color: #1e293b; font-size: 1.05em;">${w.parentCode}</div>
-                                            ${parentName && parentName !== w.parentCode ? `<div style="font-size: 0.85em; color: #475569;">${parentName}</div>` : ''}
+                                            <div style="font-weight: 800; color: #1e293b; font-size: 1.05em;">${escapeResolverHtml(w.parentCode)}</div>
+                                            ${parentName && parentName !== w.parentCode ? `<div style="font-size: 0.85em; color: #475569;">${escapeResolverHtml(parentName)}</div>` : ''}
                                             <div style="font-size: 0.78em; color: #64748b; margin-top: 2px;">
-                                                <span style="background:#f1f5f9; padding:1px 6px; border-radius:4px;">Източник: ${w.source}</span>
-                                                ${w.opNum ? `<span style="background:#fef3c7; color:#92400e; padding:1px 6px; border-radius:4px; margin-left:4px;">Оп. № ${w.opNum}</span>` : ''}
+                                                <span style="background:#f1f5f9; padding:1px 6px; border-radius:4px;">Източник: ${escapeResolverHtml(w.source)}</span>
+                                                ${w.opNum ? `<span style="background:#fef3c7; color:#92400e; padding:1px 6px; border-radius:4px; margin-left:4px;">Оп. № ${escapeResolverHtml(w.opNum)}</span>` : ''}
                                             </div>
                                         </td>
-                                        <td style="text-align:center; font-weight:bold; color:#475569;">${w.norm} ${w.unit}</td>
-                                        <td style="text-align:center; font-weight:800; color:#1e293b; background:#f8fafc;">${totalReq.toLocaleString('bg-BG')} ${w.unit}</td>
+                                        <td style="text-align:center; font-weight:bold; color:#475569;">${w.norm} ${safeWUnit}</td>
+                                        <td style="text-align:center; font-weight:800; color:#1e293b; background:#f8fafc;">${totalReq.toLocaleString('bg-BG')} ${safeWUnit}</td>
                                         <td>${parentStockBadge}</td>
                                         <td style="text-align:right;">
                                             <button class="resolver-drill-btn" style="padding: 4px 10px; font-size: 0.82em; white-space: nowrap; background:#2563eb;" onclick="drillDownResolverPart(decodeURIComponent('${safeParent}'))" title="Отвори спецификацията на родителя">
@@ -1032,7 +1063,7 @@ function renderTreeNode(codeUpper, bomMap, routesMap, skladMap, invMap, nomMap, 
 
     let html = `<li>
         <div class="tree-node">
-            <span class="tree-part">${codeUpper}</span> 
+            <span class="tree-part">${escapeResolverHtml(codeUpper)}</span> 
             <span class="tree-qty">[x${requiredQty.toLocaleString('bg-BG')}]</span>
             ${stockBadge}
         </div>`;
@@ -1041,7 +1072,7 @@ function renderTreeNode(codeUpper, bomMap, routesMap, skladMap, invMap, nomMap, 
     if (ops.length > 0) {
         html += `<div class="tree-ops">`;
         ops.forEach(op => {
-            html += `<span class="op-badge">${op['№ Операция']}. ${op['Име на операция']} <small>(${op['Машина'] || 'Н/А'})</small></span>`;
+            html += `<span class="op-badge">${escapeResolverHtml(op['№ Операция'])}. ${escapeResolverHtml(op['Име на операция'])} <small>(${escapeResolverHtml(op['Машина'] || 'Н/А')})</small></span>`;
         });
         html += `</div>`;
     }
@@ -1065,8 +1096,8 @@ function renderTreeNode(codeUpper, bomMap, routesMap, skladMap, invMap, nomMap, 
             html += `<ul><li>
                 <div class="tree-node">
                     <span style="font-size:0.9em;">✂️</span>
-                    <span class="tree-part" style="background:#475569;">${pCode}</span> 
-                    <span class="tree-qty">[${(requiredQty * pNorm).toLocaleString('bg-BG')} ${pUnit}]</span>
+                    <span class="tree-part" style="background:#475569;">${escapeResolverHtml(pCode)}</span> 
+                    <span class="tree-qty">[${(requiredQty * pNorm).toLocaleString('bg-BG')} ${escapeResolverHtml(pUnit)}]</span>
                     <span style="font-size:0.75em; color:#1e40af; font-weight:bold;">(Изходен материал по Номенклатура)</span>
                     ${pStockBadge}
                 </div>

@@ -1,10 +1,23 @@
+function escapeNotifHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 async function openNotificationDialog() {
     const { data } = await client.from('personal').select('Имейл').eq('Статус', 'Активен');
     let emails = [];
     if (data) emails = [...new Set(data.map(i => i['Имейл']?.trim().toLowerCase()).filter(e => e))].sort();
     
     let optionsHtml = '<option value="ALL">Всички (Активен персонал)</option>';
-    emails.forEach(e => optionsHtml += `<option value="${e}">${e}</option>`);
+    emails.forEach(e => {
+        const safeEmail = escapeNotifHtml(e);
+        optionsHtml += `<option value="${safeEmail}">${safeEmail}</option>`;
+    });
 
     const { value: formValues } = await Swal.fire({
         title: 'Изпрати известие',

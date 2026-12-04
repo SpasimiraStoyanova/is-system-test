@@ -28,7 +28,7 @@ async function openTransformModal() {
         
         transformSourceData = invData.filter(item => 
             String(item['ID Детайл'] || '').includes('#') && 
-            parseFloat(item['Количество'] !== undefined ? item['Количество'] : (item['Свободни'] || item['Общо'] || 0)) > 0
+            parseFloat(item['Количество'] || 0) > 0
         );
         
         // Fetch Номенклатура locally filtering by #
@@ -95,7 +95,7 @@ function onTransformSourceChange() {
     ops.forEach(item => {
         let opt = document.createElement('option');
         opt.value = item['Операция'];
-        let qtyStr = item['Количество'] !== undefined ? item['Количество'] : (item['Свободни'] || item['Общо'] || 0);
+        let qtyStr = item['Количество'] !== undefined && item['Количество'] !== null ? item['Количество'] : 0;
         opt.innerText = `${item['Операция']} (Налични: ${qtyStr} бр.)`;
         opSelect.appendChild(opt);
     });
@@ -117,7 +117,7 @@ function onTransformOpChange() {
     
     let item = transformSourceData.find(x => x['ID Детайл'] === sourceId && x['Операция'] === op);
     if (item) {
-        transformAvailableQty = parseFloat(item['Количество'] !== undefined ? item['Количество'] : (item['Свободни'] || item['Общо'] || 0));
+        transformAvailableQty = parseFloat(item['Количество'] || 0);
         document.getElementById('transMaxQty').innerText = transformAvailableQty;
         document.getElementById('transQtyInput').value = transformAvailableQty;
         currentSourceResolver = item;
@@ -178,7 +178,11 @@ function findCompatibleTargets(sourceId) {
     targetSelect.disabled = false;
 }
 
-async function executeTransformation() {
+async function executeTransformation(btnEl) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
+
     let sourceId = document.getElementById('transSourceSelect').value;
     let op = document.getElementById('transOpSelect').value;
     let qty = parseFloat(document.getElementById('transQtyInput').value);
@@ -197,65 +201,47 @@ async function executeTransformation() {
     if (!confirm(`Потвърждавате ли трансформация на ${qty} бр.\nОт: ${sourceId}\nКъм: ${targetId}\nНа операция: ${op}?`)) return;
     
     // Loading state
-    let btn = event.target;
-    let oldBtnText = btn.innerText;
-    btn.innerText = 'Обработка...';
-    btn.disabled = true;
+    let btn = btnEl || document.querySelector('#transformModalBackdrop button.btn-primary');
+    let oldBtnText = btn ? btn.innerText : '';
+    if (btn) {
+        btn.innerText = 'Обработка...';
+        btn.disabled = true;
+    }
     
     try {
         // 1. Deduct from Source
         let newSourceQty = transformAvailableQty - qty;
-        let updatePayload = {};
-        
-        if (currentSourceResolver['Количество'] !== undefined) {
-            updatePayload['Количество'] = parseFloat(currentSourceResolver['Количество']) - qty;
-        } else {
-            if (currentSourceResolver['Общо'] !== undefined) updatePayload['Общо'] = parseFloat(currentSourceResolver['Общо']) - qty;
-            if (currentSourceResolver['Свободни'] !== undefined) updatePayload['Свободни'] = parseFloat(currentSourceResolver['Свободни']) - qty;
-        }
+        let updatePayload = {
+            'Количество': newSourceQty
+        };
         
         let { error: err1 } = await client.from('inventory').update(updatePayload).eq('id', currentSourceResolver.id);
         if (err1) throw err1;
         
         // 2. Add to Target
         // Check if target already exists at this op in inventory
-        let { data: targetExists } = await client.from('inventory')
+        let { data: targetExists, error: targetFetchErr } = await client.from('inventory')
                                            .select('*')
                                            .eq('ID Детайл', targetId)
                                            .eq('Операция', op);
+        if (targetFetchErr) throw targetFetchErr;
                                            
         if (targetExists && targetExists.length > 0) {
             // Update existing
             let targetRec = targetExists[0];
-            let tUpdate = {};
-            if (targetRec['Количество'] !== undefined) {
-                tUpdate['Количество'] = parseFloat(targetRec['Количество'] || 0) + qty;
-            } else {
-                if (targetRec['Общо'] !== undefined) tUpdate['Общо'] = parseFloat(targetRec['Общо'] || 0) + qty;
-                if (targetRec['Свободни'] !== undefined) tUpdate['Свободни'] = parseFloat(targetRec['Свободни'] || 0) + qty;
-            }
+            let tUpdate = {
+                'Количество': parseFloat(targetRec['Количество'] || 0) + qty
+            };
             
             let { error: err2 } = await client.from('inventory').update(tUpdate).eq('id', targetRec.id);
             if (err2) throw err2;
         } else {
             // Insert new
-            // We use default structure if DB uses Количество, else use Общо/Свободни/Име/Локация.
             let insertPayload = {
                 'ID Детайл': targetId,
-                'Операция': op
+                'Операция': op,
+                'Количество': qty
             };
-            
-            if (currentSourceResolver['Количество'] !== undefined) {
-                insertPayload['Количество'] = qty;
-            } else {
-                let tNom = nomenclatureDataForTransform.find(n => String(n['ID Детайл']).trim().toLowerCase() === targetId.toLowerCase());
-                let tName = tNom ? tNom['Вътрешно име'] : targetId;
-                insertPayload['Име'] = tName;
-                insertPayload['Общо'] = qty;
-                insertPayload['Свободни'] = qty;
-                insertPayload['Запазени'] = '[]';
-                insertPayload['Локация'] = 'WIP (Трансформация)';
-            }
             
             let { error: err3 } = await client.from('inventory').insert([insertPayload]);
             if (err3) throw err3;
@@ -265,7 +251,7 @@ async function executeTransformation() {
         // We MUST use 'СИСТЕМА (Корекция...' prefix to bypass the DB trigger which would otherwise deduct BOM again and double-add inventory!
         const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор';
         const transformOperator = `СИСТЕМА (Корекция - Трансформация) — ${adminActor}`;
-        await client.from('otcheti').insert([{
+        const { error: otErr1 } = await client.from('otcheti').insert([{
             'ID Детайл': targetId,
             'Операция': op,
             'Количество': qty,
@@ -274,9 +260,10 @@ async function executeTransformation() {
             'ID План': `TRANSFORM FROM ${sourceId}`,
             'Дата': new Date().toISOString()
         }]);
+        if (otErr1) throw otErr1;
         
         // Log the negative from source just in case we need history
-        await client.from('otcheti').insert([{
+        const { error: otErr2 } = await client.from('otcheti').insert([{
             'ID Детайл': sourceId,
             'Операция': op,
             'Количество': -qty,
@@ -285,6 +272,7 @@ async function executeTransformation() {
             'ID План': `TRANSFORM TO ${targetId}`,
             'Дата': new Date().toISOString()
         }]);
+        if (otErr2) throw otErr2;
 
         if (typeof insertAdminAuditLog === 'function') {
             await insertAdminAuditLog({
@@ -310,7 +298,9 @@ async function executeTransformation() {
     } catch(err) {
         Swal.fire('Грешка при запис', err.message, 'error');
     } finally {
-        btn.innerText = oldBtnText;
-        btn.disabled = false;
+        if (btn) {
+            btn.innerText = oldBtnText;
+            btn.disabled = false;
+        }
     }
 }

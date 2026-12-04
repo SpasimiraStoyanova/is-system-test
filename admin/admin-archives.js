@@ -1,6 +1,63 @@
 ﻿﻿// admin/admin-archives.js - Месечни Архиви: Йерархия (BOM) на екрана и в Ексел
 
 // 1. Автоматично или ръчно генериране на месечен архив
+function archEsc(str) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+async function fetchAllArchiveRows(table, selectCols = '*', extraFilter = null, orderBy = null) {
+    if (typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(table, selectCols, extraFilter, orderBy);
+    }
+    const PAGE_SIZE = 1000;
+    let allRows = [];
+    let start = 0;
+    while (true) {
+        let q = client.from(table).select(selectCols);
+        if (typeof extraFilter === 'function') q = extraFilter(q) || q;
+        if (orderBy && orderBy.column) q = q.order(orderBy.column, { ascending: orderBy.ascending !== false });
+        const { data, error } = await q.range(start, start + PAGE_SIZE - 1);
+        if (error) return { data: allRows, error };
+        if (!data || data.length === 0) break;
+        allRows = allRows.concat(data);
+        if (data.length < PAGE_SIZE) break;
+        start += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+}
+
+async function loadArchiveFallbackData(targetMonth, targetYear, planRows, bomData, nomData) {
+    if (planRows.length > 0 && bomData.length > 0 && nomData.length > 0) {
+        return { planRows, bomData, nomData };
+    }
+    const [pRes, bRes, nRes] = await Promise.all([
+        planRows.length === 0
+            ? fetchAllArchiveRows('plan', '*', q => q.eq('Месец', targetMonth).eq('Година', targetYear))
+            : Promise.resolve({ data: planRows, error: null }),
+        bomData.length === 0
+            ? fetchAllArchiveRows('bom', '*')
+            : Promise.resolve({ data: bomData, error: null }),
+        nomData.length === 0
+            ? fetchAllArchiveRows('Номенклатура', '*')
+            : Promise.resolve({ data: nomData, error: null })
+    ]);
+    if (pRes.error) throw pRes.error;
+    if (bRes.error) throw bRes.error;
+    if (nRes.error) throw nRes.error;
+    return {
+        planRows: planRows.length === 0 ? (pRes.data || []) : planRows,
+        bomData: bomData.length === 0 ? (bRes.data || []) : bomData,
+        nomData: nomData.length === 0 ? (nRes.data || []) : nomData
+    };
+}
+
 async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false) {
     try {
         if (!isManual) {
@@ -45,28 +102,26 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
         }
 
         // 3. Позиции от месечния план
-        const allPlansRes = await client.from('plan')
-            .select('*')
-            .eq('Месец', targetMonth)
-            .eq('Година', targetYear);
+        const allPlansRes = await fetchAllArchiveRows('plan', '*', q => q.eq('Месец', targetMonth).eq('Година', targetYear));
+        if (allPlansRes.error) throw allPlansRes.error;
         let planRows = allPlansRes.data || [];
         let planIds = planRows.map(p => p.id);
 
         // 4. БОМ структура и Номенклатура
         const [bomRes, nomRes] = await Promise.all([
-            client.from('bom').select('*').limit(50000),
-            client.from('Номенклатура').select('*').limit(50000)
+            fetchAllArchiveRows('bom', '*'),
+            fetchAllArchiveRows('Номенклатура', '*')
         ]);
+        if (bomRes.error) throw bomRes.error;
+        if (nomRes.error) throw nomRes.error;
         let bomData = bomRes.data || [];
         let nomData = nomRes.data || [];
 
         // 5. Отчети за брака и изпълнението
         let otchetiData = [];
         if (planIds.length > 0) {
-            const otchetiRes = await client.from('otcheti')
-                .select('*')
-                .in('ID План', planIds)
-                .limit(100000);
+            const otchetiRes = await fetchAllArchiveRows('otcheti', '*', q => q.in('ID План', planIds));
+            if (otchetiRes.error) throw otchetiRes.error;
             otchetiData = otchetiRes.data || [];
         }
             
@@ -108,18 +163,20 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
         };
 
         // Записваме краен snapshot и архива
-        await client.from('plan_snapshots').insert([{
+        const { error: snapErr } = await client.from('plan_snapshots').insert([{
             plan_name: targetMonth,
             plan_year: targetYear,
             snapshot_type: 'end',
             inventory_data: endSkladRes
         }]);
+        if (snapErr) throw snapErr;
 
-        await client.from('plan_archives').insert([{
+        const { error: archErr } = await client.from('plan_archives').insert([{
             plan_name: targetMonth,
             plan_year: targetYear,
             archive_data: finalArchiveData
         }]);
+        if (archErr) throw archErr;
         
         console.log(`Архивът за ${targetMonth} ${targetYear} е генериран успешно!`);
         return true;
@@ -131,10 +188,13 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
 
 // 2. Ръчно снемане на архив през бутон в таба
 async function promptCreateManualArchive() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
         Swal.fire({ title: 'Зареждане на планове...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-        const { data: plans, error } = await client.from('plan').select('Месец, Година').order('Година', { ascending: false });
+        const { data: plans, error } = await fetchAllArchiveRows('plan', 'Месец, Година', null, { column: 'Година', ascending: false });
         if (error) throw error;
 
         let periodSet = new Set();
@@ -151,7 +211,7 @@ async function promptCreateManualArchive() {
 
         let optionsHtml = '';
         Array.from(periodSet).forEach(period => {
-            optionsHtml += `<option value="${period}">${period}</option>`;
+            optionsHtml += `<option value="${archEsc(period)}">${archEsc(period)}</option>`;
         });
 
         const { value: selectedPeriod, isConfirmed } = await Swal.fire({
@@ -183,7 +243,7 @@ async function promptCreateManualArchive() {
 
             Swal.fire({
                 title: 'Генериране на архив...',
-                html: `Запечатване на BOM йерархия и склад за <b>${selectedPeriod}</b>...`,
+                html: `Запечатване на BOM йерархия и склад за <b>${archEsc(selectedPeriod)}</b>...`,
                 allowOutsideClick: false,
                 didOpen: () => Swal.showLoading()
             });
@@ -193,7 +253,7 @@ async function promptCreateManualArchive() {
             Swal.fire({
                 icon: 'success',
                 title: 'Архивът е създаден!',
-                html: `Архивът за <b>${selectedPeriod}</b> беше генериран успешно.<br><small class="text-muted">Вече можете да прегледате йерархията със стрелки или да свалите Excel.</small>`,
+                html: `Архивът за <b>${archEsc(selectedPeriod)}</b> беше генериран успешно.<br><small class="text-muted">Вече можете да прегледате йерархията със стрелки или да свалите Excel.</small>`,
                 confirmButtonColor: '#2563eb',
                 timer: 2500
             });
@@ -208,9 +268,12 @@ async function promptCreateManualArchive() {
 
 // 3. Изтриване на архив
 async function deleteArchive(archiveId, planName, planYear) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const { isConfirmed } = await Swal.fire({
         title: 'Изтриване на архив?',
-        html: `Сигурни ли сте, че искате да изтриете архива за <b>${planName} ${planYear}</b>?`,
+        html: `Сигурни ли сте, че искате да изтриете архива за <b>${archEsc(planName)} ${archEsc(planYear)}</b>?`,
         icon: 'warning',
         showCancelButton: true,
         confirmButtonColor: '#ef4444',
@@ -220,7 +283,8 @@ async function deleteArchive(archiveId, planName, planYear) {
 
     if (isConfirmed) {
         try {
-            await client.from('plan_archives').delete().eq('id', archiveId);
+            const { error } = await client.from('plan_archives').delete().eq('id', archiveId);
+            if (error) throw error;
             Swal.fire({ icon: 'success', title: 'Архивът е изтрит!', timer: 1500, showConfirmButton: false });
             renderArchivesTab();
         } catch (e) {
@@ -268,9 +332,9 @@ async function renderArchivesTab() {
         </div>
     `;
 
-    const { data, error } = await client.from('plan_archives').select('*').order('created_at', { ascending: false });
+    const { data, error } = await fetchAllArchiveRows('plan_archives', '*', null, { column: 'created_at', ascending: false });
     if (error) {
-        tableBody.innerHTML = `<tr><td colspan="4" style="color:#ef4444; padding:20px;">Грешка: ${error.message}</td></tr>`;
+        tableBody.innerHTML = `<tr><td colspan="4" style="color:#ef4444; padding:20px;">Грешка: ${archEsc(error.message)}</td></tr>`;
         return;
     }
 
@@ -304,16 +368,20 @@ async function renderArchivesTab() {
             planCount = Object.keys(arch.archive_data.details).length;
         }
 
+        const safeId = Number(arch.id);
+        const encName = encodeURIComponent(String(arch.plan_name ?? ''));
+        const encYear = encodeURIComponent(String(arch.plan_year ?? ''));
+
         html += `
             <tr style="background:#fff; border-bottom:1px solid #f1f5f9; transition: background 0.2s;" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='#fff'">
                 <td style="padding:15px; font-weight:800; color:#1e293b; font-size:1em;">
                     <span style="display:inline-flex; align-items:center; gap:8px;">
                         <span style="background:#dbeafe; color:#1d4ed8; padding:4px 10px; border-radius:6px; font-size:0.85em; font-weight:800;">
-                            📅 ${arch.plan_name} ${arch.plan_year}
+                            📅 ${archEsc(arch.plan_name)} ${archEsc(arch.plan_year)}
                         </span>
                     </span>
                 </td>
-                <td style="padding:15px; color:#64748b; font-size:0.9em;">${dateStr}</td>
+                <td style="padding:15px; color:#64748b; font-size:0.9em;">${archEsc(dateStr)}</td>
                 <td style="padding:15px; text-align:center;">
                     <span style="background:#f1f5f9; color:#475569; padding:4px 10px; border-radius:6px; font-size:0.85em; font-weight:700;">
                         ${planCount} бр. изделия
@@ -321,13 +389,13 @@ async function renderArchivesTab() {
                 </td>
                 <td style="padding:15px; text-align:right;">
                     <div style="display:inline-flex; gap:8px;">
-                        <button class="action-btn" onclick="openArchiveTreeModal(${arch.id})" style="background:#2563eb; color:#fff; padding:7px 14px; border-radius:6px; cursor:pointer; border:none; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:5px;" title="Интерактивно дърво на влагане със стрелки">
+                        <button class="action-btn" onclick="openArchiveTreeModal(${safeId})" style="background:#2563eb; color:#fff; padding:7px 14px; border-radius:6px; cursor:pointer; border:none; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:5px;" title="Интерактивно дърво на влагане със стрелки">
                             <i class="fas fa-sitemap"></i> 👁️ Преглед (BOM)
                         </button>
-                        <button class="action-btn" onclick="downloadArchive(${arch.id})" style="background:#10b981; color:#fff; padding:7px 14px; border-radius:6px; cursor:pointer; border:none; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:5px;" title="Сваляне на Excel с 2 листа: BOM йерархия и склад">
+                        <button class="action-btn" onclick="downloadArchive(${safeId})" style="background:#10b981; color:#fff; padding:7px 14px; border-radius:6px; cursor:pointer; border:none; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:5px;" title="Сваляне на Excel с 2 листа: BOM йерархия и склад">
                             <i class="fas fa-file-excel"></i> 📥 Ексел
                         </button>
-                        <button onclick="deleteArchive(${arch.id}, '${arch.plan_name}', ${arch.plan_year})" style="background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; padding:7px 10px; cursor:pointer; font-size:0.85em;" title="Изтрий този архив">
+                        <button data-name="${encName}" data-year="${encYear}" onclick="deleteArchive(${safeId}, decodeURIComponent(this.dataset.name), decodeURIComponent(this.dataset.year))" style="background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; padding:7px 10px; cursor:pointer; font-size:0.85em;" title="Изтрий този архив">
                             <i class="fas fa-trash"></i>
                         </button>
                     </div>
@@ -356,16 +424,7 @@ async function openArchiveTreeModal(archiveId) {
         let itemDiffs = archiveData.details || {};
 
         // Fallback: Ако в архива не са били запечатани plans/bom/nom, ги прочитаме от базата
-        if (planRows.length === 0 || bomData.length === 0 || nomData.length === 0) {
-            const [pRes, bRes, nRes] = await Promise.all([
-                client.from('plan').select('*').eq('Месец', targetMonth).eq('Година', targetYear),
-                client.from('bom').select('*'),
-                client.from('Номенклатура').select('*')
-            ]);
-            if (planRows.length === 0) planRows = pRes.data || [];
-            if (bomData.length === 0) bomData = bRes.data || [];
-            if (nomData.length === 0) nomData = nRes.data || [];
-        }
+        ({ planRows, bomData, nomData } = await loadArchiveFallbackData(targetMonth, targetYear, planRows, bomData, nomData));
 
         let nomMap = {};
         let codeByName = {};
@@ -461,15 +520,15 @@ async function openArchiveTreeModal(archiveId) {
                 }
 
                 childrenHtml += `
-                    <div class="tree-node-item" data-code="${childCode.toLowerCase()}" data-name="${childName.toLowerCase()}" style="margin-top:8px;">
+                    <div class="tree-node-item" data-code="${archEsc(childCode.toLowerCase())}" data-name="${archEsc(childName.toLowerCase())}" style="margin-top:8px;">
                         <div class="tree-card" style="display:flex; align-items:center; justify-content:space-between; background:white; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; box-shadow:0 1px 2px rgba(0,0,0,0.03);">
                             <div style="display:flex; align-items:center; gap:8px;">
                                 ${hasSubChildren ? `<button class="tree-toggle-btn" onclick="toggleTreeNode(this)" style="background:none; border:none; cursor:pointer; color:#64748b; font-size:0.9em; padding:2px 5px;"><i class="fas fa-chevron-down"></i></button>` : `<span style="display:inline-block; width:18px;"></span>`}
                                 <span style="font-size:1.15em;">${icon}</span>
                                 <div>
                                     <div style="font-weight:700; color:#1e293b; font-size:0.95em;">
-                                        ${childName}
-                                        <span style="font-size:0.85em; font-weight:600; color:#64748b; margin-left:4px;">(${childCode})</span>
+                                        ${archEsc(childName)}
+                                        <span style="font-size:0.85em; font-weight:600; color:#64748b; margin-left:4px;">(${archEsc(childCode)})</span>
                                     </div>
                                     <div style="font-size:0.8em; color:#475569; margin-top:2px;">
                                         <span style="background:#e0f2fe; color:#0369a1; padding:2px 6px; border-radius:4px; font-weight:700;">
@@ -539,7 +598,7 @@ async function openArchiveTreeModal(archiveId) {
             }
 
             treeRootsHtml += `
-                <div class="tree-root-item" data-code="${rootCode.toLowerCase()}" data-name="${displayTitle.toLowerCase()}" style="margin-bottom:16px;">
+                <div class="tree-root-item" data-code="${archEsc(rootCode.toLowerCase())}" data-name="${archEsc(displayTitle.toLowerCase())}" style="margin-bottom:16px;">
                     <div class="tree-root-header" style="background:#f8fafc; border:2px solid #bae6fd; border-radius:10px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 2px 4px rgba(0,0,0,0.04);">
                         <div style="display:flex; align-items:center; gap:10px;">
                             <button class="tree-toggle-btn" onclick="toggleTreeNode(this)" style="background:#e0f2fe; color:#0369a1; border:none; border-radius:6px; padding:6px 10px; font-size:1em; cursor:pointer; font-weight:bold;">
@@ -548,11 +607,11 @@ async function openArchiveTreeModal(archiveId) {
                             <span style="font-size:1.4em;">📦</span>
                             <div>
                                 <div style="font-size:1.1em; font-weight:800; color:#0f172a;">
-                                    ${displayTitle}
-                                    <span style="font-size:0.85em; font-weight:600; color:#64748b; margin-left:6px;">(${rootCode})</span>
+                                    ${archEsc(displayTitle)}
+                                    <span style="font-size:0.85em; font-weight:600; color:#64748b; margin-left:6px;">(${archEsc(rootCode)})</span>
                                 </div>
                                 <div style="font-size:0.85em; color:#0369a1; font-weight:700; margin-top:3px;">
-                                    🎯 План: ${targetQty} бр. | Статус: ${status}
+                                    🎯 План: ${targetQty} бр. | Статус: ${archEsc(status)}
                                 </div>
                             </div>
                         </div>
@@ -586,7 +645,7 @@ async function openArchiveTreeModal(archiveId) {
                     <div>
                         <div style="font-size:1.35em; font-weight:800; color:#0f172a; display:flex; align-items:center; gap:8px;">
                             <span>🌳 Месечен Архив:</span>
-                            <span style="color:#2563eb;">${targetMonth} ${targetYear}</span>
+                            <span style="color:#2563eb;">${archEsc(targetMonth)} ${archEsc(targetYear)}</span>
                             <span style="font-size:0.7em; background:#e0f2fe; color:#0369a1; padding:3px 10px; border-radius:20px; font-weight:800;">BOM ВЛАГАНЕ</span>
                         </div>
                         <div style="font-size:0.85em; color:#64748b; margin-top:4px;">
@@ -594,7 +653,7 @@ async function openArchiveTreeModal(archiveId) {
                         </div>
                     </div>
                     <div style="display:flex; gap:10px; align-items:center;">
-                        <button onclick="downloadArchive(${archiveId})" style="background:#10b981; color:white; border:none; border-radius:8px; padding:9px 16px; font-weight:800; font-size:0.9em; cursor:pointer; display:flex; align-items:center; gap:6px;">
+                        <button onclick="downloadArchive(${Number(archiveId)})" style="background:#10b981; color:white; border:none; border-radius:8px; padding:9px 16px; font-weight:800; font-size:0.9em; cursor:pointer; display:flex; align-items:center; gap:6px;">
                             <i class="fas fa-file-excel"></i> <span>Изтегли Ексел</span>
                         </button>
                         <button onclick="closeArchiveTreeModal()" style="background:#f1f5f9; color:#475569; border:none; border-radius:8px; padding:9px 14px; font-size:1.1em; cursor:pointer; font-weight:bold;">
@@ -752,16 +811,7 @@ async function downloadArchive(archiveId) {
         let nomData = archive.nomenclature || [];
         let itemDiffs = archive.details || {};
 
-        if (planRows.length === 0 || bomData.length === 0 || nomData.length === 0) {
-            const [pRes, bRes, nRes] = await Promise.all([
-                client.from('plan').select('*').eq('Месец', targetMonth).eq('Година', targetYear),
-                client.from('bom').select('*'),
-                client.from('Номенклатура').select('*')
-            ]);
-            if (planRows.length === 0) planRows = pRes.data || [];
-            if (bomData.length === 0) bomData = bRes.data || [];
-            if (nomData.length === 0) nomData = nRes.data || [];
-        }
+        ({ planRows, bomData, nomData } = await loadArchiveFallbackData(targetMonth, targetYear, planRows, bomData, nomData));
 
         let nomMap = {};
         let codeByName = {};

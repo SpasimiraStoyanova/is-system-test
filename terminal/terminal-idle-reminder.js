@@ -212,13 +212,21 @@ async function checkIdleWorkerReminder() {
         let lastFinishedTime = null;
         try {
             const opName = (currentOperator || cleanEmail).trim();
-            const { data: repData } = await client
-                .from('otcheti')
-                .select('"ID Детайл", "Операция", "Дата", "Статус"')
-                .or(`Оператор.eq."${opName.replace(/"/g, '')}",Оператор.eq."${cleanEmail.replace(/"/g, '')}"`)
-                .gte('Дата', startOfTodayIso)
-                .order('Дата', { ascending: false })
-                .limit(100);
+            const opCandidates = Array.from(new Set([opName, cleanEmail].filter(Boolean)));
+            const repResults = await Promise.all(
+                opCandidates.map(opVal =>
+                    client
+                        .from('otcheti')
+                        .select('"ID Детайл", "Операция", "Дата", "Статус"')
+                        .eq('Оператор', opVal)
+                        .gte('Дата', startOfTodayIso)
+                        .order('Дата', { ascending: false })
+                        .limit(100)
+                )
+            );
+            const repData = repResults
+                .flatMap(r => (r && !r.error && Array.isArray(r.data)) ? r.data : [])
+                .sort((a, b) => parseReminderUtcMs(b['Дата']) - parseReminderUtcMs(a['Дата']));
 
             if (repData && repData.length > 0) {
                 const latestStatusByTask = {};

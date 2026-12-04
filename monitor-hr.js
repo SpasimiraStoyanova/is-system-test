@@ -26,6 +26,49 @@ function getTodayString() {
     return `${yyyy}-${mm}-${dd}`;
 }
 
+function escapeHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function normalizeIso(val) {
+    let s = String(val || '').trim();
+    if (!s) return '';
+    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
+        s += 'Z';
+    }
+    return s;
+}
+
+function toLocalDateString(dateVal) {
+    const d = new Date(normalizeIso(dateVal));
+    if (isNaN(d.getTime())) return '';
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
+
+async function fetchAllRows(buildQuery) {
+    const allData = [];
+    const pageSize = 1000;
+    let start = 0;
+    while (true) {
+        const { data, error } = await buildQuery().range(start, start + pageSize - 1);
+        if (error) return { data: allData, error };
+        if (!data || data.length === 0) break;
+        allData.push(...data);
+        if (data.length < pageSize) break;
+        start += pageSize;
+    }
+    return { data: allData, error: null };
+}
+
 let firstLoad = true;
 
 async function loadData() {
@@ -36,24 +79,26 @@ async function loadData() {
 
     try {
         const datePicker = document.getElementById('date-picker');
-        const selectedDateStr = datePicker ? datePicker.value : getTodayString();
-        
-        let nextDay = new Date(selectedDateStr);
-        nextDay.setDate(nextDay.getDate() + 1);
-        const nextDayStr = nextDay.toISOString().split('T')[0];
+        const selectedDateStr = (datePicker && datePicker.value) ? datePicker.value : getTodayString();
+        const [y, m, d] = selectedDateStr.split('-').map(Number);
+        const startLocal = new Date(y, m - 1, d, 0, 0, 0, 0);
+        const endLocal = new Date(y, m - 1, d + 1, 0, 0, 0, 0);
+        const startUtcIso = startLocal.toISOString();
+        const endUtcIso = endLocal.toISOString();
 
         const [chekiraniyaRes, otchetiRes, accessRes] = await Promise.all([
-            client.from('chekiraniya').select('*').gte('Време', selectedDateStr + 'T00:00:00').lt('Време', nextDayStr + 'T00:00:00').order('Време', { ascending: false }),
-            client.from('otcheti').select('*').gte('Дата', selectedDateStr + 'T00:00:00').lt('Дата', nextDayStr + 'T00:00:00').order('Дата', { ascending: false }),
-            client.from('personal').select('Имейл, Име')
+            fetchAllRows(() => client.from('chekiraniya').select('*').gte('Време', startUtcIso).lt('Време', endUtcIso).order('Време', { ascending: false })),
+            fetchAllRows(() => client.from('otcheti').select('*').gte('Дата', startUtcIso).lt('Дата', endUtcIso).order('Дата', { ascending: false })),
+            fetchAllRows(() => client.from('personal').select('Имейл, Име'))
         ]);
 
         if (chekiraniyaRes.error) throw chekiraniyaRes.error;
         if (otchetiRes.error) throw otchetiRes.error;
+        if (accessRes.error) throw accessRes.error;
 
-        const chekiraniyaData = chekiraniyaRes.data || [];
-        const otchetiData = otchetiRes.data || [];
-        const accessData = accessRes && accessRes.data ? accessRes.data : [];
+        const chekiraniyaData = (chekiraniyaRes.data || []).filter(row => toLocalDateString(row['Време']) === selectedDateStr);
+        const otchetiData = (otchetiRes.data || []).filter(row => toLocalDateString(row['Дата']) === selectedDateStr);
+        const accessData = accessRes.data || [];
         
         let emailToName = {};
         accessData.forEach(row => {
@@ -91,10 +136,11 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     let checkedInUsers = [];
     for (let name in latestCheckins) {
         let row = latestCheckins[name];
-        if (row['Действие'] === 'Влизане') {
+        const action = String(row['Действие'] || '').trim();
+        if (action === 'Влизане') {
             checkedInUsers.push({
                 name: name,
-                time: new Date(row['Време']).toLocaleTimeString('bg-BG')
+                time: new Date(normalizeIso(row['Време'])).toLocaleTimeString('bg-BG')
             });
         }
     }
@@ -113,21 +159,23 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         let name = String(row['Име'] || mappedName || row['Имейл'] || '').trim();
         if (!name) return;
         
-        let t = new Date(row['Време']).getTime();
+        let t = new Date(normalizeIso(row['Време'])).getTime();
+        if (isNaN(t)) return;
         if (!userShifts[name]) {
             userShifts[name] = { firstIn: Infinity, lastOut: -Infinity };
         }
-        if (row['Действие'] === 'Влизане') {
+        const action = String(row['Действие'] || '').trim();
+        if (action === 'Влизане') {
             if (t < userShifts[name].firstIn) userShifts[name].firstIn = t;
-        } else if (row['Действие'].includes('излизане') || row['Действие'] === 'Излизане') {
+        } else if (action.toLowerCase().includes('излизане')) {
             if (t > userShifts[name].lastOut) userShifts[name].lastOut = t;
         }
     });
     checkedInUsers.forEach(u => {
         htmlCheckedIn += `
             <div class="person-card active">
-                <div class="person-name">${u.name}</div>
-                <div class="person-time">Влязъл в: ${u.time}</div>
+                <div class="person-name">${escapeHtml(u.name)}</div>
+                <div class="person-time">Влязъл в: ${escapeHtml(u.time)}</div>
             </div>
         `;
     });
@@ -137,6 +185,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     // Find all otcheti with Status == 'Започната'
     let activeTasks = [];
     let latestStatusPerTask = {};
+    let closedExcessTasks = new Set();
 
     otchetiData.forEach(row => {
         if (isSystemReportRow(row)) return;
@@ -146,16 +195,23 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         let plan = String(row['ID План'] || '').trim();
         let detail = String(row['ID Детайл'] || '').trim();
         let op = String(row['Операция'] || '').trim();
+        let status = String(row['Статус'] || '').trim();
         
-        let taskKey = `${name}_${plan}_${detail}_${op}`;
+        let rawPIds = plan.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+        let opDetailKey = `${name.toLowerCase()}___${detail.toLowerCase()}___${op.toLowerCase()}`;
+        let taskKey = `${name.toLowerCase()}___${plan.toLowerCase()}___${detail.toLowerCase()}___${op.toLowerCase()}`;
         
+        if (status !== 'Започната' && (rawPIds.includes('СВРЪХПРОИЗВОДСТВО') || rawPIds.includes('ДООТЧИТАНЕ_ДЕФИЦИТ'))) {
+            closedExcessTasks.add(opDetailKey);
+        }
+
         if (!latestStatusPerTask[taskKey]) {
-            latestStatusPerTask[taskKey] = row['Статус'];
+            latestStatusPerTask[taskKey] = status;
             
-            if (row['Статус'] === 'Започната') {
-                let startTime = new Date(row['Време Старт'] || row['Дата']);
+            if (status === 'Започната' && !closedExcessTasks.has(opDetailKey)) {
+                let startTime = new Date(normalizeIso(row['Време Старт'] || row['Дата']));
                 let now = new Date();
-                let diffMins = Math.floor((now - startTime) / 60000);
+                let diffMins = !isNaN(startTime.getTime()) ? Math.max(0, Math.floor((now - startTime) / 60000)) : 0;
                 
                 let timeStr = diffMins > 60 
                     ? `${Math.floor(diffMins/60)} ч. ${diffMins%60} мин.` 
@@ -188,16 +244,16 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
             let borderTop = index > 0 ? 'border-top: 1px solid rgba(255,255,255,0.1); padding-top: 6px; margin-top: 6px;' : 'margin-top: 4px;';
             tasksHtml += `
                 <div style="${borderTop}">
-                    <div class="task-detail" style="font-size:0.95em; color:#f8fafc; font-weight:600;">${t.detail || '-'}</div>
-                    <div class="task-op" style="font-size:0.85em; color:#cbd5e1; margin: 2px 0;">Оп: ${t.op || '-'}</div>
-                    <div class="task-time" style="font-size:0.8em; color:#f59e0b; font-weight:600;">⏳ Работи от: ${t.time}</div>
+                    <div class="task-detail" style="font-size:0.95em; color:#f8fafc; font-weight:600;">${escapeHtml(t.detail || '-')}</div>
+                    <div class="task-op" style="font-size:0.85em; color:#cbd5e1; margin: 2px 0;">Оп: ${escapeHtml(t.op || '-')}</div>
+                    <div class="task-time" style="font-size:0.8em; color:#f59e0b; font-weight:600;">⏳ Работи от: ${escapeHtml(t.time)}</div>
                 </div>
             `;
         });
         
         htmlActiveTasks += `
             <div class="task-card" style="min-width:180px; flex: 1 1 200px; padding: 10px; background:#1e293b; border:1px solid #475569; border-radius:6px;">
-                <div class="task-operator" style="font-weight:900; font-size:1.05em; color:#38bdf8; margin-bottom:5px;">👤 ${operator}</div>
+                <div class="task-operator" style="font-weight:900; font-size:1.05em; color:#38bdf8; margin-bottom:5px;">👤 ${escapeHtml(operator)}</div>
                 ${tasksHtml}
             </div>
         `;
@@ -223,13 +279,6 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
                 userProduction[name][key].qty += qty;
                 
                 if (row['Време Старт'] && row['Дата']) {
-                    const normalizeIso = (val) => {
-                        let s = String(val || '').trim();
-                        if (s.includes('T') && !s.endsWith('Z') && !s.includes('+') && !s.slice(-6).includes('-')) {
-                            s += 'Z';
-                        }
-                        return s;
-                    };
                     let start = new Date(normalizeIso(row['Време Старт'])).getTime();
                     let end = new Date(normalizeIso(row['Дата'])).getTime();
                     
@@ -266,7 +315,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
 
             itemsHtml += `
                 <div style="display: flex; justify-content: space-between; font-size: 0.95em; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
-                    <span style="color: #cbd5e1;">✓ ${taskKey}${timeStr}</span>
+                    <span style="color: #cbd5e1;">✓ ${escapeHtml(taskKey)}${timeStr}</span>
                     <strong style="color: #10b981;">${data.qty} бр.</strong>
                 </div>`;
         }
@@ -290,7 +339,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         htmlCompleted += `
             <div style="background: rgba(255,255,255,0.05); padding: 12px; border-radius: 6px; margin-bottom: 10px; border-left: 4px solid #10b981; box-shadow: 0 2px 4px rgba(0,0,0,0.2);">
                 <div style="margin-bottom: 8px;">
-                    <div style="font-weight: 900; font-size: 1.1em; color: #f8fafc; text-transform: uppercase;">👤 ${name}</div>
+                    <div style="font-weight: 900; font-size: 1.1em; color: #f8fafc; text-transform: uppercase;">👤 ${escapeHtml(name)}</div>
                     ${efficiencyHtml}
                 </div>
                 ${itemsHtml}

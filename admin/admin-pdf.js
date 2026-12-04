@@ -1,13 +1,33 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
 
 async function processPDF(event) {
+    if (window.isViewerMode && window.isViewerMode()) {
+        if (event && event.target) event.target.value = '';
+        return window.showViewerReadOnlyAlert();
+    }
     const file = event.target.files[0]; if (!file) return; event.target.value = ''; 
     const { value: formValues } = await Swal.fire({ title: 'Детайли за плана', html: '<label style="display:block; text-align:left; font-size:14px; margin-bottom:5px;">Месец на плана:</label><input id="swal-month" class="swal2-input" value="Юни"><label style="display:block; text-align:left; font-size:14px; margin-top:15px; margin-bottom:5px;">Година:</label><input id="swal-year" type="number" class="swal2-input" value="2026">', focusConfirm: false, showCancelButton: true, confirmButtonText: 'Продължи', cancelButtonText: 'Отказ', preConfirm: () => [document.getElementById('swal-month').value.trim(), document.getElementById('swal-year').value.trim()] });
     if (!formValues) return; const [targetMonth, targetYear] = [formValues[0], parseInt(formValues[1])];
     Swal.fire({ title: 'Прецизно сканиране...', text: 'Сверяване с Номенклатура и изолиране на колоните...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
     try {
-        const { data: nomData, error: nomErr } = await client.from('Номенклатура').select('*'); if (nomErr) throw nomErr;
+        let nomData = [];
+        if (typeof window.fetchAllAdminRows === 'function') {
+            const { data, error: nomErr } = await window.fetchAllAdminRows('Номенклатура', '*');
+            if (nomErr) throw nomErr;
+            nomData = data || [];
+        } else {
+            let start = 0;
+            const step = 1000;
+            while (true) {
+                const { data, error: nomErr } = await client.from('Номенклатура').select('*').range(start, start + step - 1);
+                if (nomErr) throw nomErr;
+                if (!data || data.length === 0) break;
+                nomData = nomData.concat(data);
+                if (data.length < step) break;
+                start += step;
+            }
+        }
         let nomSet = new Set(); if (nomData) { nomData.forEach(n => { if (n['ID Детайл']) nomSet.add(String(n['ID Детайл']).trim().toUpperCase()); if (n['Вътрешно име']) nomSet.add(String(n['Вътрешно име']).trim().toUpperCase()); }); }
         const arrayBuffer = await file.arrayBuffer(); const pdf = await pdfjsLib.getDocument({data: arrayBuffer}).promise; let extractedPlan = []; 
         
@@ -64,11 +84,16 @@ async function processPDF(event) {
         
         let summaryHtml = `<div style="max-height: 350px; overflow-y: auto; text-align: left; font-size: 14px; border: 1px solid #cbd5e1; padding: 12px; border-radius: 8px; background:#f8fafc;"><ol style="margin:0; padding-left:20px;">`;
         let hasWarnings = false;
+        const esc = (typeof window.escapeHtml === 'function')
+            ? window.escapeHtml
+            : (s) => (s === undefined || s === null) ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 
         extractedPlan.forEach(p => {
-            let phantomNote = p._isPhantom ? ` <span style="font-size:0.82em; color:#0284c7; font-weight:bold;">(🔗 Автоматичен заден капак за ${p._forResolver})</span>` : '';
-            if (p._existsInNom) { summaryHtml += `<li style="margin-bottom: 6px; padding-bottom:4px; border-bottom:1px dashed #e2e8f0;"><b style="color: #16a34a; font-size:1.1em;">${p['Целево количество']} бр.</b> — <span style="font-family:monospace; font-weight:bold; color:#1e3a8a;">${p['Вътрешно име']}</span>${phantomNote}</li>`; } 
-            else { hasWarnings = true; summaryHtml += `<li style="margin-bottom: 6px; padding-bottom:4px; border-bottom:1px dashed #e2e8f0; background-color: #fef2f2; padding: 6px; border-radius: 6px; border-left: 4px solid #dc2626;"><b style="color: #dc2626; font-size:1.1em;">${p['Целево количество']} бр.</b> — <span style="font-family:monospace; font-weight:bold; color:#dc2626;">${p['Вътрешно име']}</span><br><span style="color:#991b1b; font-size:0.85em; font-weight:bold;">⚠️ Внимание: Този детайл липсва в Номенклатурата!</span></li>`; }
+            const safeName = esc(p['Вътрешно име']);
+            const safeQty = esc(p['Целево количество']);
+            let phantomNote = p._isPhantom ? ` <span style="font-size:0.82em; color:#0284c7; font-weight:bold;">(🔗 Автоматичен заден капак за ${esc(p._forResolver)})</span>` : '';
+            if (p._existsInNom) { summaryHtml += `<li style="margin-bottom: 6px; padding-bottom:4px; border-bottom:1px dashed #e2e8f0;"><b style="color: #16a34a; font-size:1.1em;">${safeQty} бр.</b> — <span style="font-family:monospace; font-weight:bold; color:#1e3a8a;">${safeName}</span>${phantomNote}</li>`; } 
+            else { hasWarnings = true; summaryHtml += `<li style="margin-bottom: 6px; padding-bottom:4px; border-bottom:1px dashed #e2e8f0; background-color: #fef2f2; padding: 6px; border-radius: 6px; border-left: 4px solid #dc2626;"><b style="color: #dc2626; font-size:1.1em;">${safeQty} бр.</b> — <span style="font-family:monospace; font-weight:bold; color:#dc2626;">${safeName}</span><br><span style="color:#991b1b; font-size:0.85em; font-weight:bold;">⚠️ Внимание: Този детайл липсва в Номенклатурата!</span></li>`; }
             delete p._existsInNom;
             delete p._isPhantom;
             delete p._forResolver; 
@@ -90,12 +115,13 @@ async function processPDF(event) {
                     skladDataRes = await window.computeSkladData();
                 }
                 if (skladDataRes) {
-                    await client.from('plan_snapshots').insert([{
+                    const { error: snapErr } = await client.from('plan_snapshots').insert([{
                         plan_name: targetMonth,
                         plan_year: targetYear,
                         snapshot_type: 'start',
                         inventory_data: skladDataRes
                     }]);
+                    if (snapErr) throw snapErr;
                 }
             } catch (snapErr) {
                 console.error("Грешка при запазване на начален snapshot:", snapErr);

@@ -74,6 +74,16 @@ document.addEventListener('click', function() {
     document.querySelectorAll('.vsm-tooltip').forEach(t => t.style.display = 'none');
 });
 
+function escapeHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 async function fetchAll(table, orderCol) {
     let allData = [];
     let from = 0;
@@ -82,12 +92,13 @@ async function fetchAll(table, orderCol) {
         let query = client.from(table).select('*').range(from, from + step - 1);
         if (orderCol) query = query.order(orderCol, {ascending: true});
         let { data, error } = await query;
-        if (error || !data || data.length === 0) break;
+        if (error) return { data: allData, error };
+        if (!data || data.length === 0) break;
         allData = allData.concat(data);
         if (data.length < step) break;
         from += step;
     }
-    return { data: allData };
+    return { data: allData, error: null };
 }
 
 // --- DATA FETCHING ---
@@ -106,7 +117,9 @@ async function initialFetch() {
             fetchAll('Номенклатура')
         ]);
 
-        if (bomRes.error) throw bomRes.error;
+        if (bomRes.error || routesRes.error || nomRes.error) {
+            throw (bomRes.error || routesRes.error || nomRes.error);
+        }
 
         staticCache.bomData = bomRes.data || [];
         
@@ -142,8 +155,6 @@ async function initialFetch() {
 }
 
 async function fetchDynamicData() {
-    let plansQuery = client.from('plan').select('*').in('Статус', ['Активен', 'Завършен', 'Опакован']);
-    
     const [plansRes, reportsRes, skladRes, invRes] = await Promise.all([
         fetchAll('plan'),
         fetchAll('otcheti', 'id'),
@@ -151,8 +162,12 @@ async function fetchDynamicData() {
         fetchAll('inventory')
     ]);
 
+    if (plansRes.error || reportsRes.error || skladRes.error || invRes.error) {
+        throw (plansRes.error || reportsRes.error || skladRes.error || invRes.error);
+    }
+
     let activePlans = (plansRes.data || []).filter(p => ['Активен', 'Завършен', 'Опакован'].includes(p['Статус']));
-    let realReports = (reportsRes.data || []).filter(r => r['Оператор'] !== '💉 СИСТЕМА (Виртуална компенсация)');
+    let realReports = (reportsRes.data || []).filter(r => r['Оператор'] !== '💉 СИСТЕМА (Виртуална компенсация)' && !String(r['ID План'] || '').startsWith('PROBA_'));
     
     let invData = invRes.data || [];
     let invGpData = invData.filter(r => String(r['Операция']).trim().toLowerCase() === 'готов продукт');
@@ -193,7 +208,7 @@ async function loadData() {
         Object.values(masterData).forEach(nodeList => {
             nodeList.forEach(node => {
                 if (!pMap[node.id]) { // Is root node
-                    let allOpsDone = node.operations && node.operations.length > 0 && node.operations.every(o => o.state === 'green' || o.completed >= node.planQty);
+                    let allOpsDone = node.planQty > 0 && node.operations && node.operations.length > 0 && node.operations.every(o => o.state === 'green' || o.completed >= node.planQty);
                     if (allOpsDone && node.activePlanDbIds && node.activePlanDbIds.length > 0) {
                         plansToComplete.push(...node.activePlanDbIds);
                     }
@@ -228,12 +243,12 @@ function buildBOMTree(plansData, skladData) {
     plansData.forEach(p => { 
         planMap[p.id] = p; 
         
-        let originalPlanCode = String(p['Вътрешно име']).trim();
+        let originalPlanCode = String(p['Вътрешно име'] || '').trim();
         let actualBomName = originalPlanCode;
         let displayName = originalPlanCode;
         let targetQty = parseFloat(p['Целево количество']) || 0;
 
-        let translated = staticCache.nomData.find(n => String(n['Вътрешно име']).trim() === originalPlanCode);
+        let translated = staticCache.nomData.find(n => String(n['Вътрешно име'] || '').trim().toLowerCase() === originalPlanCode.toLowerCase());
         if (translated && translated['ID Детайл']) {
             actualBomName = String(translated['ID Детайл']).trim();
             if (originalPlanCode.toUpperCase() === actualBomName.toUpperCase()) {
@@ -304,8 +319,9 @@ function buildBOMTree(plansData, skladData) {
         }
 
         mergedNodes[mergedId].planQty += (parseFloat(row.plan_qty) || 0);
-        if (!mergedNodes[mergedId].planDbIds.includes(row.plan_id)) {
-            mergedNodes[mergedId].planDbIds.push(row.plan_id);
+        const planIdStr = String(row.plan_id);
+        if (!mergedNodes[mergedId].planDbIds.includes(planIdStr)) {
+            mergedNodes[mergedId].planDbIds.push(planIdStr);
         }
         if (pMonthStr && !mergedNodes[mergedId].planDbIds.includes(pMonthStr)) {
             mergedNodes[mergedId].planDbIds.push(pMonthStr);
@@ -328,16 +344,6 @@ function buildBOMTree(plansData, skladData) {
 }
 
 function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connections, plansData, invGpData, invWipData) {
-    let planNameToId = {};
-    if (plansData) {
-        plansData.forEach(p => {
-            if (p['Вътрешно име']) planNameToId[String(p['Вътрешно име']).trim()] = String(p.id);
-            let m = (p['Месец'] && p['Година']) ? `${p['Месец']} ${p['Година']}` : '';
-            if (m) planNameToId[m] = String(p.id);
-            planNameToId[String(p.id)] = String(p.id);
-        });
-    }
-
     let completedOps = {};
     let opStatusMap = {}; 
     let manualOps = {};
@@ -352,14 +358,19 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
 
     // Изваждаме опакованите (неизпратени) бройки на планове, които НЕ са в plansData (напр. '📦 Опакован'),
     // за да не се броят като свободна наличност за нови активни планове
-    const activePlanIdSet = new Set((plansData || []).map(p => String(p.id).trim()));
+    const activePlanKeySet = new Set();
+    (plansData || []).forEach(p => {
+        activePlanKeySet.add(String(p.id).trim());
+        if (p['Месец'] && p['Година']) activePlanKeySet.add(`${p['Месец']} ${p['Година']}`);
+        if (p['Вътрешно име']) activePlanKeySet.add(String(p['Вътрешно име']).trim());
+    });
     (reportsData || []).forEach(r => {
         if (String(r['Статус'] || '').trim() !== 'Отчетено') return;
         let op = String(r['Операция'] || '').trim().toLowerCase();
         if (!op.startsWith('опаковане')) return;
-        let rawPId = String(r['ID План'] || '').trim();
-        let mappedPId = planNameToId[rawPId] || rawPId;
-        if (!mappedPId || !activePlanIdSet.has(mappedPId)) {
+        let rawPIds = String(r['ID План'] || '').split(',').map(s => s.trim()).filter(Boolean);
+        let isKnownActive = rawPIds.some(pid => activePlanKeySet.has(pid));
+        if (!isKnownActive) {
             let code = String(r['ID Детайл'] || '').trim().toLowerCase();
             let qty = parseFloat(r['Количество']) || 0;
             if (code && qty > 0 && invGpMap[code] !== undefined) {
@@ -382,7 +393,12 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
     // Use Дата (event timestamp) with UTC normalization instead of Време Старт (which is identical on start and finish/scrap rows)
     let sortedReports = reportsData.map(r => {
         let tsStr = r['Дата'] || r['Време Старт'];
-        if (tsStr && typeof tsStr === 'string' && !tsStr.endsWith('Z') && !tsStr.includes('+')) tsStr += 'Z';
+        if (tsStr && typeof tsStr === 'string') {
+            tsStr = tsStr.trim();
+            if (tsStr.includes('T') && !tsStr.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(tsStr)) {
+                tsStr += 'Z';
+            }
+        }
         r._ts = tsStr ? new Date(tsStr).getTime() : 0;
         return r;
     }).sort((a, b) => (a._ts - b._ts) || ((a.id || 0) - (b.id || 0)));
@@ -393,7 +409,7 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
     let grossCompletedOps = {};
 
     let allCombinedReports = sortedReports;
-    let packagedQty = {}; // [NEW] Track packaged items
+    let packagedReportsByCode = {}; // [NEW] Track packaged items
 
     function pushStatusEvent(opKey, report) {
         if (!statusEventsByOp[opKey]) statusEventsByOp[opKey] = [];
@@ -407,7 +423,7 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
             let e = eventsForOp[i];
             let rawPIds = String(e['ID План'] || '').split(',').map(s => s.trim()).filter(s => s);
             let oper = String(e['Оператор'] || '').trim().toLowerCase();
-            let matchesPlan = (rawPIds.length === 0 || rawPIds.some(pid => planDbIds.includes(pid)));
+            let matchesPlan = (rawPIds.length === 0 || rawPIds.some(pid => planDbIds.some(id => String(id) === pid)));
             let isClosingExcess = (e['Статус'] !== 'Започната' && oper && activeOperators.has(oper) && (rawPIds.includes('СВРЪХПРОИЗВОДСТВО') || rawPIds.includes('ДООТЧИТАНЕ_ДЕФИЦИТ')));
             if (matchesPlan || isClosingExcess) {
                 latestStatus = e['Статус'] === 'Отчетено' ? 'Отчетено' : e['Статус'];
@@ -427,11 +443,10 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
         let key = code + '_' + String(r['Операция']).trim().toLowerCase();
         let qty = parseFloat(r['Количество']) || 0;
         
-        if (op.startsWith('опаковане - кашон') && r['Статус'] === 'Отчетено') {
-            let rawPId = String(r['ID План'] || '').trim();
-            let pId = planNameToId[rawPId] || rawPId;
-            let packKey = pId ? (code + '_' + pId) : code;
-            packagedQty[packKey] = (packagedQty[packKey] || 0) + qty;
+        if (op.startsWith('опаковане') && r['Статус'] === 'Отчетено') {
+            let rawPIds = String(r['ID План'] || '').split(',').map(s => s.trim()).filter(Boolean);
+            if (!packagedReportsByCode[code]) packagedReportsByCode[code] = [];
+            packagedReportsByCode[code].push({ rawPIds, qty });
         }
         
         if (r['Статус'] === 'Брак') {
@@ -509,7 +524,10 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
     let getMultiplier = (childCode, parentCode) => {
         let pNameLower = parentCode.toLowerCase();
         let cNameLower = childCode.toLowerCase();
-        let bomLines = staticCache.bomData.filter(b => String(b['ID Компонент']).trim().toLowerCase() === cNameLower && String(b['ID Детайл']).trim().toLowerCase() === pNameLower);
+        let bomLines = staticCache.bomData.filter(b => {
+            let pKey = b['ID Родител'] || b['ID Детайл'];
+            return String(b['ID Компонент']).trim().toLowerCase() === cNameLower && String(pKey || '').trim().toLowerCase() === pNameLower;
+        });
         let m = 0;
         bomLines.forEach(bl => m += (parseFloat(bl['Количество']) || 1));
         return m || 1;
@@ -553,7 +571,7 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
                 opScrapEvents.forEach(e => {
                     if (String(e['ID Детайл']).trim().toLowerCase() === code.toLowerCase() && String(e['Операция'] || '').trim().toLowerCase() === opName.toLowerCase()) {
                         let rawPIds = String(e['ID План'] || '').split(',').map(s=>s.trim()).filter(s=>s);
-                        if (rawPIds.length === 0 || rawPIds.some(pid => n.planDbIds.includes(pid))) {
+                        if (rawPIds.length === 0 || rawPIds.some(pid => n.planDbIds.some(id => String(id) === pid))) {
                             opScrap += (parseFloat(e['Количество']) || 0);
                         }
                     }
@@ -565,14 +583,15 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
                 if (idx === 0) finalDoneQtyForChildren = doneQty;
             });
         } else {
-            let globalWarehouse = n.warehouseQty + (completedOps[code + '_възстановен'] || 0);
-            let usedSoFar = alreadyAllocatedWarehouse[code] || 0;
+            let codeLower = code.toLowerCase();
+            let globalWarehouse = n.warehouseQty + (completedOps[codeLower + '_възстановен'] || 0);
+            let usedSoFar = alreadyAllocatedWarehouse[codeLower] || 0;
             let availableForThisNode = Math.max(0, globalWarehouse - usedSoFar);
             
             let allocatedFromWh = isLastNode ? availableForThisNode : Math.min(deficit, availableForThisNode);
             let doneQty = n.consumedByParents + allocatedFromWh;
             
-            alreadyAllocatedWarehouse[code] = usedSoFar + allocatedFromWh;
+            alreadyAllocatedWarehouse[codeLower] = usedSoFar + allocatedFromWh;
             
             n.operations.push({ 
                 name: doneQty >= n.planQty ? 'Готов (Склад)' : 'Чакащ (Доставка)', 
@@ -597,7 +616,7 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
         componentScrapEvents.forEach(e => {
             if (String(e['ID Детайл']).trim().toLowerCase() === n.code.toLowerCase()) {
                 let rawPIds = String(e['ID План'] || '').split(',').map(s=>s.trim()).filter(s=>s);
-                if (rawPIds.length > 0 && rawPIds.some(pid => n.planDbIds.includes(pid))) {
+                if (rawPIds.length > 0 && rawPIds.some(pid => n.planDbIds.some(id => String(id) === pid))) {
                     nodeScrap += (parseFloat(e['Количество']) || 0);
                 }
             }
@@ -606,7 +625,17 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
 
         let typeStr = (n.partType + " " + n.code).toLowerCase().replace(/[\s\.\-\_]+/g, '');
         
-        n.packagedQty = packagedQty[n.code.toLowerCase() + '_' + n.planId] || packagedQty[n.code.toLowerCase()] || 0;
+        let codeLower = n.code.toLowerCase();
+        let planMatchedPack = 0;
+        let fallbackPack = 0;
+        (packagedReportsByCode[codeLower] || []).forEach(pr => {
+            if (pr.rawPIds.length === 0) {
+                fallbackPack += pr.qty;
+            } else if (pr.rawPIds.some(pid => n.planDbIds.some(id => String(id) === pid))) {
+                planMatchedPack += pr.qty;
+            }
+        });
+        n.packagedQty = planMatchedPack > 0 ? planMatchedPack : fallbackPack;
         
         let isDirectlyInPlan = explicitPlanItems.has(`${n.planId}___${n.code.toUpperCase()}`);
         let baseCode = n.code.toUpperCase().replace(/#+$/, '').trim();
@@ -650,8 +679,11 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
     spools.forEach(n => {
         let currId = n.id;
         let finalBucket = 'small_others';
+        const visited = new Set([currId]);
         while (parentMap[currId]) {
             currId = parentMap[currId];
+            if (visited.has(currId)) break;
+            visited.add(currId);
             let pNode = mergedNodes[currId];
             if (pNode && pNode.bucket && pNode.bucket !== 'temp_spools') {
                 finalBucket = pNode.bucket;
@@ -831,7 +863,7 @@ function calculateOperationStates(node, children, allNodesMap) {
                     let finalHTML = '';
 
                     for (const [planMonth, nodes] of Object.entries(plans)) {
-                        let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">ПЛАН: ${planMonth}</div>`;
+                        let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">ПЛАН: ${escapeHtml(planMonth)}</div>`;
                         planHTML += `<div class="family-row" style="flex-wrap: wrap;">`;
                         
                         nodes.forEach(n => {
@@ -1054,7 +1086,7 @@ function calculateOperationStates(node, children, allNodesMap) {
                 for (const [planId, lvlData] of Object.entries(groups)) {
                     lvlData.level2 = lvlData.level2.filter(n => !isPacketNode(n));
                     lvlData.level1 = lvlData.level1.filter(n => !isPacketNode(n));
-                    let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">\u041f\u041b\u0410\u041d: ${planId}</div>`;
+                    let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">\u041f\u041b\u0410\u041d: ${escapeHtml(planId)}</div>`;
                     planHTML += `<div class="family-row" style="flex-wrap: wrap; display: flex; flex-direction: row; gap: 40px; margin-bottom: 20px;">`;
                     
                     // Level 2 (Grandchildren) - Left
@@ -1141,7 +1173,7 @@ function calculateOperationStates(node, children, allNodesMap) {
 
                         let packetsHTML = '';
                         for (const [planId, nodes] of Object.entries(packetGroups)) {
-                            let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">\u041f\u041b\u0410\u041d: ${planId}</div>`;
+                            let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">\u041f\u041b\u0410\u041d: ${escapeHtml(planId)}</div>`;
                             planHTML += `<div class="family-row" style="flex-wrap: wrap; display: flex; flex-direction: row; gap: 20px;">`;
                             
                             nodes.forEach(n => {
@@ -1184,8 +1216,9 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
         headerQty = node.warehouseQty || 0; 
     }
     
-    const drawingLinkHTML = (node.drawingUrl && node.drawingUrl.startsWith('http')) 
-        ? `<a href="${node.drawingUrl}" target="_blank" style="text-decoration:none; margin-left:6px;" title="Отвори чертеж">📐</a>` : '';
+    const rawDrawingUrl = String(node.drawingUrl || '').trim();
+    const drawingLinkHTML = /^https?:\/\//i.test(rawDrawingUrl)
+        ? `<a href="${escapeHtml(rawDrawingUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none; margin-left:6px;" title="Отвори чертеж">📐</a>` : '';
         
     const componentScrapHTML = (node.totalScrappedAsComponent && node.totalScrappedAsComponent > 0) ? `<span style="margin-left:8px; color:#ef4444; font-weight:900; font-size:1em;" title="Бракувани като компонент">❌: ${node.totalScrappedAsComponent} бр.</span>` : '';
         
@@ -1205,14 +1238,14 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
             return c > p ? `${p}(+${c - p})${scrapStr}/${p}` : `${c}${scrapStr}/${p}`;
         };
 
-        const formatPast = (op) => `<span class="op-text op-past">${op.name} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
-        const formatFuture = (op) => `<span class="op-text op-future">${op.name} | ${formatQty(0, node.planQty, op.scrapped)}</span>`;
+        const formatPast = (op) => `<span class="op-text op-past">${escapeHtml(op.name)} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
+        const formatFuture = (op) => `<span class="op-text op-future">${escapeHtml(op.name)} | ${formatQty(0, node.planQty, op.scrapped)}</span>`;
         const formatActive = (op) => {
             let colorClass = (op.latestStatus === 'Започната') ? 'active' : 'waiting';
-            return `<span class="op-text op-focus ${colorClass}">${op.name} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
+            return `<span class="op-text op-focus ${colorClass}">${escapeHtml(op.name)} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
         };
-        const formatWaiting = (op) => `<span class="op-text op-focus waiting">${op.name} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
-        const formatFinishedAll = (op) => `<span class="op-text op-finished-all">${op.name} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
+        const formatWaiting = (op) => `<span class="op-text op-focus waiting">${escapeHtml(op.name)} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
+        const formatFinishedAll = (op) => `<span class="op-text op-finished-all">${escapeHtml(op.name)} | ${formatQty(op.completed, node.planQty, op.scrapped)}</span>`;
 
         if (allOpsDone) {
             titleClass = 'title-green';
@@ -1245,7 +1278,7 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
                     visibleOpsHtml += formatWaiting(op);
                 } else if (state === 'future') {
                     if (visibleOpsHtml === '') {
-                        visibleOpsHtml += `<span class="op-text op-future"><span class="arr">➔</span> ${op.name} | 0/${node.planQty}</span>`;
+                        visibleOpsHtml += `<span class="op-text op-future"><span class="arr">➔</span> ${escapeHtml(op.name)} | 0/${node.planQty}</span>`;
                     } else {
                         visibleOpsHtml += ' <span class="arr">➔</span> ' + formatFuture(op);
                     }
@@ -1278,9 +1311,9 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
     }
 
     return `
-        <div class="vsm-node" id="card_${dId}" data-part-type="${node.partType || ''}">
+        <div class="vsm-node" id="card_${dId}" data-part-type="${escapeHtml(node.partType || '')}">
         <div class="vsm-header">
-            <span class="vsm-title ${titleClass}">${rootMarker}${node.displayName}${drawingLinkHTML}${componentScrapHTML}${packageMarker}</span>
+            <span class="vsm-title ${titleClass}">${rootMarker}${escapeHtml(node.displayName)}${drawingLinkHTML}${componentScrapHTML}${packageMarker}</span>
             <span class="vsm-qty">| ${formatHeaderQty(headerQty, node.planQty, headerScrap)}</span>
         </div>
         ${opsHTML !== '' ? opsHTML : ''}
@@ -1292,13 +1325,26 @@ function drawArrows() {
     const svg = document.getElementById('svg-overlay');
     if (!svg) return;
     
-    svg.style.height = document.documentElement.scrollHeight + "px";
-    svg.style.width = document.documentElement.scrollWidth + "px";
+    const wrapper = document.querySelector('.layout-wrapper');
+    const scrollH = wrapper ? Math.max(wrapper.scrollHeight, wrapper.offsetHeight) : document.documentElement.scrollHeight;
+    const scrollW = wrapper ? Math.max(wrapper.scrollWidth, wrapper.offsetWidth) : document.documentElement.scrollWidth;
+    svg.style.height = scrollH + "px";
+    svg.style.width = scrollW + "px";
+    const svgRect = svg.getBoundingClientRect();
     
     let html = `<defs>
         <marker id="arrow" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#475569" /></marker>
         <marker id="arrow-spool" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#f3f3f3" /></marker>
     </defs>`;
+
+    const windowBodies = document.querySelectorAll('.window-body');
+    windowBodies.forEach((wb, i) => {
+        const rect = wb.getBoundingClientRect();
+        const clipX = rect.left - svgRect.left;
+        const clipY = rect.top - svgRect.top;
+        html += `<clipPath id="clip_win_${i}"><rect x="${clipX}" y="${clipY}" width="${rect.width}" height="${rect.height}" /></clipPath>`;
+        wb.dataset.clipId = `clip_win_${i}`;
+    });
     
     globalConnections.forEach(conn => {
         let childDId = domIdMap[conn.from];
@@ -1311,7 +1357,7 @@ function drawArrows() {
         if (cardChild && cardParent) {
             const winChild = cardChild.closest('.window-body');
             const winParent = cardParent.closest('.window-body');
-            if (winChild !== winParent) return;
+            if (!winChild || !winParent || winChild !== winParent) return;
 
             const sourceTitle = cardChild.querySelector('.vsm-title');
             const sourceQty = cardChild.querySelector('.vsm-qty');
@@ -1322,10 +1368,10 @@ function drawArrows() {
                 const rsQty = sourceQty ? sourceQty.getBoundingClientRect() : rsTitle;
                 const rt = targetEl.getBoundingClientRect();
 
-                const startX = rsQty.right + window.scrollX + 4;
-                const startY = rsTitle.top + window.scrollY + (rsTitle.height / 2);
-                const endX = rt.left - 6 + window.scrollX;
-                const endY = rt.top + window.scrollY + (rt.height / 2);
+                const startX = (rsQty.right - svgRect.left) + 4;
+                const startY = (rsTitle.top - svgRect.top) + (rsTitle.height / 2);
+                const endX = (rt.left - svgRect.left) - 6;
+                const endY = (rt.top - svgRect.top) + (rt.height / 2);
                 
                 const cpX = startX + (endX - startX) * 0.4;
                 
@@ -1337,6 +1383,8 @@ function drawArrows() {
                 let isToRotorPacket = toType && toType.trim().toLowerCase().includes("роторен пакет");
                 let isFromPin = fromType && fromType.trim().toLowerCase().includes("щифт");
                 let isToPin = toType && toType.trim().toLowerCase().includes("щифт");
+
+                const clipAttr = winChild.dataset.clipId ? `clip-path="url(#${winChild.dataset.clipId})"` : '';
 
                 if ((isFromSpool && !isToSpool) || (isFromRotorPacket && !isToRotorPacket) || (isFromPin && !isToPin)) {
                     let fromLower = conn.from.toLowerCase();
@@ -1369,12 +1417,14 @@ function drawArrows() {
                     if (shape === 'triangle') targetOffsetY = -22; // По-нагоре
                     if (shape === 'diamond') targetOffsetY = 2;   // По-надолу
                     
+                    html += `<g ${clipAttr}>`;
                     html += renderShape(startX + 8, startY);
                     html += renderShape(endX - 12, endY + targetOffsetY);
+                    html += `</g>`;
                 } else {
                     let strokeColor = "#475569";
                     let markerId = "url(#arrow)";
-                    html += `<path d="M ${startX} ${startY} C ${cpX} ${startY}, ${cpX} ${endY}, ${endX} ${endY}" fill="none" stroke="${strokeColor}" stroke-width="2" stroke-dasharray="3,3" marker-end="${markerId}" />`;
+                    html += `<path ${clipAttr} d="M ${startX} ${startY} C ${cpX} ${startY}, ${cpX} ${endY}, ${endX} ${endY}" fill="none" stroke="${strokeColor}" stroke-width="2" stroke-dasharray="3,3" marker-end="${markerId}" />`;
                 }
             }
         }
@@ -1384,3 +1434,4 @@ function drawArrows() {
 }
 
 window.addEventListener('resize', () => requestAnimationFrame(drawArrows));
+document.addEventListener('scroll', () => requestAnimationFrame(drawArrows), { capture: true, passive: true });

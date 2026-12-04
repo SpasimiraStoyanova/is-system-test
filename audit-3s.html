@@ -487,6 +487,13 @@
           </select>
         </div>
 
+        <div class="form-group" id="areaSelectGroup" style="display: none;">
+          <label class="form-label" for="targetAreaSelect">Избор на обща част / зона:</label>
+          <select id="targetAreaSelect" class="form-select" onchange="onTargetAreaChanged()">
+            <option value="" disabled selected>Изберете зона...</option>
+          </select>
+        </div>
+
         <div class="form-group" id="areaInfoGroup" style="display: none;">
           <div style="background: rgba(56, 189, 248, 0.1); border: 1.5px solid #38bdf8; border-radius: 10px; padding: 11px 14px; color: #e0f2fe; font-size: 0.92em; font-weight: 700; display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 1.2em;">🏢</span>
@@ -613,15 +620,19 @@
       const select = document.getElementById('auditorSelect');
       select.innerHTML = '<option value="" disabled selected>Изберете проверяващ...</option>';
 
-      // Deduplicate by sector so each sector has exactly one auditor in the dropdown
-      let sectorMap = new Map();
+      // Keep all valid auditors (multiple auditors can belong to the same sector)
+      let validAuditors = [];
+      let seenAuditorKeys = new Set();
       state.auditors.forEach(a => {
         let name = a.auditor_name ? a.auditor_name.trim() : '';
         if (!name || name === 'Не е зададен') return;
-        sectorMap.set(a.sector, a);
+        let key = `${a.sector || ''}|||${name.toLowerCase()}`;
+        if (seenAuditorKeys.has(key)) return;
+        seenAuditorKeys.add(key);
+        validAuditors.push(a);
       });
 
-      sectorMap.forEach(a => {
+      validAuditors.forEach(a => {
         let opt = document.createElement('option');
         opt.value = a.id;
         opt.textContent = `${a.auditor_name.trim()} (${a.sector})`;
@@ -653,8 +664,8 @@
       lockAuditForm();
 
       // If exactly 1 auditor is configured, pre-prompt them for PIN
-      if (sectorMap.size === 1) {
-        let onlyAuditor = Array.from(sectorMap.values())[0];
+      if (validAuditors.length === 1) {
+        let onlyAuditor = validAuditors[0];
         select.value = onlyAuditor.id;
         setTimeout(() => {
           promptAndVerifyAuditorPin(onlyAuditor);
@@ -720,9 +731,10 @@
           }
 
           try {
+            const escapePostgrestVal = (v) => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
             let query = client.from('personal').select('Име, Имейл, password');
             if (candidateAuditor.email && candidateAuditor.email.trim()) {
-              query = query.or(`Имейл.eq."${candidateAuditor.email.trim()}",Име.eq."${candidateAuditor.auditor_name.trim()}"`);
+              query = query.or(`Имейл.eq.${escapePostgrestVal(candidateAuditor.email.trim())},Име.eq.${escapePostgrestVal(candidateAuditor.auditor_name.trim())}`);
             } else {
               query = query.eq('Име', candidateAuditor.auditor_name.trim());
             }
@@ -927,7 +939,7 @@
         state.answers = {};
         renderQuestions();
       } catch (err) {
-        container.innerHTML = `<div style="color:#ef4444; padding:15px; text-align:center;">Грешка при зареждане на въпросите: ${err.message}</div>`;
+        container.innerHTML = `<div style="color:#ef4444; padding:15px; text-align:center;">Грешка при зареждане на въпросите: ${escapeHtml(err && err.message ? err.message : err)}</div>`;
       }
     }
 
@@ -937,6 +949,45 @@
       if (areaLabel) {
         areaLabel.innerText = sector ? `Общи части (${sector})` : 'Общи части';
       }
+      try {
+        const { data, error } = await client
+          .from('audit_3s_areas')
+          .select('id, area_name, sector')
+          .eq('sector', sector)
+          .eq('is_active', true)
+          .order('id', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          state.areas = data.filter(a => a.area_name && String(a.area_name).trim() !== '');
+        }
+      } catch (err) {
+        state.areas = [];
+      }
+      populateAreasDropdown(sector);
+    }
+
+    function populateAreasDropdown(sector) {
+      const areaSelectGroup = document.getElementById('areaSelectGroup');
+      const areaInfoGroup = document.getElementById('areaInfoGroup');
+      const select = document.getElementById('targetAreaSelect');
+      if (select) {
+        select.innerHTML = '<option value="" disabled selected>Изберете зона...</option>';
+        (state.areas || []).forEach(a => {
+          const opt = document.createElement('option');
+          opt.value = a.area_name;
+          opt.textContent = a.area_name;
+          select.appendChild(opt);
+        });
+      }
+      if (state.targetType === 'area') {
+        const hasAreas = state.areas && state.areas.length > 0;
+        if (areaSelectGroup) areaSelectGroup.style.display = hasAreas ? 'flex' : 'none';
+        if (areaInfoGroup) areaInfoGroup.style.display = hasAreas ? 'none' : 'flex';
+      }
+    }
+
+    function onTargetAreaChanged() {
+      checkFormValidity();
+      loadPreviousAuditRecommendation();
     }
 
     function getActiveQuestions() {
@@ -958,8 +1009,11 @@
         document.getElementById('btnTypeArea').classList.toggle('active', type === 'area');
 
         document.getElementById('workerSelectGroup').style.display = type === 'worker' ? 'flex' : 'none';
+        const hasAreas = state.areas && state.areas.length > 0;
+        const areaSelectGroup = document.getElementById('areaSelectGroup');
         const areaInfo = document.getElementById('areaInfoGroup');
-        if (areaInfo) areaInfo.style.display = type === 'area' ? 'flex' : 'none';
+        if (areaSelectGroup) areaSelectGroup.style.display = (type === 'area' && hasAreas) ? 'flex' : 'none';
+        if (areaInfo) areaInfo.style.display = (type === 'area' && !hasAreas) ? 'flex' : 'none';
         const areaLabel = document.getElementById('areaSectorLabel');
         if (areaLabel && state.selectedAuditor && state.selectedAuditor.sector) {
           areaLabel.innerText = `Общи части (${state.selectedAuditor.sector})`;
@@ -1008,7 +1062,18 @@
           }
           query = query.eq('target_type', 'worker').eq('target_name', workerName);
         } else {
-          query = query.eq('target_type', 'area').eq('sector', state.selectedAuditor.sector);
+          if (state.areas && state.areas.length > 0) {
+            const aSelect = document.getElementById('targetAreaSelect');
+            const areaName = aSelect ? aSelect.value : '';
+            if (!areaName) {
+              box.style.display = 'none';
+              box.innerHTML = '';
+              return;
+            }
+            query = query.eq('target_type', 'area').eq('sector', state.selectedAuditor.sector).eq('target_name', areaName);
+          } else {
+            query = query.eq('target_type', 'area').eq('sector', state.selectedAuditor.sector);
+          }
         }
 
         const { data, error } = await query;
@@ -1087,7 +1152,7 @@
       if (activeQs.length === 0) {
         container.innerHTML = `
           <div class="card" style="text-align:center; color:#f59e0b; padding:24px;">
-            ⚠️ Все още няма въведени въпроси за ${state.targetType === 'area' ? 'общи части' : 'служители'} в звено <strong>"${state.selectedAuditor ? state.selectedAuditor.sector : ''}"</strong>.<br>
+            ⚠️ Все още няма въведени въпроси за ${state.targetType === 'area' ? 'общи части' : 'служители'} в звено <strong>"${escapeHtml(state.selectedAuditor ? state.selectedAuditor.sector : '')}"</strong>.<br>
             <span style="font-size:0.9em; color:#94a3b8; display:block; margin-top:8px;">
               Можете да ги въведете през Администраторския панел &gt; "3S Одити &amp; Настройки".
             </span>
@@ -1140,7 +1205,7 @@
 
           card.innerHTML = `
             <div class="q-header">
-              <div class="q-title">${q.question_code ? q.question_code + ' ' : ''}${escapeHtml(q.question_title)}</div>
+              <div class="q-title">${q.question_code ? escapeHtml(q.question_code) + ' ' : ''}${escapeHtml(q.question_title)}</div>
               <div class="q-badge ${badgeClass}" id="q-badge-${q.id}">${badgeText}</div>
             </div>
             ${q.question_desc ? `<div class="q-desc">${escapeHtml(q.question_desc)}</div>` : ''}
@@ -1228,7 +1293,12 @@
         let wSelect = document.getElementById('targetWorkerSelect');
         isTargetValid = !!(wSelect && wSelect.value);
       } else {
-        isTargetValid = !!state.selectedAuditor;
+        if (state.areas && state.areas.length > 0) {
+          let aSelect = document.getElementById('targetAreaSelect');
+          isTargetValid = !!(aSelect && aSelect.value);
+        } else {
+          isTargetValid = !!state.selectedAuditor;
+        }
       }
 
       let activeQs = getActiveQuestions();
@@ -1344,9 +1414,15 @@
         return;
       }
 
-      let targetName = state.targetType === 'worker'
-        ? document.getElementById('targetWorkerSelect').value
-        : `Общи части (${state.selectedAuditor.sector})`;
+      let targetName = '';
+      if (state.targetType === 'worker') {
+        targetName = document.getElementById('targetWorkerSelect').value;
+      } else if (state.areas && state.areas.length > 0) {
+        const aSelect = document.getElementById('targetAreaSelect');
+        targetName = aSelect ? aSelect.value : '';
+      } else {
+        targetName = `Общи части (${state.selectedAuditor.sector})`;
+      }
 
       if (!targetName) {
         Swal.fire('Внимание', 'Моля, изберете обект на одита.', 'warning');
@@ -1414,6 +1490,7 @@
 
         // Prepare audit payload
         let auditPayload = {
+          audit_date: getLocalIsoDate(),
           sector: state.selectedAuditor.sector,
           auditor_name: state.selectedAuditor.auditor_name,
           target_type: state.targetType,
@@ -1460,6 +1537,9 @@
       document.getElementById('auditNotesInput').value = '';
       if (state.targetType === 'worker') {
         document.getElementById('targetWorkerSelect').value = '';
+      } else {
+        const aSelect = document.getElementById('targetAreaSelect');
+        if (aSelect) aSelect.value = '';
       }
       renderQuestions();
       checkFormValidity();
@@ -1467,8 +1547,15 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
+    function getLocalIsoDate(d = new Date()) {
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    }
+
     function escapeHtml(str) {
-      if (!str) return '';
+      if (str === undefined || str === null) return '';
       return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

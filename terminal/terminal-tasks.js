@@ -1,3 +1,5 @@
+let globalNomData = [];
+
 function setTaskFilter(filterType) { currentTaskFilter = filterType; document.querySelectorAll('.t-filter-btn').forEach(btn => btn.classList.remove('active')); document.getElementById('filter_' + filterType).classList.add('active'); renderTasks(globalTasks); }
 
 function normalizeStr(str) {
@@ -33,7 +35,7 @@ function isBufferOpMatch(targetOpStr, route) {
 }
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -273,6 +275,7 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
         let cLower = code.toLowerCase();
         let partRoutes = routesByDetail[cLower] || [];
         let finalDoneQtyForChildren = 0;
+        let doneQtyByOpNum = {};
         let deficit = Math.max(0, n.planQty - n.consumedByParents);
 
         if (partRoutes.length > 0) {
@@ -299,6 +302,8 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
                     deficit: Math.max(0, n.planQty - doneQty)
                 });
 
+                let rOpNum = parseInt(route['№ Операция']) || 0;
+                if (rOpNum > 0) doneQtyByOpNum[rOpNum] = doneQty;
                 if (idx === 0) finalDoneQtyForChildren = doneQty;
             });
         } else {
@@ -318,12 +323,32 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
             finalDoneQtyForChildren = doneQty;
         }
 
-        const plannedQtyForChildren = Math.min(n.planQty || 0, finalDoneQtyForChildren);
+        const getChildConsumedQty = (childCode, parentCode) => {
+            let pNameLower = parentCode.toLowerCase();
+            let cNameLower = childCode.toLowerCase();
+            let bomLines = (bomData || []).filter(b => {
+                let pKey = b['ID Родител'] || b['ID Детайл'];
+                return String(b['ID Компонент']).trim().toLowerCase() === cNameLower && String(pKey || '').trim().toLowerCase() === pNameLower;
+            });
+            if (bomLines.length === 0) {
+                return Math.min(n.planQty || 0, finalDoneQtyForChildren);
+            }
+            let totalConsumed = 0;
+            bomLines.forEach(bl => {
+                let mult = parseFloat(bl['Количество']) || 1;
+                let opNum = bl['Влага се на Оп. №'] ? (parseFloat(bl['Влага се на Оп. №']) || 0) : 0;
+                let parentDoneForThisLine = (opNum > 0 && doneQtyByOpNum[opNum] !== undefined)
+                    ? doneQtyByOpNum[opNum]
+                    : finalDoneQtyForChildren;
+                totalConsumed += Math.min(n.planQty || 0, parentDoneForThisLine) * mult;
+            });
+            return totalConsumed;
+        };
+
         (childrenMap[n.id] || []).forEach(childId => {
             let childNode = mergedNodes[childId];
             if (childNode) {
-                let mult = getMultiplier(childNode.code, n.code);
-                childNode.consumedByParents += plannedQtyForChildren * mult;
+                childNode.consumedByParents += getChildConsumedQty(childNode.code, n.code);
             }
         });
     });
@@ -354,12 +379,12 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
 async function changeMachine(isInitial = false) {
     Swal.fire({ title: 'Зареждане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
-        const { data, error } = await client.from('marshruti').select('Машина').limit(100000); if (error) throw error;
+        const { data, error } = await fetchAllRows('marshruti', 'Машина'); if (error) throw error;
         let uniqueMachines = []; if (data) data.forEach(r => { let m = r['Машина']; if (m && m.trim() !== "" && !uniqueMachines.includes(m.trim())) uniqueMachines.push(m.trim()); });
         uniqueMachines.sort(); 
         let checkboxHtml = '<div style="text-align:left; margin-top:15px; max-height: 300px; overflow-y: auto;"><div style="display: flex; gap: 10px; margin-bottom: 15px;"><button type="button" onclick="document.querySelectorAll(\'.machine-cb\').forEach(cb => cb.checked = true)" style="flex:1; padding:10px; background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; border-radius:6px; font-weight:bold;">☑️ Всички</button><button type="button" onclick="document.querySelectorAll(\'.machine-cb\').forEach(cb => cb.checked = false)" style="flex:1; padding:10px; background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; border-radius:6px; font-weight:bold;">☐ Изчисти</button></div>';
         let currentSelections = currentMachine ? currentMachine.split(',') : [];
-        uniqueMachines.forEach(m => { let isChecked = currentSelections.includes(m) ? 'checked' : ''; checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:10px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="machine-cb" value="${m}" ${isChecked} style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700;">${m}</span></label>`; });
+        uniqueMachines.forEach(m => { let isChecked = currentSelections.includes(m) ? 'checked' : ''; let safeM = escapeHtml(m); checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:10px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="machine-cb" value="${safeM}" ${isChecked} style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700;">${safeM}</span></label>`; });
         checkboxHtml += '</div>';
         Swal.close();
         const { isConfirmed } = await Swal.fire({ title: 'Работно място', html: checkboxHtml, showCancelButton: !isInitial, allowOutsideClick: !isInitial, confirmButtonText: 'Потвърди', confirmButtonColor: '#2563eb', preConfirm: () => { let selected = []; document.querySelectorAll('.machine-cb:checked').forEach(cb => selected.push(cb.value)); return selected; } });
@@ -373,8 +398,10 @@ async function changeMachine(isInitial = false) {
             document.getElementById('uiMachineName').innerText = (finalSelection.length > 0) ? finalSelection.join(', ') : "ВСИЧКИ";
             if (typeof syncWorkerMachineToDb === 'function') syncWorkerMachineToDb();
             loadTasks();
+            return true;
         }
-    } catch (err) { Swal.fire('Gрешка', err.message, 'error'); }
+        return false;
+    } catch (err) { Swal.fire('Грешка', err.message, 'error'); return false; }
 }
 
 async function loadTasks(isSilent = false, forceRefresh = false) {
@@ -413,12 +440,12 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
   try {
       const [plansRes, bomRes, routesRes, reportsRes, skladRes, nomRes, bufferRes, invRes, prioRes, activeProbiRes, pendingMatReqRes, silentCheckIn] = await Promise.all([
           fetchAllRows('plan', '*', q => q.in('Статус', ['Активен', 'Завършен', '📦 Опакован'])), fetchAllRows('bom'),
-          fetchAllRows('marshruti'), fetchAllRows('otcheti', '*', null, { col: 'Дата', asc: false }, 2000), 
+          fetchAllRows('marshruti'), fetchAllRows('otcheti', '*', null, { col: 'Дата', asc: false }), 
           fetchAllRows('sklad'), fetchAllRows('Номенклатура'),
           fetchAllRows('sklad_bufferi'),
           fetchAllRows('inventory'),
           fetchAllRows('task_priorities', '*').catch(() => ({ data: [] })),
-          client.from('probi').select('*').eq('status', 'В производство').then(r => r).catch(() => ({ data: [] })),
+          client.from('probi').select('*').eq('status', 'В производство').then(r => r).catch(err => ({ data: [], error: err })),
           client.from('material_requests').select('*').eq('status', 'Чакаща').order('created_at', { ascending: false }).then(r => r).catch(() => ({ data: [] })),
           checkInPromise || Promise.resolve(true)
       ]);
@@ -482,19 +509,27 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       routesRes.data.forEach(r => { let code = normalizeStr(r['Код на детайла']); if(!globalRoutesByDetail[code]) globalRoutesByDetail[code] = []; globalRoutesByDetail[code].push(r); });
       Object.keys(globalRoutesByDetail).forEach(code => globalRoutesByDetail[code].sort((a, b) => parseInt(a['№ Операция']) - parseInt(b['№ Операция'])));
 
-      let takenOps = {}; 
+      let takenPlanOps = {};
+      let takenBufferOps = {};
+      let takenProbaOps = {};
       let activeDangling = [];
+      const curOpTrimmed = String(currentOperator || '').trim();
       reportsRes.data.forEach(r => {
           let code = normalizeStr(r['ID Детайл']);
           let op = normalizeStr(r['Операция']);
-          let key = code + '_' + op; 
+          let rowPlanId = (r['ID План'] !== null && r['ID План'] !== undefined) ? String(r['ID План']).trim() : '';
+          let isProbaRow = rowPlanId.startsWith('PROBA_');
+          let isBufferRow = !isProbaRow && (!rowPlanId || rowPlanId.toLowerCase() === 'null' || rowPlanId === 'БУФЕРИ');
+          let key = code + '_' + op;
+          let mapRef = isProbaRow ? takenProbaOps : (isBufferRow ? takenBufferOps : takenPlanOps);
+          let mapKey = isProbaRow ? (rowPlanId + '___' + key) : key;
           
           if (r['Статус'] === 'Брак' || r['Статус'] === 'Отчетено' || r['Статус'] === 'Прекъсната' || r['Статус'] === 'Авто-приключена' || r['Статус'] === 'Авто приключена') {
-              if (String(r['Оператор']).trim() === currentOperator.trim() && takenOps[key] === undefined) takenOps[key] = { isTaken: false };
+              if (String(r['Оператор'] || '').trim() === curOpTrimmed && mapRef[mapKey] === undefined) mapRef[mapKey] = { isTaken: false };
           }
           else if (r['Статус'] === 'Започната') {
-              if (String(r['Оператор']).trim() === currentOperator.trim() && takenOps[key] === undefined) {
-                  takenOps[key] = { isTaken: true, planId: (r['ID План'] !== null && r['ID План'] !== undefined ? String(r['ID План']).trim() : ''), isBuffer: (!r['ID План'] || String(r['ID План']).trim() === '' || String(r['ID План']).toLowerCase() === 'null'), isProba: String(r['ID План'] || '').startsWith('PROBA_'), startTime: (r['Време Старт'] || r['Дата'] || new Date().toISOString()) };
+              if (String(r['Оператор'] || '').trim() === curOpTrimmed && mapRef[mapKey] === undefined) {
+                  mapRef[mapKey] = { isTaken: true, planId: rowPlanId, isBuffer: isBufferRow, isProba: isProbaRow, startTime: (r['Време Старт'] || r['Дата'] || new Date().toISOString()) };
                   activeDangling.push(r);
               }
           }
@@ -681,8 +716,13 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
               let op = normalizeStr(r['\u041e\u043f\u0435\u0440\u0430\u0446\u0438\u044f']);
               let qty = parseFloat(r['\u041a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e']) || 0;
 
-              let grp = planIdToGroupKey[rawPlan] || rawPlan;
-              let grpNorm = normalizeStr(grp);
+              let rawPlanTokens = rawPlan.split(',').map(s => s.trim()).filter(Boolean);
+              let mappedGrps = [];
+              rawPlanTokens.forEach(tok => {
+                  let g = normalizeStr(planIdToGroupKey[tok] || tok);
+                  if (g && !mappedGrps.includes(g)) mappedGrps.push(g);
+              });
+              let grpNorm = mappedGrps[0] || normalizeStr(rawPlan);
 
               let key = grpNorm + '___' + code + '___' + op;
               monthlyReportedByOp[key] = (monthlyReportedByOp[key] || 0) + qty;
@@ -709,7 +749,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       };
 
       plansRes.data.forEach(plan => {
-          if (String(plan['\u0421\u0442\u0430\u0442\u0443\u0441']).trim() === '\u0418\u0437\u043f\u0440\u0430\u0442\u0435\u043d') return;
+          let pSt = String(plan['\u0421\u0442\u0430\u0442\u0443\u0441'] || '').trim();
+          if (pSt.includes('\u0418\u0437\u043f\u0440\u0430\u0442\u0435\u043d') || pSt.includes('\u041e\u043f\u0430\u043a\u043e\u0432\u0430\u043d')) return;
           let planId = String(plan.id).trim(); 
           let rootItem = String(plan['\u0412\u044a\u0442\u0440\u0435\u0448\u043d\u043e \u0438\u043c\u0435']).trim(); 
           let targetQty = parseFloat(plan['\u0426\u0435\u043b\u0435\u0432\u043e \u043a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e']) || 0;
@@ -846,12 +887,55 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
               ['готов продукт', 'склад готови детайли', 'готов детайл', 'склад', ''].includes(normalizeStr(bufferOpTarget));
           let reachedBufferOp = isFinishedGoodsBuffer;
           
+          const propagateChildrenBom = (getShortageFn) => {
+              let children = globalBomData.filter(b => normalizeStr(b['ID Родител']) === code);
+              children.forEach(c => {
+                  let cCode = normalizeStr(c['ID Компонент']);
+                  let multiplier = parseFloat(c['Количество']) || 1;
+                  let effShortage = getShortageFn(c);
+                  if (effShortage.pure <= 0 && effShortage.scrap <= 0 && effShortage.buffer <= 0) return;
+
+                  let childPureTarget = effShortage.pure * multiplier;
+                  let childScrapTarget = effShortage.scrap * multiplier;
+                  
+                  let isActivated = scrapActivated[code] === true;
+                  
+                  if (!isActivated && bufferScrapMap[cCode] > 0) {
+                      let newScrap = Math.ceil(childPureTarget * (bufferScrapMap[cCode] / 100));
+                      childScrapTarget += newScrap;
+                      isActivated = true;
+                  }
+                  
+                  if (isActivated) {
+                      scrapActivated[cCode] = true;
+                  }
+                  
+                  planPureBom[cCode] = (planPureBom[cCode] || 0) + childPureTarget;
+                  planScrapBom[cCode] = (planScrapBom[cCode] || 0) + childScrapTarget;
+                  planOriginalBom[cCode] = (planOriginalBom[cCode] || 0) + ((planOriginalBom[code] || 0) * multiplier);
+                  
+                  if (!componentPlanSources[cCode]) componentPlanSources[cCode] = new Set();
+                  if (componentPlanSources[code]) {
+                      componentPlanSources[code].forEach(pn => componentPlanSources[cCode].add(pn));
+                  }
+                  if (!componentPlanIds[cCode]) componentPlanIds[cCode] = new Set();
+                  if (componentPlanIds[code]) {
+                      componentPlanIds[code].forEach(id => componentPlanIds[cCode].add(id));
+                  }
+                  
+                  bufferPureBom[cCode] = (bufferPureBom[cCode] || 0) + (effShortage.buffer * multiplier);
+                  bufferOriginalBom[cCode] = (bufferOriginalBom[cCode] || 0) + ((bufferOriginalBom[code] || 0) * multiplier);
+              });
+          };
+
           if (routes.length > 0) {
+              let shortageByOpNum = {};
               for (let i = routes.length - 1; i >= 0; i--) {
                   let route = routes[i];
                   let opNameRaw = String(route['Име на операция']).trim();
                   let opName = normalizeStr(opNameRaw);
                   let opKey = code + '_' + opName;
+                  let routeOpNum = parseInt(route['№ Операция']) || 0;
                   
                   if (!reachedBufferOp && bufferOpTarget) {
                       if (isBufferOpMatch(bufferOpTarget, route)) {
@@ -877,10 +961,10 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                   let cardBufferShortage = reachedBufferOp ? bufferShortage : 0;
                   let totalShortage = pureShortage + scrapShortage + cardBufferShortage;
                   
-                  let takenInfo = takenOps[opKey];
-                  let isOpTaken = takenInfo ? takenInfo.isTaken === true : false;
-                  let cardIsTakenForBuffer = isOpTaken && takenInfo.isBuffer === true;
-                  let cardIsTakenForPlan = isOpTaken && !takenInfo.isBuffer && !takenInfo.isProba;
+                  let cardIsTakenForBuffer = Boolean(takenBufferOps[opKey] && takenBufferOps[opKey].isTaken === true);
+                  let cardIsTakenForPlan = Boolean(takenPlanOps[opKey] && takenPlanOps[opKey].isTaken === true);
+                  let isOpTaken = cardIsTakenForPlan || cardIsTakenForBuffer;
+                  let takenInfo = cardIsTakenForPlan ? takenPlanOps[opKey] : (cardIsTakenForBuffer ? takenBufferOps[opKey] : null);
 
                   if (totalShortage > 0 || isOpTaken) {
                       let maxAllowed = Infinity;
@@ -1086,7 +1170,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                               }
                               let currentStartTime = null;
                               if (thisCardIsTaken) {
-                                  currentStartTime = window['startTime_' + safeIdBase + typeSuffix] || (takenInfo && takenInfo.startTime) || new Date().toISOString();
+                                  const specificTakenInfo = (typeSuffix === '_green') ? takenBufferOps[opKey] : takenPlanOps[opKey];
+                                  currentStartTime = window['startTime_' + safeIdBase + typeSuffix] || (specificTakenInfo && specificTakenInfo.startTime) || (takenInfo && takenInfo.startTime) || new Date().toISOString();
                                   window['startTime_' + safeIdBase + typeSuffix] = currentStartTime;
                               }
 
@@ -1156,9 +1241,29 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                   }
                               }
                               
-                              let monitorKey = normalizeStr(pNameOverride) + '___' + partNorm + '___' + opNorm;
-                              let monitorFallbackKey = partNorm + '___' + opNorm;
-                              let monitorInfo = monitorProgressMap ? (monitorProgressMap[monitorKey] || monitorProgressMap[monitorFallbackKey]) : null;
+                              let monitorInfo = null;
+                              if (monitorProgressMap && pNameOverride !== 'БУФЕРИ' && pNameOverride !== 'СВРЪХПРОИЗВОДСТВО' && !isScrapOnlyCard) {
+                                  if (planSources.length > 1) {
+                                      let combinedTarget = 0, combinedCompleted = 0, combinedDeficit = 0, foundAny = false;
+                                      planSources.forEach(ps => {
+                                          let m = monitorProgressMap[normalizeStr(ps) + '___' + partNorm + '___' + opNorm];
+                                          if (m) {
+                                              foundAny = true;
+                                              combinedTarget += (m.target || 0);
+                                              combinedCompleted += (m.completed || 0);
+                                              combinedDeficit += (m.deficit || 0);
+                                          }
+                                      });
+                                      if (foundAny) {
+                                          monitorInfo = { target: combinedTarget, completed: combinedCompleted, deficit: combinedDeficit };
+                                      }
+                                  }
+                                  if (!monitorInfo) {
+                                      let monitorKey = normalizeStr(pNameOverride) + '___' + partNorm + '___' + opNorm;
+                                      let monitorFallbackKey = partNorm + '___' + opNorm;
+                                      monitorInfo = monitorProgressMap[monitorKey] || (planSources.length <= 1 ? monitorProgressMap[monitorFallbackKey] : null);
+                                  }
+                              }
 
                               if (monitorInfo && pNameOverride !== 'БУФЕРИ' && pNameOverride !== 'СВРЪХПРОИЗВОДСТВО' && !isScrapOnlyCard) {
                                   globalMonthlyTarget = monitorInfo.target;
@@ -1230,49 +1335,21 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                       physicalStock[opKey] -= (takenPure + takenScrap + takenBuffer);
                   }
 
+                  if (routeOpNum > 0) {
+                      shortageByOpNum[routeOpNum] = { pure: pureShortage, scrap: scrapShortage, buffer: bufferShortage };
+                  }
                   currentPlanPureTarget = pureShortage;
                   currentPlanScrapTarget = scrapShortage;
                   currentBufferTarget = bufferShortage;
               }
-          }
-          
-          if (currentPlanPureTarget > 0 || currentPlanScrapTarget > 0 || currentBufferTarget > 0) {
-              let children = globalBomData.filter(b => normalizeStr(b['ID Родител']) === code);
-              children.forEach(c => {
-                  let cCode = normalizeStr(c['ID Компонент']);
-                  let multiplier = parseFloat(c['Количество']) || 1;
-                  
-                  let childPureTarget = currentPlanPureTarget * multiplier;
-                  let childScrapTarget = currentPlanScrapTarget * multiplier;
-                  
-                  let isActivated = scrapActivated[code] === true;
-                  
-                  if (!isActivated && bufferScrapMap[cCode] > 0) {
-                      let newScrap = Math.ceil(childPureTarget * (bufferScrapMap[cCode] / 100));
-                      childScrapTarget += newScrap;
-                      isActivated = true;
-                  }
-                  
-                  if (isActivated) {
-                      scrapActivated[cCode] = true;
-                  }
-                  
-                  planPureBom[cCode] = (planPureBom[cCode] || 0) + childPureTarget;
-                  planScrapBom[cCode] = (planScrapBom[cCode] || 0) + childScrapTarget;
-                  planOriginalBom[cCode] = (planOriginalBom[cCode] || 0) + ((planOriginalBom[code] || 0) * multiplier);
-                  
-                  if (!componentPlanSources[cCode]) componentPlanSources[cCode] = new Set();
-                  if (componentPlanSources[code]) {
-                      componentPlanSources[code].forEach(pn => componentPlanSources[cCode].add(pn));
-                  }
-                  if (!componentPlanIds[cCode]) componentPlanIds[cCode] = new Set();
-                  if (componentPlanIds[code]) {
-                      componentPlanIds[code].forEach(id => componentPlanIds[cCode].add(id));
-                  }
-                  
-                  bufferPureBom[cCode] = (bufferPureBom[cCode] || 0) + (currentBufferTarget * multiplier);
-                  bufferOriginalBom[cCode] = (bufferOriginalBom[cCode] || 0) + ((bufferOriginalBom[code] || 0) * multiplier);
+              propagateChildrenBom(c => {
+                  let bomOpNum = c['Влага се на Оп. №'] ? (parseFloat(c['Влага се на Оп. №']) || 0) : 0;
+                  return (bomOpNum > 0 && shortageByOpNum[bomOpNum])
+                      ? shortageByOpNum[bomOpNum]
+                      : { pure: currentPlanPureTarget, scrap: currentPlanScrapTarget, buffer: currentBufferTarget };
               });
+          } else if (currentPlanPureTarget > 0 || currentPlanScrapTarget > 0 || currentBufferTarget > 0) {
+              propagateChildrenBom(() => ({ pure: currentPlanPureTarget, scrap: currentPlanScrapTarget, buffer: currentBufferTarget }));
           }
       });
       // WIP SWEEP Removed as per user request
@@ -1421,7 +1498,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                   let opWorkerRaw = String(rep['Оператор'] || '').trim();
                                   let opWorkerLower = opWorkerRaw.toLowerCase();
                                   let isSavedSys = opWorkerLower.includes('система (спасен)');
-                                  let isMyRow = (opWorkerRaw === currentOperator.trim());
+                                  let isMyRow = (opWorkerRaw === String(currentOperator || '').trim());
                                   if (st === 'Отчетено' || st === 'Изпратено') {
                                       opAllDoneMap[opNorm] = (opAllDoneMap[opNorm] || 0) + qty;
                                       if (isSavedSys) {
@@ -1560,9 +1637,9 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
 
                               let doneQty = opDoneMap[opNameNorm] || 0;
                               let isTaken = opTakenByMe[opNameNorm] === true;
-                              let shortage = effectiveOpTarget - doneQty;
+                              let shortage = Math.max(0, effectiveOpTarget - doneQty);
 
-                              if (shortage > 0) {
+                              if (shortage > 0 || isTaken) {
                                   let matchMachine = false;
                                   if (!currentMachine || currentMachine.trim() === "" || isTaken) {
                                       matchMachine = true;
@@ -1721,7 +1798,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
 
                                       if (maxAllowed < 0) maxAllowed = 0;
                                       let isBlocked = hasLimit && maxAllowed <= 0;
-                                      let safeCode = normalizeStr(partCode).replace(/[^a-z0-9]/gi, '_');
+                                      let safeCode = normalizeStr(partCode).replace(/[^a-zA-Z0-9а-яА-Я_]/g, ch => '_' + ch.charCodeAt(0).toString(36));
 
                                       let probaTaskNotes = (proba.notes ? proba.notes.replace(/\[СПЕШНА\]/gi, '').trim() : '');
                                       globalTasks.push({
@@ -1865,14 +1942,14 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                   const prevNameNorm = normalizeStr(prevActiveTask.name);
                   const prevOpNorm = normalizeStr(prevActiveTask.op);
                   const curOpNorm = normalizeStr(currentOperator);
-                  const startedMs = prevActiveTask.startedAt ? new Date(prevActiveTask.startedAt).getTime() : 0;
+                  const startedMs = prevActiveTask.startedAt ? window.parseSafeUtcDate(prevActiveTask.startedAt).getTime() : 0;
                   const finishedByOther = reportsRes.data.some(r => {
                       const st = String(r['Статус'] || '').trim();
                       if (st !== 'Отчетено' && st !== 'Брак') return false;
                       const repOperatorNorm = normalizeStr(r['Оператор']);
                       if (!repOperatorNorm || repOperatorNorm === curOpNorm || repOperatorNorm.startsWith('система')) return false;
                       if (normalizeStr(r['ID Детайл']) !== prevNameNorm || normalizeStr(r['Операция']) !== prevOpNorm) return false;
-                      const repMs = r['Дата'] ? new Date(r['Дата']).getTime() : 0;
+                      const repMs = r['Дата'] ? window.parseSafeUtcDate(r['Дата']).getTime() : 0;
                       return !startedMs || !repMs || repMs >= (startedMs - 5000);
                   });
                   if (finishedByOther) {
@@ -1894,7 +1971,15 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           activeDangling.forEach(r => {
               const code = normalizeStr(r['ID Детайл']);
               const op = normalizeStr(r['Операция']);
-              const foundInGlobal = globalTasks.some(t => normalizeStr(t.name) === code && normalizeStr(t.op) === op && t.isTaken);
+              const rawPlanStr = String(r['ID План'] || '').trim();
+              const isProbaRow = rawPlanStr.startsWith('PROBA_');
+              const isBufferRow = !isProbaRow && (!rawPlanStr || rawPlanStr.toLowerCase() === 'null' || rawPlanStr === 'БУФЕРИ');
+              const foundInGlobal = globalTasks.some(t => {
+                  if (!t.isTaken || normalizeStr(t.name) !== code || normalizeStr(t.op) !== op) return false;
+                  if (isProbaRow) return t.isProba && String(t.plan_id || '').trim() === rawPlanStr;
+                  if (isBufferRow) return t.isGreenCard;
+                  return !t.isProba && !t.isGreenCard;
+              });
               if (foundInGlobal) return;
 
               const hasOfflinePending = offlinePendingList.some(q =>
@@ -1904,21 +1989,20 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
               );
               if (hasOfflinePending) return;
 
-              const rawPlanStr = String(r['ID План'] || '').trim();
-              if (rawPlanStr.startsWith('PROBA_') && activeProbiRes && activeProbiRes.error) return;
+              if (isProbaRow && activeProbiRes && activeProbiRes.error) return;
 
               const startRef = String(r['Време Старт'] || r['Дата'] || '');
-              const dKey = `${code}___${op}___${startRef}`;
+              const dKey = `${rawPlanStr}___${code}___${op}___${startRef}`;
               if (window._autoClosedDanglingSet.has(dKey)) return;
 
-              const startMs = startRef ? new Date(startRef).getTime() : 0;
+              const startMs = startRef ? window.parseSafeUtcDate(startRef).getTime() : 0;
               if (startMs && (Date.now() - startMs) < 3000) return;
 
               window._autoClosedDanglingSet.add(dKey);
               insertsAutoClose.push({
                   "ID План": r['ID План'] || null,
                   "ID Детайл": r['ID Детайл'],
-                  "Оператор": currentOperator,
+                  "Оператор": String(currentOperator || '').trim(),
                   "Количество": 0,
                   "Операция": r['Операция'],
                   "Статус": "Авто-приключена",
@@ -2031,7 +2115,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       if (typeof checkIdleWorkerReminder === 'function') {
           checkIdleWorkerReminder();
       }
-  } catch (err) { console.error(err); document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + err.message + '</div>'; }
+  } catch (err) { console.error(err); document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>'; }
   } finally {
       if (window._activeLoadTasksToken === myLoadSeq) {
           window._isTerminalTasksLoading = false;
@@ -2166,13 +2250,13 @@ function renderTasks(tasks) {
     let badgeStyle = t.isGreenCard ? 'background-color:#16a34a;' : '';
     let actionButtonBg = '#2563eb';
     let actionButtonShadow = 'rgba(37, 99, 235, 0.2)';
-    let transferBadgeHtml = (t.isTransferred && t.origMachineDisplay) ? `<span class="plan-label" style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; font-weight:900; margin-right:6px;">🔄 ПРЕХВЪРЛЕНА ОТ ${t.origMachineDisplay}</span>` : '';
+    let transferBadgeHtml = (t.isTransferred && t.origMachineDisplay) ? `<span class="plan-label" style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; font-weight:900; margin-right:6px;">🔄 ПРЕХВЪРЛЕНА ОТ ${escapeHtml(t.origMachineDisplay)}</span>` : '';
     let hasManualPrio = (t.manualPriority !== null && t.manualPriority !== undefined && t.manualPriority <= 10);
-    let priorityBadgeHtml = hasManualPrio ? `<span class="plan-label" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; font-weight:900; margin-right:6px;">⭐ ПРИОРИТЕТ #${t.manualPriority}</span>` : '';
+    let priorityBadgeHtml = hasManualPrio ? `<span class="plan-label" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; font-weight:900; margin-right:6px;">⭐ ПРИОРИТЕТ #${escapeHtml(t.manualPriority)}</span>` : '';
     let urgentProbaBadgeHtml = (t.isProba && t.isUrgent) ? `<span class="plan-label" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; font-weight:900; margin-right:6px; box-shadow:0 2px 4px rgba(185,28,28,0.25);">⚡ СПЕШНА ПРОБА</span>` : '';
     let labelHtml = '';
     if (t.isGreenCard) {
-        labelHtml = priorityBadgeHtml + transferBadgeHtml + `<span class="plan-label" style="color: #16a34a;">ЗЕЛЕНА КАРТА: ${t.plan_name}</span>`;
+        labelHtml = priorityBadgeHtml + transferBadgeHtml + `<span class="plan-label" style="color: #16a34a;">ЗЕЛЕНА КАРТА: ${escapeHtml(t.plan_name)}</span>`;
     } else if (t.isProba) {
         if (t.isUrgent) {
             borderStyle = 'border-left: 6px solid #ef4444; background: linear-gradient(180deg, #fff5f5 0%, #fef2f2 100%);';
@@ -2185,11 +2269,11 @@ function renderTasks(tasks) {
             actionButtonBg = '#8b5cf6';
             actionButtonShadow = 'rgba(139, 92, 246, 0.3)';
         }
-        labelHtml = priorityBadgeHtml + urgentProbaBadgeHtml + transferBadgeHtml + `<span class="plan-label" style="background:#8b5cf6; color:white; font-weight:900; box-shadow:0 2px 4px rgba(139,92,246,0.3);">🧪 ПРОБА: ${t.probaName || t.plan_name}</span>`;
+        labelHtml = priorityBadgeHtml + urgentProbaBadgeHtml + transferBadgeHtml + `<span class="plan-label" style="background:#8b5cf6; color:white; font-weight:900; box-shadow:0 2px 4px rgba(139,92,246,0.3);">🧪 ПРОБА: ${escapeHtml(t.probaName || t.plan_name)}</span>`;
     } else if (t.plan_name === 'КОМПОНЕНТ') {
         labelHtml = priorityBadgeHtml + transferBadgeHtml + `<span class="plan-label">КОМПОНЕНТ</span>`;
     } else {
-        labelHtml = priorityBadgeHtml + transferBadgeHtml + `<span class="plan-label">ПЛАН: ${t.plan_name}</span>`;
+        labelHtml = priorityBadgeHtml + transferBadgeHtml + `<span class="plan-label">ПЛАН: ${escapeHtml(t.plan_name)}</span>`;
     }
 
     let isScrapOnly = (t.pureQty <= 0 && t.scrapAllowance > 0);
@@ -2203,18 +2287,21 @@ function renderTasks(tasks) {
 
     if (t.plan_name === "СВРЪХПРОИЗВОДСТВО") {
         borderStyle = 'border-left: 6px solid #7dd3fc;';
-        labelHtml = `<span class="plan-label" style="color: #0284c7; font-weight: 900;">⚠️ ${t.plan_name}</span>`;
+        labelHtml = `<span class="plan-label" style="color: #0284c7; font-weight: 900;">⚠️ ${escapeHtml(t.plan_name)}</span>`;
         badgeStyle = 'background-color:#bae6fd; color: #0c4a6e;';
         actionButtonBg = '#0ea5e9';
         actionButtonShadow = 'rgba(14, 165, 233, 0.2)';
     }
 
-    let partCode = t.name; let internalNameHtml = t.internalName ? `<div class="detail-code">${t.internalName}</div>` : '';
-    let linkHtml = t.drawing_link && t.drawing_link.startsWith('http') ? `<a href="${t.drawing_link}" target="_blank">${partCode} 🔗</a>` : partCode;
-    var drawingBtnHtml = (t.drawing_link && t.drawing_link.startsWith('http')) ? `<a href="${t.drawing_link}" target="_blank" style="display:inline-block; margin-bottom:12px; margin-right:6px; background:#0284c7; color:white; padding:6px 12px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:12px; box-shadow:0 1px 2px rgba(0,0,0,0.1);">📐 Отвори Чертеж</a>` : '';
-    var sopHtml = (t.sop_link && t.sop_link.startsWith('http')) ? `<a href="${t.sop_link}" target="_blank" style="display:inline-block; margin-bottom:12px; background:#f59e0b; color:white; padding:6px 12px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:12px;">📑 Отвори СОП</a>` : '';
-    var descHtml = t.desc ? `<div style="background-color: #fef9c3; border-left: 4px solid #eab308; padding: 10px; margin-bottom: 12px; font-size: 13px; color: #854d0e; font-weight: 700; border-radius: 4px;">💡 ${t.desc}</div>` : '';
-    var dropoffHtml = t.dropoff ? `<div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 10px; margin-bottom: 12px; font-size: 13px; color: #166534; font-weight: 700; border-radius: 4px;">📍 Остави на: ${t.dropoff}</div>` : '';
+    let partCode = t.name; let internalNameHtml = t.internalName ? `<div class="detail-code">${escapeHtml(t.internalName)}</div>` : '';
+    let safePartCode = escapeHtml(partCode);
+    let hasSafeDrawing = t.drawing_link && /^https?:\/\//i.test(t.drawing_link);
+    let hasSafeSop = t.sop_link && /^https?:\/\//i.test(t.sop_link);
+    let linkHtml = hasSafeDrawing ? `<a href="${escapeHtml(t.drawing_link)}" target="_blank">${safePartCode} 🔗</a>` : safePartCode;
+    var drawingBtnHtml = hasSafeDrawing ? `<a href="${escapeHtml(t.drawing_link)}" target="_blank" style="display:inline-block; margin-bottom:12px; margin-right:6px; background:#0284c7; color:white; padding:6px 12px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:12px; box-shadow:0 1px 2px rgba(0,0,0,0.1);">📐 Отвори Чертеж</a>` : '';
+    var sopHtml = hasSafeSop ? `<a href="${escapeHtml(t.sop_link)}" target="_blank" style="display:inline-block; margin-bottom:12px; background:#f59e0b; color:white; padding:6px 12px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:12px;">📑 Отвори СОП</a>` : '';
+    var descHtml = t.desc ? `<div style="background-color: #fef9c3; border-left: 4px solid #eab308; padding: 10px; margin-bottom: 12px; font-size: 13px; color: #854d0e; font-weight: 700; border-radius: 4px;">💡 ${escapeHtml(t.desc)}</div>` : '';
+    var dropoffHtml = t.dropoff ? `<div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 10px; margin-bottom: 12px; font-size: 13px; color: #166534; font-weight: 700; border-radius: 4px;">📍 Остави на: ${escapeHtml(t.dropoff)}</div>` : '';
     
     var fetchHtml = '';
     if (t.itemsToFetch && t.itemsToFetch.length > 0) {
@@ -2223,9 +2310,9 @@ function renderTasks(tasks) {
         fetchHtml += `<div style="margin-bottom:5px;">🛒 <b>Вземи компоненти (за ${actualDefaultQty} бр.):</b></div>`;
         fetchHtml += `<ul style="margin: 0; padding-left: 20px;">`;
         t.itemsToFetch.forEach(item => {
-            let locStr = item.loc ? ` (📍 ${item.loc})` : '';
+            let locStr = item.loc ? ` (📍 ${escapeHtml(item.loc)})` : '';
             let totalNeeded = item.qty * actualDefaultQty;
-            fetchHtml += `<li>${item.code} - ${totalNeeded} бр.${locStr}</li>`;
+            fetchHtml += `<li>${escapeHtml(item.code)} - ${totalNeeded} бр.${locStr}</li>`;
         });
         fetchHtml += `</ul></div>`;
     }
@@ -2238,21 +2325,21 @@ function renderTasks(tasks) {
 
     if (t.isBlocked) {
         let reasonsText = t.blockingReasons.length > 0 ? t.blockingReasons.join(', ') : "Предходни детайли";
-        bomBadgeHtml = `<div style="background-color: #fef2f2; border: 1px solid #fecaca; padding: 10px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; color: #991b1b; font-weight: 700; text-align: center;">🚫 Липсва: ${reasonsText}</div>`;
+        bomBadgeHtml = `<div style="background-color: #fef2f2; border: 1px solid #fecaca; padding: 10px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; color: #991b1b; font-weight: 700; text-align: center;">🚫 Липсва: ${escapeHtml(reasonsText)}</div>`;
         actionButtonHtml = `
             <div style="display:flex; flex-direction:column; gap:8px;">
                 <button disabled style="background-color: #94a3b8; color: white; width: 100%; padding: 14px; font-size: 1.1em; font-weight: 800; border: none; border-radius: 10px;">🛑 БЛОКИРАНА ЗАДАЧА</button>
-                <button type="button" id="btnReq_${t.id}" onclick="requestStockMaterialPrompt('${t.id}', '${encodeURIComponent(t.name)}', '${encodeURIComponent(t.op)}', '${encodeURIComponent(reasonsText)}')" style="background-color: #ea580c; color: white; width: 100%; padding: 12px; font-size: 0.95em; font-weight: 800; border: none; border-radius: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 2px 4px rgba(234, 88, 12, 0.3);">
+                <button type="button" id="btnReq_${escapeHtml(t.id)}" data-task-id="${escapeHtml(t.id)}" data-part-name="${escapeHtml(t.name)}" data-op-name="${escapeHtml(t.op)}" data-reasons="${escapeHtml(reasonsText)}" onclick="requestStockMaterialPromptFromBtn(this)" style="background-color: #ea580c; color: white; width: 100%; padding: 12px; font-size: 0.95em; font-weight: 800; border: none; border-radius: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 2px 4px rgba(234, 88, 12, 0.3);">
                     <span>🔔 Заяви заготовка от склад</span>
                 </button>
             </div>
         `;
     } else if (t.hasLimit) {
         bomBadgeHtml = `<div style="background-color: #dcfce7; border: 1px solid #bbf7d0; padding: 10px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; color: #166534; font-weight: 800; text-align: center;">📦 Възможни: ${t.maxAllowed} бр.</div>`;
-        actionButtonHtml = `<button onclick="claimCurrentTaskDOM('${t.id}')" style="background-color: ${actionButtonBg}; color: white; width: 100%; padding: 16px; font-size: 1.15em; font-weight: 800; border: none; border-radius: 10px; cursor:pointer; box-shadow: 0 4px 6px -1px ${actionButtonShadow};">🚀 ПОЕМИ ЗАДАЧА</button>`;
+        actionButtonHtml = `<button onclick="claimCurrentTaskDOM('${escapeHtml(t.id)}')" style="background-color: ${actionButtonBg}; color: white; width: 100%; padding: 16px; font-size: 1.15em; font-weight: 800; border: none; border-radius: 10px; cursor:pointer; box-shadow: 0 4px 6px -1px ${actionButtonShadow};">🚀 ПОЕМИ ЗАДАЧА</button>`;
     } else {
         bomBadgeHtml = `<div style="background-color: #e0e7ff; border: 1px solid #c7d2fe; padding: 10px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; color: #3730a3; font-weight: 800; text-align: center;">⚡ Първа стъпка (свободно производство)</div>`;
-        actionButtonHtml = `<button onclick="claimCurrentTaskDOM('${t.id}')" style="background-color: ${actionButtonBg}; color: white; width: 100%; padding: 16px; font-size: 1.15em; font-weight: 800; border: none; border-radius: 10px; cursor:pointer; box-shadow: 0 4px 6px -1px ${actionButtonShadow};">🚀 ПОЕМИ ЗАДАЧА</button>`;
+        actionButtonHtml = `<button onclick="claimCurrentTaskDOM('${escapeHtml(t.id)}')" style="background-color: ${actionButtonBg}; color: white; width: 100%; padding: 16px; font-size: 1.15em; font-weight: 800; border: none; border-radius: 10px; cursor:pointer; box-shadow: 0 4px 6px -1px ${actionButtonShadow};">🚀 ПОЕМИ ЗАДАЧА</button>`;
     }
 
     let hasGlobal = (parseFloat(t.globalMonthlyTarget) > 0);
@@ -2302,15 +2389,15 @@ function renderTasks(tasks) {
     }
 
     html += `
-      <div class="card" id="card_${t.id}" style="${borderStyle}">
+      <div class="card" id="card_${escapeHtml(t.id)}" style="${borderStyle}">
         <div class="task-header">${labelHtml}<div style="display:flex; gap: 6px;">${displayNeedHtml}</div></div>
         <div class="detail-info"><div class="internal-name">${linkHtml}</div>${internalNameHtml}</div>
-        <div class="route-flow"><span class="op-active">▶ ${t.op}</span><span class="route-arrow">➔</span><span class="op-pending">${t.next_op}</span></div>
+        <div class="route-flow"><span class="op-active">▶ ${escapeHtml(t.op)}</span><span class="route-arrow">➔</span><span class="op-pending">${escapeHtml(t.next_op)}</span></div>
         ${noteHtml}
         ${progressBarHtml}
         ${t.isBlocked ? bomBadgeHtml : ''}
-        <div id="free_state_${t.id}" style="${freeStateStyle}">${actionButtonHtml}</div>
-        <div id="focus_state_${t.id}" style="${focusStateStyle}">
+        <div id="free_state_${escapeHtml(t.id)}" style="${freeStateStyle}">${actionButtonHtml}</div>
+        <div id="focus_state_${escapeHtml(t.id)}" style="${focusStateStyle}">
           ${!t.isBlocked ? bomBadgeHtml : ''}
           ${drawingBtnHtml}
           ${sopHtml}
@@ -2319,12 +2406,12 @@ function renderTasks(tasks) {
           ${dropoffHtml}
           <div style="background-color: #f8fafc; padding: 15px; border-radius: 12px; margin-top: 5px; border: 2px solid #bae6fd;">
             <p style="color: #0369a1; font-weight: 900; text-align:center; margin-top:0; font-size: 1.1em;">🟢 В ПРОЦЕС НА РАБОТА</p>
-            <input type="number" id="qty_${t.id}" min="1" value="${escapeHtml((window._draftQtyValues && window._draftQtyValues[t.id]) ? window._draftQtyValues[t.id] : '')}" placeholder="${t.defaultQty}" ${inputMaxHtml} inputmode="numeric" oninput="window._draftQtyValues = window._draftQtyValues || {}; if (this.value !== '') { window._draftQtyValues['${t.id}'] = this.value; } else { delete window._draftQtyValues['${t.id}']; }" style="margin-bottom:15px;">
+            <input type="number" id="qty_${escapeHtml(t.id)}" min="1" value="${escapeHtml((window._draftQtyValues && window._draftQtyValues[t.id]) ? window._draftQtyValues[t.id] : '')}" placeholder="${escapeHtml(t.defaultQty)}" ${inputMaxHtml} inputmode="numeric" data-task-id="${escapeHtml(t.id)}" oninput="window._draftQtyValues = window._draftQtyValues || {}; var tid = this.dataset.taskId; if (this.value !== '') { window._draftQtyValues[tid] = this.value; } else { delete window._draftQtyValues[tid]; }" style="margin-bottom:15px;">
             <div style="display: flex; gap: 10px;">
-              <button class="btn" id="btn_${t.id}" onclick="finishTask('${t.id}', this)">✅ ОТЧЕТИ</button>
-              <button class="btn-danger" id="btn_scrap_${t.id}" onclick="reportScrap('${t.id}', this)">БРАК</button>
+              <button class="btn" id="btn_${escapeHtml(t.id)}" onclick="finishTask('${escapeHtml(t.id)}', this)">✅ ОТЧЕТИ</button>
+              <button class="btn-danger" id="btn_scrap_${escapeHtml(t.id)}" onclick="reportScrap('${escapeHtml(t.id)}', this)">БРАК</button>
             </div>
-            <button onclick="pauseTaskDOM('${t.id}')" style="background: white; color: #475569; border: 2px solid #cbd5e1; padding: 14px; border-radius: 8px; font-weight: 800; width: 100%; margin-top: 15px; cursor: pointer;">📋 ВРЪЩАНЕ НАЗАД</button>
+            <button onclick="pauseTaskDOM('${escapeHtml(t.id)}')" style="background: white; color: #475569; border: 2px solid #cbd5e1; padding: 14px; border-radius: 8px; font-weight: 800; width: 100%; margin-top: 15px; cursor: pointer;">📋 ВРЪЩАНЕ НАЗАД</button>
           </div>
         </div>
       </div>`;
@@ -2963,6 +3050,16 @@ function findUpstreamTargetForBlockedTask(taskObj, fallbackPartName, fallbackOpN
     };
 }
 
+window.requestStockMaterialPromptFromBtn = function(btn) {
+    if (!btn) return;
+    return window.requestStockMaterialPrompt(
+        btn.dataset.taskId || '',
+        encodeURIComponent(btn.dataset.partName || ''),
+        encodeURIComponent(btn.dataset.opName || ''),
+        encodeURIComponent(btn.dataset.reasons || '')
+    );
+};
+
 window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encReasons) {
     const partName = decodeURIComponent(encName || '');
     const opName = decodeURIComponent(encOp || '');
@@ -2989,9 +3086,9 @@ window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encRe
         routeInfoHtml = `
             <div style="background:#eff6ff; border:1.5px solid #bfdbfe; border-radius:8px; padding:10px; margin-top:12px; font-size:0.92em; color:#1e40af; text-align:left;">
                 👉 <b>Сигналът ще бъде насочен към:</b><br>
-                Работно място: <b style="color:#1e3a8a; font-size:1.05em;">${targetMachine}</b>
-                ${targetOpNum ? `<br>Операция: <b>Оп. ${targetOpNum} (${targetOpName})</b>` : ''}
-                <br>Липсващ детайл: <b>${targetPart}</b>
+                Работно място: <b style="color:#1e3a8a; font-size:1.05em;">${escapeHtml(targetMachine)}</b>
+                ${targetOpNum ? `<br>Операция: <b>Оп. ${escapeHtml(targetOpNum)} (${escapeHtml(targetOpName)})</b>` : ''}
+                <br>Липсващ детайл: <b>${escapeHtml(targetPart)}</b>
                 <div style="font-size:0.82em; color:#64748b; margin-top:4px;">(И ще се отрази веднага в Админ панела на Планиране)</div>
             </div>
         `;
@@ -2999,14 +3096,14 @@ window.requestStockMaterialPrompt = async function(taskId, encName, encOp, encRe
         routeInfoHtml = `
             <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:8px; margin-top:10px; font-size:0.88em; color:#1e40af; text-align:left;">
                 📦 <b>Насочено към:</b> Склад Материали и Планиране
-                ${targetPart ? `<br>Липсващ материал / заготовка: <b>${targetPart}</b>` : ''}
+                ${targetPart ? `<br>Липсващ материал / заготовка: <b>${escapeHtml(targetPart)}</b>` : ''}
             </div>
         `;
     }
 
     const res = await Swal.fire({
         title: '🔔 Заявка за бройки / заготовка',
-        html: `Желаете ли да изпратите сигнал за липсващ детайл/заготовка за:<br><br><b style="color:#0369a1; font-size:1.15em;">${partName}</b><br><span>Текуща операция: <b>${opName}</b></span><br><div style="background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:8px; color:#991b1b; font-size:0.9em; margin-top:8px;">Липсва: ${reasons}</div>${routeInfoHtml}`,
+        html: `Желаете ли да изпратите сигнал за липсващ детайл/заготовка за:<br><br><b style="color:#0369a1; font-size:1.15em;">${escapeHtml(partName)}</b><br><span>Текуща операция: <b>${escapeHtml(opName)}</b></span><br><div style="background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:8px; color:#991b1b; font-size:0.9em; margin-top:8px;">Липсва: ${escapeHtml(reasons)}</div>${routeInfoHtml}`,
         icon: 'question',
         showCancelButton: true,
         confirmButtonText: '🚀 Да, изпрати сигнала',
@@ -3325,31 +3422,31 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
             html: `
                 <div style="background:#fff7ed; border:1.5px solid #fed7aa; border-radius:12px; padding:14px; text-align:left; margin-bottom:14px;">
                     <div style="font-size:0.88em; color:#9a3412; font-weight:700; text-transform:uppercase; margin-bottom:4px;">
-                        ⚠️ Доотчитане на дефицит (търсени: ${missingQty} бр.)
+                        ⚠️ Доотчитане на дефицит (търсени: ${escapeHtml(missingQty)} бр.)
                     </div>
                     <div style="font-size:1.15em; font-weight:900; color:#1e293b; margin-bottom:4px;">
-                        Детайл: <span style="color:#0369a1;">${partName}</span>
+                        Детайл: <span style="color:#0369a1;">${escapeHtml(partName)}</span>
                     </div>
                     <div style="font-size:1em; font-weight:700; color:#475569;">
-                        Операция: <span style="color:#16a34a;">${opNum ? 'Оп. ' + opNum + ' - ' : ''}${opName}</span>
+                        Операция: <span style="color:#16a34a;">${opNum ? 'Оп. ' + escapeHtml(opNum) + ' - ' : ''}${escapeHtml(opName)}</span>
                     </div>
                     <div style="font-size:0.9em; color:#64748b; margin-top:4px;">
-                        Работно място: <b>${machine}</b>
+                        Работно място: <b>${escapeHtml(machine)}</b>
                     </div>
                 </div>
                 <div style="text-align:left; margin-bottom:12px;">
                     <label style="display:block; font-size:0.92em; font-weight:800; color:#1e293b; margin-bottom:6px;">
                         🔢 Въведете реално изработеното количество (бр.):
                     </label>
-                    <input type="number" id="swal_reconcile_qty" value="${initialQty}" min="1" step="1" style="
+                    <input type="number" id="swal_reconcile_qty" value="${escapeHtml(initialQty)}" min="1" step="1" style="
                         width:100%; padding:12px; font-size:1.3em; font-weight:900; border:2px solid #ea580c; border-radius:8px; text-align:center; box-sizing:border-box; color:#ea580c;
                     ">
                     <div style="font-size:0.8em; color:#64748b; margin-top:5px;">
-                        Можете да въведете точния брой, който сте изработили (напр. повече или по-малко от ${missingQty} бр.).
+                        Можете да въведете точния брой, който сте изработили (напр. повече или по-малко от ${escapeHtml(missingQty)} бр.).
                     </div>
                 </div>
                 <div style="font-size:0.85em; color:#64748b; text-align:left;">
-                    Отчетът ще се запише на оператор: <b style="color:#1e293b;">${operatorName}</b>
+                    Отчетът ще се запише на оператор: <b style="color:#1e293b;">${escapeHtml(operatorName)}</b>
                 </div>
             `,
             showCancelButton: true,
@@ -3407,7 +3504,7 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
         await Swal.fire({
             icon: 'success',
             title: 'Успешно доотчитане!',
-            html: `Доотчетохте <b style="color:#16a34a; font-size:1.2em;">${formValues.qty} бр.</b> за ${partName} на ${opNum ? 'Оп. ' + opNum + ' ' : ''}(${opName}).`,
+            html: `Доотчетохте <b style="color:#16a34a; font-size:1.2em;">${escapeHtml(formValues.qty)} бр.</b> за ${escapeHtml(partName)} на ${opNum ? 'Оп. ' + escapeHtml(opNum) + ' ' : ''}(${escapeHtml(opName)}).`,
             timer: 2000,
             showConfirmButton: false
         });
@@ -3514,41 +3611,49 @@ async function checkTerminalAndonAlerts() {
             const isMachineDiscrepancy = Boolean(rawTargetMachine && rawTargetMachine !== 'Склад' && rawTargetMachine !== 'Склад Материали');
             const canDirectReconcile = (tObj.phase === 'reconciliation_cascade') || isMachineDiscrepancy;
             let bodyText = '';
+            const safeTargetPart = escapeHtml(targetPart);
+            const safeTargetOpNum = escapeHtml(targetOpNum);
+            const safeTargetOpName = escapeHtml(targetOpName);
+            const safeReqOperator = escapeHtml(reqOperator);
+            const safeReqMachine = escapeHtml(reqMachine);
+            const safeReqOp = escapeHtml(reqOp);
+            const safeMissingQty = escapeHtml(tObj.missing_qty || 1);
             if (tObj.phase === 'reconciliation_cascade') {
                 const countDetail = (tObj.upstream_confirmed_qty !== undefined && tObj.upstream_expected_qty !== undefined)
-                    ? ` (преброени ${tObj.upstream_confirmed_qty} от ${tObj.upstream_expected_qty} бр.)`
+                    ? ` (преброени ${escapeHtml(tObj.upstream_confirmed_qty)} от ${escapeHtml(tObj.upstream_expected_qty)} бр.)`
                     : '';
                 bodyText = `
-                    🔍 <b>Ревизията на предходна операция (Оп. ${tObj.upstream_op_num || 10}) потвърди транзит на детайлите${countDetail}!</b>
+                    🔍 <b>Ревизията на предходна операция (Оп. ${escapeHtml(tObj.upstream_op_num || 10)}) потвърди транзит на детайлите${countDetail}!</b>
                     <br>
-                    По веригата за детайл <b style="color:#0369a1;">${targetPart}</b> липсва отчет от вашата операция (<b>${targetOpNum ? 'Оп. ' + targetOpNum + ' - ' : ''}${targetOpName}</b>) за <b style="color:#c2410c;">${tObj.missing_qty || 1} бр.</b>
+                    По веригата за детайл <b style="color:#0369a1;">${safeTargetPart}</b> липсва отчет от вашата операция (<b>${targetOpNum ? 'Оп. ' + safeTargetOpNum + ' - ' : ''}${safeTargetOpName}</b>) за <b style="color:#c2410c;">${safeMissingQty} бр.</b>
                     <br><br>
                     👉 <b>Към вас:</b> Моля, ако сте изработили бройките, въведете точния брой в оранжевата карта или натиснете зеления бутон долу!
                 `;
             } else {
                 const reportedPart = tObj.reported_by_part || alertItem.part_name || targetPart;
+                const safeReportedPart = escapeHtml(reportedPart);
                 const isChildDiff = normalizeStr(reportedPart) !== normalizeStr(targetPart);
                 const missingTargetInfo = isChildDiff
-                    ? `за влагания детайл <b style="color:#0369a1;">${targetPart}</b> (<b>${targetOpNum ? 'Оп. ' + targetOpNum + ' - ' : ''}${targetOpName}</b>) имаше налични само`
-                    : `от вашата операция (<b>${targetOpNum ? 'Оп. ' + targetOpNum + ' - ' : ''}${targetOpName}</b>) са отчетени само`;
+                    ? `за влагания детайл <b style="color:#0369a1;">${safeTargetPart}</b> (<b>${targetOpNum ? 'Оп. ' + safeTargetOpNum + ' - ' : ''}${safeTargetOpName}</b>) имаше налични само`
+                    : `от вашата операция (<b>${targetOpNum ? 'Оп. ' + safeTargetOpNum + ' - ' : ''}${safeTargetOpName}</b>) са отчетени само`;
                 const targetOpActionLabel = isChildDiff
-                    ? `<b style="color:#0369a1;">${targetPart}</b> — <b>${targetOpNum ? 'Оп. ' + targetOpNum : ''} (${targetOpName})</b>`
-                    : `<b>${targetOpNum ? 'Оп. ' + targetOpNum : ''} (${targetOpName})</b>`;
+                    ? `<b style="color:#0369a1;">${safeTargetPart}</b> — <b>${targetOpNum ? 'Оп. ' + safeTargetOpNum : ''} (${safeTargetOpName})</b>`
+                    : `<b>${targetOpNum ? 'Оп. ' + safeTargetOpNum : ''} (${safeTargetOpName})</b>`;
                 const actionHint = isMachineDiscrepancy
                     ? `👉 <b>Към вас:</b> Моля, ако сте изработили допълнителни бройки на ${targetOpActionLabel}, въведете точния брой в оранжевата карта или използвайте зеления бутон долу.`
                     : `👉 <b>Към вас:</b> Моля, проверете физическата наличност на ${targetOpActionLabel}.<br><span style="font-size:0.86em; color:#9a3412;">⚠️ За липсващи суровини от склада проверете или направете корекция в Админ панела.</span>`;
                 bodyText = `
-                    Колегата <b>${reqOperator}</b> (машина <b>${reqMachine}</b>${reqOp ? ', оп. ' + reqOp : ''}) 
-                    отчете <b style="color: #16a34a; font-size: 1.1em;">${tObj.reported_qty || ''} бр.</b> от детайл <b style="color:#0369a1;">${reportedPart}</b>, 
-                    но в системата ${missingTargetInfo} <b>${tObj.prev_qty || 0} бр.</b> (недостиг: <b>${tObj.missing_qty || ''} бр.</b>)!
+                    Колегата <b>${safeReqOperator}</b> (машина <b>${safeReqMachine}</b>${reqOp ? ', оп. ' + safeReqOp : ''}) 
+                    отчете <b style="color: #16a34a; font-size: 1.1em;">${escapeHtml(tObj.reported_qty || '')} бр.</b> от детайл <b style="color:#0369a1;">${safeReportedPart}</b>, 
+                    но в системата ${missingTargetInfo} <b>${escapeHtml(tObj.prev_qty || 0)} бр.</b> (недостиг: <b>${escapeHtml(tObj.missing_qty || '')} бр.</b>)!
                     <br><br>
                     ${actionHint}
                 `;
             }
 
             const directReconcileBtnHtml = canDirectReconcile
-                ? `<button type="button" class="andon-ack-btn" onclick="openDirectReconcileModal(${alertItem.id})" style="background: #16a34a; font-weight: 900; font-size: 0.95em; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
-                            📝 ДООТЧЕТИ ${tObj.missing_qty || 1} бр. ТУК
+                ? `<button type="button" class="andon-ack-btn" onclick="openDirectReconcileModal(${Number(alertItem.id)})" style="background: #16a34a; font-weight: 900; font-size: 0.95em; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
+                            📝 ДООТЧЕТИ ${safeMissingQty} бр. ТУК
                         </button>`
                 : '';
 
@@ -3566,7 +3671,7 @@ async function checkTerminalAndonAlerts() {
                     </div>
                     <div class="andon-actions" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                         ${directReconcileBtnHtml}${jumpToTaskBtnHtml}
-                        <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${alertItem.id})" style="background: #64748b; font-size: 0.85em;">
+                        <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${Number(alertItem.id)})" style="background: #64748b; font-size: 0.85em;">
                             👌 Скрий сигнала
                         </button>
                         ${myAlerts.length > 1 ? `<span style="font-size:0.82em; color:#9a3412; font-weight:700;">+ още ${myAlerts.length - 1} сигнала</span>` : ''}
@@ -3584,13 +3689,13 @@ async function checkTerminalAndonAlerts() {
                         <span class="andon-badge">Чакаща операция</span>
                     </div>
                     <div class="andon-body">
-                        Колегата <b>${reqOperator}</b> (машина <b>${reqMachine}</b>${reqOp ? ', оп. ' + reqOp : ''}) 
-                        е блокиран и спешно чака за детайл <b style="color:#0369a1; font-size:1.08em;">${targetPart}</b>!
+                        Колегата <b>${escapeHtml(reqOperator)}</b> (машина <b>${escapeHtml(reqMachine)}</b>${reqOp ? ', оп. ' + escapeHtml(reqOp) : ''}) 
+                        е блокиран и спешно чака за детайл <b style="color:#0369a1; font-size:1.08em;">${escapeHtml(targetPart)}</b>!
                         <br><br>
-                        👉 <b>Към вас:</b> Моля, ако имате изработени бройки на <b>Оп. ${targetOpNum} (${targetOpName})</b>, отчетете ги на терминала, за да отпушите веригата!
+                        👉 <b>Към вас:</b> Моля, ако имате изработени бройки на <b>Оп. ${escapeHtml(targetOpNum)} (${escapeHtml(targetOpName)})</b>, отчетете ги на терминала, за да отпушите веригата!
                     </div>
                     <div class="andon-actions" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">${jumpToTaskBtnHtml}
-                        <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${alertItem.id})">
+                        <button type="button" class="andon-ack-btn" onclick="acknowledgeTerminalAndon(${Number(alertItem.id)})">
                             👌 Разбрах / Работя по него
                         </button>
                         ${myAlerts.length > 1 ? `<span style="font-size:0.82em; color:#9a3412; font-weight:700;">+ още ${myAlerts.length - 1} сигнала</span>` : ''}

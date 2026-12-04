@@ -10,6 +10,13 @@ const client = supabase.createClient(supabaseUrl, supabaseKey);
 // Allowed machines for cross-machine transfer
 const TRANSFER_MACHINES = ['emco (стар)', 'emco', 'haas st 10', 'haas st10'];
 
+// Бял списък за тестовата среда (IS_SYSTEM_TEST) — Push известия се пращат само до тези профили
+const TEST_ALLOWED_EMAILS = [
+    'sstoyanova.amci@gmail.com',
+    'amcirazlog@gmail.com',
+    'ivaylo.avr@gmail.com'
+];
+
 function isTransferAllowed(machineName) {
     if (!machineName) return false;
     let norm = normalize(machineName);
@@ -269,7 +276,8 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
 
     let bomChildrenMap = {};
     (bomData || []).forEach(b => {
-        let p = String(b['ID Родител']).trim().toLowerCase();
+        let p = String(b['ID Родител'] || b['ID Детайл'] || '').trim().toLowerCase();
+        if (!p) return;
         if (!bomChildrenMap[p]) bomChildrenMap[p] = [];
         bomChildrenMap[p].push(b);
     });
@@ -318,6 +326,7 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
 
     let activeNodes = [];
     activePlans.forEach(p => {
+        let isActivePlan = String(p['Статус'] || '').trim() === 'Активен';
         let originalPlanCode = String(p['Вътрешно име']).trim();
         let actualBomName = originalPlanCode;
         let displayName = originalPlanCode;
@@ -337,8 +346,9 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
             ? `${p['Месец']} ${p['Година']}`.trim() 
             : (p['Вътрешно име'] ? String(p['Вътрешно име']).trim() : `ПЛАН ${p.id}`);
 
-        function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel) {
+        function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel, visited = new Set()) {
             let currentCodeLower = currentCode.toLowerCase();
+            if (!currentCodeLower || visited.has(currentCodeLower)) return;
             let nomEntry = nomMap[currentCodeLower] || {};
             let children = bomChildrenMap[currentCodeLower] || [];
 
@@ -348,6 +358,7 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
             activeNodes.push({
                 plan_id: p.id,
                 plan_month: defaultPlanMonth,
+                is_active: isActivePlan,
                 code: currentCode,
                 display_name: isRootLevel ? displayName : currentCode,
                 plan_qty: requiredQty,
@@ -355,10 +366,12 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
                 ready_qty: skladMap[currentCodeLower] || 0
             });
 
+            let nextVisited = new Set(visited);
+            nextVisited.add(currentCodeLower);
             children.forEach(c => {
-                let childName = String(c['ID Компонент']).trim();
+                let childName = String(c['ID Компонент'] || '').trim();
                 let multiplier = parseFloat(c['Количество']) || 1;
-                traverseAndAdd(currentCode, childName, requiredQty * multiplier, false);
+                traverseAndAdd(currentCode, childName, requiredQty * multiplier, false, nextVisited);
             });
         }
 
@@ -377,12 +390,14 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
                 id: mergedId,
                 planId: row.plan_id,
                 planMonth: pMonthStr,
+                hasActive: false,
                 code: codeStr,
                 planQty: 0,
                 warehouseQty: row.ready_qty || 0,
                 operations: []
             };
         }
+        if (row.is_active) mergedNodes[mergedId].hasActive = true;
         mergedNodes[mergedId].planQty += (parseFloat(row.plan_qty) || 0);
 
         if (row.parent_code) {
@@ -533,8 +548,13 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
                 deficit: op.deficit
             };
             progressMap[fullKey] = info;
-            if (!progressMap[shortKey] || info.target > progressMap[shortKey].target) {
-                progressMap[shortKey] = info;
+            if (n.hasActive) {
+                if (!progressMap[shortKey]) {
+                    progressMap[shortKey] = { target: 0, completed: 0, deficit: 0 };
+                }
+                progressMap[shortKey].target += info.target;
+                progressMap[shortKey].completed += info.completed;
+                progressMap[shortKey].deficit += info.deficit;
             }
         });
     });
@@ -564,6 +584,13 @@ function calculateAllMachineTasks() {
         return pYear === selectedYear && pMonth.toLowerCase() === selectedMonth.toLowerCase();
     });
 
+    let activePeriodNorms = [...new Set(filteredPlans.map(p => {
+        let pm = (p['Месец'] && p['Година'])
+            ? `${p['Месец']} ${p['Година']}`.trim()
+            : (p['Вътрешно име'] ? String(p['Вътрешно име']).trim() : `ПЛАН ${p.id}`);
+        return normalize(pm);
+    }).filter(Boolean))];
+
     // 2. Expand BOM requirements for filtered plans
     let nomMap = {};
     let codeByName = {};
@@ -585,10 +612,11 @@ function calculateAllMachineTasks() {
         neededDetails[rootCode].targetQty += planQty;
         neededDetails[rootCode].planSources.add(planItemName);
 
-        function expandChildren(parentCode, currentQty) {
-            let children = rawBom.filter(b => normalize(b['ID Родител']) === parentCode);
+        function expandChildren(parentCode, currentQty, visited = new Set([rootCode])) {
+            let children = rawBom.filter(b => normalize(b['ID Родител'] || b['ID Детайл']) === parentCode);
             children.forEach(c => {
                 let childCode = normalize(c['ID Компонент']);
+                if (!childCode || visited.has(childCode)) return;
                 let mult = parseFloat(c['Количество']) || 1;
                 let childQty = currentQty * mult;
 
@@ -596,7 +624,9 @@ function calculateAllMachineTasks() {
                 neededDetails[childCode].targetQty += childQty;
                 neededDetails[childCode].planSources.add(planItemName);
 
-                expandChildren(childCode, childQty);
+                let nextVisited = new Set(visited);
+                nextVisited.add(childCode);
+                expandChildren(childCode, childQty, nextVisited);
             });
         }
         expandChildren(rootCode, planQty);
@@ -729,10 +759,27 @@ function calculateAllMachineTasks() {
             let drawingLink = route['Линк към чертеж'] || nomItem['Линк към чертеж'] || '';
 
             let opNorm = normalize(opName);
-            let periodNorm = (selectedMonth && selectedMonth !== 'ALL') ? normalize(selectedMonth + ' ' + selectedYear) : '';
-            let monitorKey = periodNorm ? (periodNorm + '___' + detailCode + '___' + opNorm) : '';
-            let fallbackKey = detailCode + '___' + opNorm;
-            let monitorInfo = monitorProgressMap ? (monitorProgressMap[monitorKey] || monitorProgressMap[fallbackKey]) : null;
+            let monitorInfo = null;
+            if (monitorProgressMap) {
+                if (selectedMonth === 'ALL') {
+                    let summed = { target: 0, completed: 0, deficit: 0 };
+                    let foundAny = false;
+                    activePeriodNorms.forEach(pNorm => {
+                        let mInfo = monitorProgressMap[pNorm + '___' + detailCode + '___' + opNorm];
+                        if (mInfo) {
+                            summed.target += mInfo.target;
+                            summed.completed += mInfo.completed;
+                            summed.deficit += mInfo.deficit;
+                            foundAny = true;
+                        }
+                    });
+                    monitorInfo = foundAny ? summed : (monitorProgressMap[detailCode + '___' + opNorm] || null);
+                } else {
+                    let periodNorm = selectedMonth ? normalize(selectedMonth + ' ' + selectedYear) : '';
+                    let monitorKey = periodNorm ? (periodNorm + '___' + detailCode + '___' + opNorm) : '';
+                    monitorInfo = monitorKey ? (monitorProgressMap[monitorKey] || null) : null;
+                }
+            }
 
             let targetQty = needInfo.targetQty;
             let doneQty = otchetiMap[opKey] || 0;
@@ -765,7 +812,7 @@ function calculateAllMachineTasks() {
 
             // Check BOM & raw material availability for this operation
             let hasBomBlock = false;
-            let detailBomChildren = (rawBom || []).filter(b => normalize(b['ID Родител']) === detailCode);
+            let detailBomChildren = (rawBom || []).filter(b => normalize(b['ID Родител'] || b['ID Детайл']) === detailCode);
             let relevantBomChildren = detailBomChildren.filter(c => {
                 let bOpNum = c['Влага се на Оп. №'] ? parseFloat(c['Влага се на Оп. №']) : 0;
                 if (bOpNum > 0) return bOpNum === opNum;
@@ -963,9 +1010,9 @@ function renderAllMachines() {
         }
 
         // Бутон 🧰 се показва само ако конкретната машина има зачислена инструментална екипировка (напр. пластини)
-        let toolsBtnHtml = toolsCount > 0 ? `<button type="button" onclick="event.stopPropagation(); showMachineAssignedToolsModal('${escapeHtml(machineName)}');" style="background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.35); color: white; padding: 2px 7px; border-radius: 6px; font-size: 0.72em; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Зачислена екипировка">🧰 ${toolsCount}</button>` : '';
+        let toolsBtnHtml = toolsCount > 0 ? `<button type="button" data-machine="${escapeHtml(machineName)}" onclick="event.stopPropagation(); showMachineAssignedToolsModal(this.dataset.machine);" style="background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.35); color: white; padding: 2px 7px; border-radius: 6px; font-size: 0.72em; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Зачислена екипировка">🧰 ${toolsCount}</button>` : '';
 
-        let toolingReqBadgeHtml = hasPendingReq ? `<span style="background: #dc2626; color: white; font-size: 0.68em; font-weight: 900; padding: 2px 6px; border-radius: 6px; cursor: pointer; box-shadow: 0 0 8px rgba(220, 38, 38, 0.7);" onclick="event.stopPropagation(); showMachineToolingReqAlert('${escapeHtml(machineName)}');" title="Спешен сигнал от цеха: свършват пластини / екипировка!">⚠️ Чака пластини</span>` : '';
+        let toolingReqBadgeHtml = hasPendingReq ? `<span data-machine="${escapeHtml(machineName)}" style="background: #dc2626; color: white; font-size: 0.68em; font-weight: 900; padding: 2px 6px; border-radius: 6px; cursor: pointer; box-shadow: 0 0 8px rgba(220, 38, 38, 0.7);" onclick="event.stopPropagation(); showMachineToolingReqAlert(this.dataset.machine);" title="Спешен сигнал от цеха: свършват пластини / екипировка!">⚠️ Чака пластини</span>` : '';
 
         // Проверка за сгънато / разгънато състояние на машината
         let isExpanded = false;
@@ -983,7 +1030,7 @@ function renderAllMachines() {
         let chevronIcon = isExpanded ? 'fa-chevron-up' : 'fa-chevron-down';
 
         let machineHeaderHtml = `
-            <div class="machine-header" onclick="toggleMachineCard('${escapeHtml(machineName)}', null, event)" style="${canCrossTransfer ? 'border-top: 4px solid #a855f7;' : ''}" title="Кликнете за сгъване / разгъване на задачите">
+            <div class="machine-header" onclick="toggleMachineCard(this.closest('.machine-card').dataset.machine, null, event)" style="${canCrossTransfer ? 'border-top: 4px solid #a855f7;' : ''}" title="Кликнете за сгъване / разгъване на задачите">
                 <div class="machine-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                     <i class="fas fa-microchip"></i>
                     ${codeBadgeHtml}
@@ -994,9 +1041,9 @@ function renderAllMachines() {
                     ${canCrossTransfer ? `<span class="badge" style="background:#7e22ce; color:#f3e8ff; font-size:0.65em; padding:2px 5px; border-radius:4px;" title="Може да приема и прехвърля операции с EMCO и HAAS ST 10">🔄 CNC група</span>` : ''}
                 </div>
                 <div class="machine-header-badges">
-                    <span class="m-badge m-badge-total m-badge-clickable" onclick="toggleMachineCard('${escapeHtml(machineName)}', 'all', event)" title="Общо задачи: ${allTasksForMachine.length} (кликнете за показване на всички)">${allTasksForMachine.length}</span>
-                    ${readyCount > 0 ? `<span class="m-badge m-badge-ready m-badge-clickable" onclick="toggleMachineCard('${escapeHtml(machineName)}', 'all', event)" title="🟢 Готови за пускане: ${readyCount} бр. (кликнете за отваряне)">🟢 ${readyCount}</span>` : ''}
-                    ${waitingCount > 0 ? `<span class="m-badge m-badge-waiting m-badge-clickable" onclick="toggleMachineCard('${escapeHtml(machineName)}', 'waiting', event)" title="🟡 Чакащи заготовки: ${waitingCount} бр. (кликнете да покаже САМО чакащите задачи)">🟡 ${waitingCount}</span>` : ''}
+                    <span class="m-badge m-badge-total m-badge-clickable" onclick="toggleMachineCard(this.closest('.machine-card').dataset.machine, 'all', event)" title="Общо задачи: ${allTasksForMachine.length} (кликнете за показване на всички)">${allTasksForMachine.length}</span>
+                    ${readyCount > 0 ? `<span class="m-badge m-badge-ready m-badge-clickable" onclick="toggleMachineCard(this.closest('.machine-card').dataset.machine, 'all', event)" title="🟢 Готови за пускане: ${readyCount} бр. (кликнете за отваряне)">🟢 ${readyCount}</span>` : ''}
+                    ${waitingCount > 0 ? `<span class="m-badge m-badge-waiting m-badge-clickable" onclick="toggleMachineCard(this.closest('.machine-card').dataset.machine, 'waiting', event)" title="🟡 Чакащи заготовки: ${waitingCount} бр. (кликнете да покаже САМО чакащите задачи)">🟡 ${waitingCount}</span>` : ''}
                     <span class="m-collapse-chevron"><i class="fas ${chevronIcon}"></i></span>
                 </div>
             </div>
@@ -1029,11 +1076,12 @@ function renderAllMachines() {
                 } else {
                     wipText = t.available_prev > 0 
                         ? `✅ ${t.available_prev}бр. готови от Оп. ${t.prev_op_num}`
-                        : `⏳ 0бр. от Оп. ${t.prev_op_num} (${t.prev_op_name})`;
+                        : `⏳ 0бр. от Оп. ${t.prev_op_num} (${escapeHtml(t.prev_op_name)})`;
                 }
 
-                let drawingBtn = t.drawing_link 
-                    ? `<a href="${t.drawing_link}" target="_blank" class="btn-drawing" style="width:22px; height:22px; font-size:0.75em;" title="Чертеж"><i class="fas fa-drafting-compass"></i></a>` 
+                let safeDrawingUrl = (t.drawing_link && /^https?:\/\//i.test(String(t.drawing_link).trim())) ? String(t.drawing_link).trim() : '';
+                let drawingBtn = safeDrawingUrl
+                    ? `<a href="${escapeHtml(safeDrawingUrl)}" target="_blank" rel="noopener noreferrer" class="btn-drawing" style="width:22px; height:22px; font-size:0.75em;" title="Чертеж"><i class="fas fa-drafting-compass"></i></a>` 
                     : '';
 
                 let transferBannerHtml = '';
@@ -1041,7 +1089,7 @@ function renderAllMachines() {
                     transferBannerHtml = `
                         <div style="background:#f3e8ff; border:1px solid #d8b4fe; border-radius:4px; padding:3px 6px; font-size:0.75em; font-weight:800; color:#6b21a8; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
                             <span><i class="fas fa-exchange-alt"></i> От: ${escapeHtml(t.original_machine)}</span>
-                            <button onclick="revertTaskTransfer('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', ${t.op_num})" style="background:#7e22ce; color:white; border:none; border-radius:3px; padding:1px 5px; font-size:0.85em; cursor:pointer;" title="Върни на оригиналната машина за този месец">↩️ Върни</button>
+                            <button onclick="var el=this.closest('.task-item'); revertTaskTransfer(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" style="background:#7e22ce; color:white; border:none; border-radius:3px; padding:1px 5px; font-size:0.85em; cursor:pointer;" title="Върни на оригиналната машина за този месец">↩️ Върни</button>
                         </div>
                     `;
                 }
@@ -1049,7 +1097,7 @@ function renderAllMachines() {
                 let quickTransferBtn = '';
                 if (canCrossTransfer && isTransferAllowed(t.original_machine)) {
                     quickTransferBtn = `
-                        <button onclick="openTransferDialog('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', ${t.op_num})" class="btn-arrow" style="font-size:0.85em; color:#7e22ce; font-weight:bold; margin-top:4px;" title="Прехвърли на друга машина за този месец">
+                        <button onclick="var el=this.closest('.task-item'); openTransferDialog(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" class="btn-arrow" style="font-size:0.85em; color:#7e22ce; font-weight:bold; margin-top:4px;" title="Прехвърли на друга машина за този месец">
                             <i class="fas fa-exchange-alt"></i>
                         </button>
                     `;
@@ -1060,12 +1108,13 @@ function renderAllMachines() {
                         data-machine="${escapeHtml(machineName)}" 
                         data-orig-machine="${escapeHtml(t.original_machine)}" 
                         data-detail="${escapeHtml(t.detail_id)}" 
-                        data-op="${t.op_num}">
+                        data-op="${t.op_num}"
+                        data-op-name="${escapeHtml(t.op_name)}">
                         
                         <div class="task-left">
                             ${hasPrio 
-                                ? `<span class="prio-badge top-3" onclick="clearTaskPriority('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', ${t.op_num})" title="Приоритет #${t.priority_order} (Кликнете за премахване)" style="cursor:pointer;">⭐ ${t.priority_order}</span>` 
-                                : `<span class="prio-badge" onclick="setTaskPriorityPrompt('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', ${t.op_num})" title="Задай приоритет за тази задача" style="opacity:0.4; background:#94a3b8; cursor:pointer;">☆</span>`
+                                ? `<span class="prio-badge top-3" onclick="var el=this.closest('.task-item'); clearTaskPriority(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" title="Приоритет #${t.priority_order} (Кликнете за премахване)" style="cursor:pointer;">⭐ ${t.priority_order}</span>` 
+                                : `<span class="prio-badge" onclick="var el=this.closest('.task-item'); setTaskPriorityPrompt(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" title="Задай приоритет за тази задача" style="opacity:0.4; background:#94a3b8; cursor:pointer;">☆</span>`
                             }
                             <span class="drag-handle" title="Хванете и преместете с мишката">⋮⋮</span>
                             ${quickTransferBtn}
@@ -1081,7 +1130,7 @@ function renderAllMachines() {
                                     ${drawingBtn}
                                     <button type="button" class="btn-drawing" style="width:22px; height:22px; font-size:0.75em; background:#7c3aed; color:white; border:none; border-radius:4px; cursor:pointer;" 
                                         title="Пусни изненадваща ревизия за този детайл на ${escapeHtml(machineName)}" 
-                                        onclick="quickTriggerSpotAudit('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', '${escapeHtml(t.op_name)}')">
+                                        onclick="var el=this.closest('.task-item'); quickTriggerSpotAudit(el.dataset.machine, el.dataset.detail, el.dataset.opName)">
                                         <i class="fas fa-clipboard-check"></i>
                                     </button>
                                 </div>
@@ -1100,8 +1149,8 @@ function renderAllMachines() {
                             <div class="task-note-box">
                                 <input type="text" class="task-note-input" placeholder="Бележка към оператора..." 
                                     value="${escapeHtml(t.notes || '')}" 
-                                    oninput="updateTaskNotes('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', ${t.op_num}, this.value)"
-                                    onchange="updateTaskNotes('${escapeHtml(machineName)}', '${escapeHtml(t.detail_id)}', ${t.op_num}, this.value)"
+                                    oninput="var el=this.closest('.task-item'); updateTaskNotes(el.dataset.machine, el.dataset.detail, Number(el.dataset.op), this.value)"
+                                    onchange="var el=this.closest('.task-item'); updateTaskNotes(el.dataset.machine, el.dataset.detail, Number(el.dataset.op), this.value)"
                                     onkeydown="if(event.key==='Enter'){ this.blur(); }">
                             </div>
                         </div>
@@ -1120,7 +1169,7 @@ function renderAllMachines() {
                 ${machineHeaderHtml}
                 <div class="machine-filter-bar" style="${cardFilter === 'waiting' ? 'display: flex;' : 'display: none;'}">
                     <span>🟡 Показват се само чакащи задачи (${waitingCount} бр.)</span>
-                    <button type="button" onclick="toggleMachineCard('${escapeHtml(machineName)}', 'all', event)">Покажи всички (${allTasksForMachine.length})</button>
+                    <button type="button" onclick="toggleMachineCard(this.closest('.machine-card').dataset.machine, 'all', event)">Покажи всички (${allTasksForMachine.length})</button>
                 </div>
                 <div class="machine-tasks-list" data-machine="${escapeHtml(machineName)}">
                     ${tasksListHtml}
@@ -1320,7 +1369,7 @@ function openTransferDialog(currentMachine, detailId, opNum) {
 
     const targets = ['EMCO (стар)', 'EMCO', 'HAAS ST 10'].filter(m => normalize(m) !== normalize(currentMachine));
 
-    let optionsHtml = targets.map(m => `<button class="swal2-confirm swal2-styled" onclick="confirmQuickTransfer('${escapeHtml(currentMachine)}', '${escapeHtml(m)}', '${escapeHtml(detailId)}', ${opNum})" style="background-color:#7e22ce; width:100%; margin:8px 0; font-size:1.05em;">🏭 Прехвърли на ${escapeHtml(m)}</button>`).join('');
+    let optionsHtml = targets.map(m => `<button class="swal2-confirm swal2-styled" data-from="${escapeHtml(currentMachine)}" data-to="${escapeHtml(m)}" data-detail="${escapeHtml(detailId)}" data-op="${opNum}" onclick="confirmQuickTransfer(this.dataset.from, this.dataset.to, this.dataset.detail, Number(this.dataset.op))" style="background-color:#7e22ce; width:100%; margin:8px 0; font-size:1.05em;">🏭 Прехвърли на ${escapeHtml(m)}</button>`).join('');
 
     Swal.fire({
         title: 'Прехвърляне на операция',
@@ -1592,18 +1641,22 @@ async function saveAllPriorities() {
     });
 
     try {
-        // 1. Clean up old machine records for transferred or reverted tasks
+        // 1. Clean up old machine records for transferred or reverted tasks (scoped to period!)
         if (machinesToCleanForTask.length > 0) {
             for (let item of machinesToCleanForTask) {
                 if (item.machineToDelete === 'OTHER') {
                     await client.from('task_priorities')
                         .delete()
+                        .eq('plan_year', selectedYear)
+                        .eq('plan_month', selectedMonth)
                         .eq('detail_id', item.detail_id)
                         .eq('op_num', item.op_num)
                         .neq('machine', item.currentMachine);
                 } else if (item.machineToDelete) {
                     await client.from('task_priorities')
                         .delete()
+                        .eq('plan_year', selectedYear)
+                        .eq('plan_month', selectedMonth)
                         .eq('machine', item.machineToDelete)
                         .eq('detail_id', item.detail_id)
                         .eq('op_num', item.op_num);
@@ -1708,7 +1761,7 @@ function exportToExcel() {
 }
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#039;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
@@ -1734,7 +1787,7 @@ function getReadAuditInfo() {
 
 function isAuditUnread(audit) {
     if (!audit) return false;
-    if (audit.status !== 'DISCREPANCY' && audit.status !== 'MATCH') return false;
+    if (audit.status !== 'DISCREPANCY' && audit.status !== 'MATCH' && audit.status !== 'TRANSIT_CONFIRMED') return false;
     const { lastTime, readIds } = getReadAuditInfo();
     if (readIds.has(audit.id)) return false;
     let auditTime = new Date(audit.answered_at || audit.created_at).getTime();
@@ -2055,20 +2108,6 @@ async function loadCheckedInWorkers() {
 // ==============================================================================
 
 async function sendSpotAuditPushNotification({ machine, targetWorker, targetEmail, partCode, op, expectedQty }) {
-    // ==========================================================================
-    // БЯЛ СПИСЪК ЗА ТЕСТОВАТА СРЕДА (IS_SYSTEM_TEST):
-    // Известия се изпращат ЕДИНСТВЕНО И САМО до трите тестови профила:
-    // 1. Спасимира Стоянова (sstoyanova.amci@gmail.com)
-    // 2. Васил Асенов (amcirazlog@gmail.com)
-    // 3. Ивайло Аврамов (ivaylo.avr@gmail.com)
-    // Към никой друг колега в цеха НЕ се изпраща Push!
-    // ==========================================================================
-    const TEST_ALLOWED_EMAILS = [
-        'sstoyanova.amci@gmail.com',
-        'amcirazlog@gmail.com',
-        'ivaylo.avr@gmail.com'
-    ];
-
     let recipients = [];
     if (targetEmail && targetEmail.trim() !== '') {
         let normEmail = targetEmail.toLowerCase().trim();
@@ -2259,13 +2298,13 @@ async function loadSpotAuditHistory() {
 
 function updateSpotAuditBadges() {
     let pending = rawSpotAudits.filter(a => a.status === 'PENDING').length;
-    let diff = rawSpotAudits.filter(a => a.status === 'DISCREPANCY' || a.status === 'TRANSIT_CONFIRMED').length;
-    let match = rawSpotAudits.filter(a => a.status === 'MATCH').length;
+    let diff = rawSpotAudits.filter(a => a.status === 'DISCREPANCY' || (a.status === 'TRANSIT_CONFIRMED' && parseFloat(a.difference_qty) < 0)).length;
+    let match = rawSpotAudits.filter(a => a.status === 'MATCH' || (a.status === 'TRANSIT_CONFIRMED' && !(parseFloat(a.difference_qty) < 0))).length;
     let total = rawSpotAudits.length;
 
     // Непрочетени отговори от работници
-    let unreadDiff = rawSpotAudits.filter(a => (a.status === 'DISCREPANCY' || a.status === 'TRANSIT_CONFIRMED') && isAuditUnread(a)).length;
-    let unreadMatch = rawSpotAudits.filter(a => a.status === 'MATCH' && isAuditUnread(a)).length;
+    let unreadDiff = rawSpotAudits.filter(a => (a.status === 'DISCREPANCY' || (a.status === 'TRANSIT_CONFIRMED' && parseFloat(a.difference_qty) < 0)) && isAuditUnread(a)).length;
+    let unreadMatch = rawSpotAudits.filter(a => (a.status === 'MATCH' || (a.status === 'TRANSIT_CONFIRMED' && !(parseFloat(a.difference_qty) < 0))) && isAuditUnread(a)).length;
     let unreadTotal = unreadDiff + unreadMatch;
 
     const elTotal = document.getElementById('countAuditAll');
@@ -2342,8 +2381,8 @@ function renderSpotAuditHistoryTable() {
 
     let list = rawSpotAudits;
     if (currentAuditFilter === 'pending') list = list.filter(a => a.status === 'PENDING');
-    else if (currentAuditFilter === 'diff') list = list.filter(a => a.status === 'DISCREPANCY' || a.status === 'TRANSIT_CONFIRMED');
-    else if (currentAuditFilter === 'match') list = list.filter(a => a.status === 'MATCH');
+    else if (currentAuditFilter === 'diff') list = list.filter(a => a.status === 'DISCREPANCY' || (a.status === 'TRANSIT_CONFIRMED' && parseFloat(a.difference_qty) < 0));
+    else if (currentAuditFilter === 'match') list = list.filter(a => a.status === 'MATCH' || (a.status === 'TRANSIT_CONFIRMED' && !(parseFloat(a.difference_qty) < 0)));
 
     if (list.length === 0) {
         wrap.innerHTML = `<div style="text-align:center; color:#94a3b8; padding:40px; font-weight:700;">Няма намерени записи в дневника.</div>`;
@@ -2863,7 +2902,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
             client.from('chekiraniya').select('Име, Имейл, Действие, Време').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).gte('Време', startOfDay).order('Време', { ascending: false }),
             client.from('task_reminders').select('*').eq('reminder_date', todayStr),
             client.from('worker_machines').select('*'),
-            client.from('otcheti').select('"ID Детайл", "Операция", "Оператор", "Статус", "Дата"').gte('Дата', since36hIso).order('Дата', { ascending: false }).limit(500),
+            fetchAllRows('otcheti', '"ID Детайл", "Операция", "Оператор", "Статус", "Дата", "ID План"', q => q.gte('Дата', since36hIso).order('Дата', { ascending: false })).catch(() => []),
             fetchAllRows('plan', '*').catch(() => null),
             fetchAllRows('inventory', '*').catch(() => null),
             fetchAllRows('sklad', '*').catch(() => null),
@@ -2879,7 +2918,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
         const chekiraniyaData = chekiraniyaRes.data || [];
         const existingReminders = remindersRes.data || [];
         const workerMachines = workerMacRes.data || [];
-        const todayReports = reportsRes.data || [];
+        const todayReports = Array.isArray(reportsRes) ? reportsRes : [];
 
         // Карта на машините за всеки работник:
         const macMap = {};
@@ -2944,7 +2983,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
             let lastFinished = null;
             workerReports.forEach(rep => {
                 const st = String(rep['Статус'] || '').trim();
-                const pairKey = `${String(rep['ID Детайл'] || '').trim().toLowerCase()}___${String(rep['Операция'] || '').trim().toLowerCase()}`;
+                const pairKey = `${String(rep['ID Детайл'] || '').trim().toLowerCase()}___${String(rep['Операция'] || '').trim().toLowerCase()}___${String(rep['ID План'] || '').trim()}`;
                 if (!(pairKey in latestPairStatus)) {
                     latestPairStatus[pairKey] = st;
                     if (st === 'Започната') hasActiveTaskNow = true;

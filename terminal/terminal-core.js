@@ -5,8 +5,24 @@ const client = supabase.createClient(
 
 let currentOperator = ""; let currentEmail = ""; let currentMachine = "";
 let globalTasks = []; let localHistoryData = []; let globalBomData = []; let globalRoutesByDetail = {};
-let currentTaskFilter = 'ready'; let activeTaskId = null; let isUserCheckedIn = false; 
+let currentTaskFilter = 'ready'; let activeTaskId = null; let isUserCheckedIn = false;
+let _isCheckingIn = false;
+let _terminalInitialized = false;
 const WORKSHOP_LAT = 41.893865; const WORKSHOP_LNG = 23.487354; const WORKSHOP_RADIUS = 200;
+
+window.escapeTermHtml = function(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+};
+
+function escapeTermIlike(val) {
+    return String(val || '').trim().replace(/[\\%_]/g, '\\$&');
+}
 
 // Коректно парсване на UTC дати от Postgres без 'Z' (напр. otcheti['Дата']), за да се показват в локално време
 window.parseSafeUtcDate = function(dStr) {
@@ -20,7 +36,9 @@ window.parseSafeUtcDate = function(dStr) {
 
 async function verifyUserAccess(email) {
     try {
-        const { data, error } = await client.from('personal').select('Статус, Име').eq('Имейл', email).limit(1);
+        const cleanEmail = String(email || '').trim();
+        if (!cleanEmail) return { allowed: false, msg: "Непознат имейл адрес! Моля, свържете се с администратор." };
+        const { data, error } = await client.from('personal').select('Статус, Име').ilike('Имейл', escapeTermIlike(cleanEmail)).limit(1);
         if (error) return { allowed: false, msg: "Грешка при проверка на достъпа." };
         if (!data || data.length === 0) return { allowed: false, msg: "Непознат имейл адрес! Моля, свържете се с администратор." };
         if (data[0]['Статус'] === 'Блокиран') return { allowed: false, msg: "Достъпът ви е временно блокиран!" };
@@ -35,12 +53,12 @@ async function fetchUserCheckInStatus() {
     try {
         const { data, error } = await client.from('chekiraniya')
             .select('Действие, Време')
-            .eq('Имейл', currentEmail)
+            .ilike('Имейл', escapeTermIlike(currentEmail))
             .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
             .order('Време', { ascending: false }).limit(1);
         if (error) return null;
         if (data && data.length > 0) {
-            const lastAction = data[0]['Действие']; const lastTime = new Date(data[0]['Време']); const now = new Date();
+            const lastAction = data[0]['Действие']; const lastTime = window.parseSafeUtcDate(data[0]['Време']); const now = new Date();
             if (lastAction === 'Влизане' && lastTime.toDateString() === now.toDateString()) return true;
         }
         return false;
@@ -88,11 +106,19 @@ async function initTerminal() {
             if (currentMachine) OneSignal.User.addTag("machine", currentMachine);
         });
     }
-    if (savedMachine === null) { await changeMachine(true); } else { currentMachine = savedMachine; document.getElementById('uiMachineName').innerText = currentMachine || "ВСИЧКИ"; }
+    let loadedViaMachine = false;
+    if (savedMachine === null) {
+        loadedViaMachine = Boolean(await changeMachine(true));
+    } else {
+        currentMachine = savedMachine;
+        document.getElementById('uiMachineName').innerText = currentMachine || "ВСИЧКИ";
+    }
     if (typeof syncWorkerMachineToDb === 'function') syncWorkerMachineToDb();
     
     checkSystemMessage();
-    loadTasks();
+    if (!loadedViaMachine) {
+        loadTasks();
+    }
     if (typeof loadHistoryFromDB === 'function') loadHistoryFromDB();
     setTimeout(checkAndPromptNotifications, 1000);
     if (typeof initSilentLocationPingListener === 'function') {
@@ -101,6 +127,7 @@ async function initTerminal() {
     if (typeof initDossierNotifications === 'function') {
         initDossierNotifications();
     }
+    _terminalInitialized = true;
 
     setInterval(() => { 
         if (!hasActiveTerminalWork() && isUserCheckedIn) loadTasks(true); 
@@ -261,7 +288,7 @@ function checkSystemMessage() {
 
     if (sysTitle && sysMsg) {
         Swal.fire({
-            title: '📢 ' + sysTitle, text: sysMsg, icon: 'info', confirmButtonText: 'ОК, РАЗБРАХ', confirmButtonColor: '#2563eb', allowOutsideClick: false
+            title: '📢 ' + window.escapeTermHtml(sysTitle), text: sysMsg, icon: 'info', confirmButtonText: 'ОК, РАЗБРАХ', confirmButtonColor: '#2563eb', allowOutsideClick: false
         }).then(() => {
             window.history.replaceState({}, document.title, window.location.pathname);
             if (currentEmail) {
@@ -298,8 +325,8 @@ async function setupProfile() {
         title: 'Профил Работник',
         html:
             '<div style="background: #e0e7ff; padding: 10px; border-radius: 8px; margin-bottom: 15px;"><button type="button" onclick="triggerPushPrompt()" style="background: #4338ca; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: bold; width:100%; box-shadow: 0 2px 4px rgba(67,56,202,0.3);">🔔 Поискай известия (Ръчно)</button><p style="font-size: 11px; color: #475569; margin: 5px 0 0 0; text-align: center;">Ако все още не сте се абонирали.</p></div>' +
-            '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-bottom:5px; color:#475569;">Име и Фамилия</label><input id="swal-name" class="swal2-input" style="margin-top:0; background:#f1f5f9; color:#94a3b8; cursor:not-allowed;" readonly placeholder="Автоматично попълване" value="' + (currentOperator || '') + '">' +
-            '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-top:15px; margin-bottom:5px; color:#475569;">Личен Имейл</label><input id="swal-email" class="swal2-input" type="email" style="margin-top:0;" value="' + (currentEmail || '') + '">' +
+            '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-bottom:5px; color:#475569;">Име и Фамилия</label><input id="swal-name" class="swal2-input" style="margin-top:0; background:#f1f5f9; color:#94a3b8; cursor:not-allowed;" readonly placeholder="Автоматично попълване" value="' + window.escapeTermHtml(currentOperator || '') + '">' +
+            '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-top:15px; margin-bottom:5px; color:#475569;">Личен Имейл</label><input id="swal-email" class="swal2-input" type="email" style="margin-top:0;" value="' + window.escapeTermHtml(currentEmail || '') + '">' +
             '<div style="margin-top: 25px; border-top: 1px solid #e2e8f0; padding-top: 15px; display: flex; justify-content: center; gap: 10px;">' +
             '<button type="button" onclick="window.location.href=\'admin.html\'" style="background: transparent; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">🔒 Админ</button>' +
             '<button type="button" onclick="openWorkerDossierFromProfile()" style="background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: inline-flex; align-items: center; gap: 5px;">📁 Досие' + unreadBadgeHtml + '</button></div>',
@@ -318,6 +345,8 @@ async function setupProfile() {
             return;
         }
 
+        const prevEmail = String(currentEmail || '').trim().toLowerCase();
+        const prevOperator = String(currentOperator || '').trim();
         currentOperator = access.name || "Неизвестен"; currentEmail = enteredEmail;
         localStorage.setItem('mes_operator', currentOperator); localStorage.setItem('mes_email', currentEmail);
         document.getElementById('uiOperatorName').innerText = currentOperator;
@@ -328,6 +357,14 @@ async function setupProfile() {
                 if (OneSignal.User && OneSignal.User.PushSubscription) await OneSignal.User.PushSubscription.optIn();
             } catch(e) {}
         });
+        const profileChanged = (prevEmail !== currentEmail || prevOperator !== currentOperator);
+        if (_terminalInitialized && profileChanged) {
+            activeTaskId = null;
+            if (typeof syncWorkerMachineToDb === 'function') syncWorkerMachineToDb();
+            if (typeof initSilentLocationPingListener === 'function') initSilentLocationPingListener();
+            if (typeof loadHistoryFromDB === 'function') loadHistoryFromDB();
+            if (typeof loadTasks === 'function') loadTasks(false, true);
+        }
         Swal.fire({icon: 'success', title: 'Профилът е одобрен!', timer: 1500, showConfirmButton: false});
     } else if (!currentOperator) { Swal.fire('Внимание', 'Имейлът е задължителен!', 'error').then(() => location.reload()); }
 }
@@ -512,27 +549,55 @@ async function promptLocationResolution(geoInfo, getLocationFn) {
 }
 
 async function processCheckIn(actionType) {
+    if (_isCheckingIn) return;
     if (!currentEmail) { Swal.fire('Внимание', 'Моля, въведете вашия имейл в настройките на профила (⚙️).', 'warning'); return; }
+    _isCheckingIn = true;
     try {
         Swal.fire({ title: 'Обработване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
         const { data: lastRecord, error: fetchErr } = await client.from('chekiraniya')
             .select('Действие, Време')
-            .eq('Имейл', currentEmail)
+            .ilike('Имейл', escapeTermIlike(currentEmail))
             .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
             .order('Време', { ascending: false }).limit(1);
         if (fetchErr) throw fetchErr;
         
         if (lastRecord && lastRecord.length > 0) {
-            const lastAction = lastRecord[0]['Действие']; const lastTime = new Date(lastRecord[0]['Време']); const now = new Date();
+            const lastAction = lastRecord[0]['Действие']; const lastTime = window.parseSafeUtcDate(lastRecord[0]['Време']); const now = new Date();
             
             if (lastAction === 'Влизане' && lastTime.toDateString() !== now.toDateString()) {
-                let autoOutTime = new Date(lastTime); autoOutTime.setHours(17, 0, 0, 0);
-                await client.from('chekiraniya').insert([{ "Имейл": currentEmail, "Действие": 'Авто излизане', "Време": autoOutTime.toISOString(), "Локация": "Системно", "Бележка": "Авто корекция" }]);
-                await client.from('otcheti').delete().eq('Оператор', currentOperator).eq('Статус', 'Започната');
+                let autoOutTime = new Date(lastTime);
+                autoOutTime.setHours(17, 0, 0, 0);
+                if (autoOutTime <= lastTime) {
+                    autoOutTime = new Date(lastTime.getTime() + 60000);
+                    if (autoOutTime.toDateString() !== lastTime.toDateString()) {
+                        const endOfDay = new Date(lastTime);
+                        endOfDay.setHours(23, 59, 59, 999);
+                        autoOutTime = endOfDay > lastTime ? endOfDay : new Date(lastTime.getTime() + 1000);
+                    }
+                }
+                const { error: autoOutErr } = await client.from('chekiraniya').insert([{ "Имейл": currentEmail, "Действие": 'Авто излизане', "Време": autoOutTime.toISOString(), "Локация": "Системно", "Бележка": "Авто корекция" }]);
+                if (autoOutErr) throw autoOutErr;
+                if (currentOperator) {
+                    await client.from('otcheti').delete().eq('Оператор', currentOperator).eq('Статус', 'Започната');
+                }
+                if (actionType === 'Излизане') {
+                    try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
+                    activeTaskId = null;
+                    if (Array.isArray(globalTasks)) {
+                        globalTasks.forEach(t => { t.isTaken = false; });
+                    }
+                    isUserCheckedIn = false;
+                    await Swal.fire('Информация', 'Предишната ви смяна беше приключена автоматично. Нямате регистрирано влизане за днес.', 'info');
+                    if (typeof loadTasks === 'function') loadTasks(true);
+                    return;
+                }
             } else {
                 if (actionType === 'Влизане' && lastAction === 'Влизане') { Swal.fire('Внимание!', 'Вече сте чекирани за Влизане днес.', 'info'); return; }
                 if (actionType === 'Излизане' && (lastAction === 'Излизане' || lastAction === 'Авто излизане')) { Swal.fire('Внимание!', 'Вече сте се изписали.', 'info'); return; }
             }
+        } else if (actionType === 'Излизане') {
+            Swal.fire('Внимание!', 'Нямате регистрирано влизане.', 'info');
+            return;
         }
         
         let initialGeo = await getUserLocation();
@@ -555,7 +620,13 @@ async function processCheckIn(actionType) {
         
         if (actionType === 'Излизане') {
             try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
-            await client.from('otcheti').delete().eq('Оператор', currentOperator).eq('Статус', 'Започната');
+            activeTaskId = null;
+            if (Array.isArray(globalTasks)) {
+                globalTasks.forEach(t => { t.isTaken = false; });
+            }
+            if (currentOperator) {
+                await client.from('otcheti').delete().eq('Оператор', currentOperator).eq('Статус', 'Започната');
+            }
         }
         
         if (actionType === 'Влизане') {
@@ -577,6 +648,8 @@ async function processCheckIn(actionType) {
     } catch (err) { 
         console.error("Check-in error:", err); 
         Swal.fire('❌ Грешка при връзката', (err && err.message) ? err.message : 'Моля, проверете интернета си.', 'error'); 
+    } finally {
+        _isCheckingIn = false;
     }
 }
 
@@ -585,10 +658,11 @@ async function fetchMessages() {
     var list = document.getElementById('messagesList');
     list.innerHTML = '<li class="history-item" style="text-align:center;">Зареждане... 🔄</li>';
     try {
+        const emailVariants = Array.from(new Set(['ALL', currentEmail, currentEmail.trim().toLowerCase()]));
         const { data, error } = await client.from('chekiraniya')
             .select('Време, Бележка')
             .eq('Действие', 'Съобщение')
-            .in('Локация', ['ALL', currentEmail])
+            .in('Локация', emailVariants)
             .order('Време', { ascending: false })
             .limit(20);
         
@@ -600,12 +674,12 @@ async function fetchMessages() {
         
         var html = '';
         data.forEach(msg => {
-            let dateStr = new Date(msg['Време']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-            let parts = msg['Бележка'].split('|||');
-            let title = parts[0] || 'Съобщение';
-            let body = parts[1] || '';
+            let dateStr = window.parseSafeUtcDate(msg['Време']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+            let parts = String(msg['Бележка'] || '').split('|||');
+            let title = window.escapeTermHtml(parts[0] || 'Съобщение');
+            let body = window.escapeTermHtml(parts[1] || '');
             html += `<li class="history-item" style="background: #f8fafc; padding: 10px; margin-bottom: 8px; border-radius: 8px; border-left: 4px solid #3b82f6;">
-                <span style="font-size:10px; color:#64748b; margin-bottom:4px; display:block;">${dateStr}</span>
+                <span style="font-size:10px; color:#64748b; margin-bottom:4px; display:block;">${window.escapeTermHtml(dateStr)}</span>
                 <strong style="color:#1e293b; font-size:13px; margin-bottom:2px; display:block;">${title}</strong>
                 <span style="color:#475569; font-size:12px; display:block;">${body}</span>
             </li>`;
@@ -621,6 +695,8 @@ async function fetchMessages() {
 // ==============================================================================
 let silentLocationChannel = null;
 let isProcessingSilentPing = false;
+let silentPingInterval = null;
+let silentPingListenersBound = false;
 
 function initSilentLocationPingListener() {
     if (!currentEmail) currentEmail = localStorage.getItem('mes_email');
@@ -630,15 +706,19 @@ function initSilentLocationPingListener() {
     checkPendingSilentPings();
 
     // 2. Периодична фонова проверка на всеки 30 секунди
-    setInterval(checkPendingSilentPings, 30000);
+    if (silentPingInterval) clearInterval(silentPingInterval);
+    silentPingInterval = setInterval(checkPendingSilentPings, 30000);
 
     // 3. При отключване на телефона или връщане към таба (focus / visibilitychange)
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) checkPendingSilentPings();
-    });
-    window.addEventListener('focus', () => {
-        checkPendingSilentPings();
-    });
+    if (!silentPingListenersBound) {
+        silentPingListenersBound = true;
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) checkPendingSilentPings();
+        });
+        window.addEventListener('focus', () => {
+            checkPendingSilentPings();
+        });
+    }
 
     // 4. Supabase Realtime абонамент за мигновена реакция
     try {
@@ -669,7 +749,7 @@ async function checkPendingSilentPings() {
         const { data, error } = await client
             .from('location_ping_requests')
             .select('*')
-            .eq('worker_email', email)
+            .ilike('worker_email', escapeTermIlike(email))
             .eq('status', 'PENDING')
             .gte('created_at', thirtyMinsAgo)
             .order('created_at', { ascending: false })
@@ -715,9 +795,9 @@ async function respondToSilentPing(pingRequest) {
         // 2. Отбелязваме заявката като изпълнена с точните данни за админа
         await client.from('location_ping_requests').update({
             status: 'SUCCESS',
-            result_lat: geoInfo.lat || null,
-            result_lng: geoInfo.lng || null,
-            result_distance: geoInfo.dist || null,
+            result_lat: (geoInfo.lat !== null && geoInfo.lat !== undefined) ? geoInfo.lat : null,
+            result_lng: (geoInfo.lng !== null && geoInfo.lng !== undefined) ? geoInfo.lng : null,
+            result_distance: (geoInfo.dist !== null && geoInfo.dist !== undefined) ? geoInfo.dist : null,
             result_note: noteText,
             responded_at: new Date().toISOString()
         }).eq('id', pingRequest.id);

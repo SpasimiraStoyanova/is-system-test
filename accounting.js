@@ -278,6 +278,38 @@ const invoiceColumns = [
     { data: 'al_price_3', renderer: currencyRenderer, readOnly: false }
 ];
 
+function hasValidInvoiceRow(r) {
+    if (!r || (!r.item_no && !r.description)) return false;
+    const hasQty = parseFloat(r.qty) > 0;
+    const hasAmount = parseFloat(r.amount) > 0;
+    const hasUnitCost = r.unit_cost !== undefined && r.unit_cost !== null && r.unit_cost !== '';
+    return hasQty || hasAmount || hasUnitCost;
+}
+
+function escapeAccHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+    let all = [];
+    let start = 0;
+    while (true) {
+        const { data, error } = await buildQuery().range(start, start + pageSize - 1);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        all.push(...data);
+        if (data.length < pageSize) break;
+        start += pageSize;
+    }
+    return all;
+}
+
 const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
     data: AccountingGrid.createEmptyRows(30),
     columns: invoiceColumns,
@@ -299,7 +331,7 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
             let total = hotInvoice.getData().reduce((sum, r) => sum + (parseFloat(r[6]) || 0), 0);
             const totalEl = document.getElementById('invoice-total');
             if (totalEl) totalEl.innerText = total.toFixed(2);
-            const validRows = (hotInvoice.getSourceData() || []).filter(r => r && (r.item_no || r.description) && (parseFloat(r.qty) > 0 || parseFloat(r.amount) > 0 || r.unit_cost !== undefined));
+            const validRows = (hotInvoice.getSourceData() || []).filter(hasValidInvoiceRow);
             if (validRows.length === 0) {
                 try { localStorage.removeItem('acc_active_invoice_draft'); } catch (e) {}
             } else {
@@ -346,7 +378,7 @@ function saveActiveInvoiceDraft() {
     if (!hotInvoice) return;
     try {
         const rawData = hotInvoice.getSourceData();
-        const validRows = (rawData || []).filter(r => r && (r.item_no || r.description) && (parseFloat(r.qty) > 0 || parseFloat(r.amount) > 0 || r.unit_cost !== undefined));
+        const validRows = (rawData || []).filter(hasValidInvoiceRow);
         
         if (validRows.length === 0) {
             return;
@@ -429,8 +461,10 @@ window.clearActiveInvoiceDraft = function() {
 
 async function loadData(tableName, hotInstance) {
     try {
-        let { data, error } = await client.from(tableName).select('*').order('id', { ascending: true });
-        if (error) {
+        let data = [];
+        try {
+            data = await fetchAllRows(() => client.from(tableName).select('*').order('id', { ascending: true }));
+        } catch (error) {
             console.warn(`Table ${tableName} might not exist yet or empty. Error:`, error);
             data = [];
         }
@@ -439,6 +473,15 @@ async function loadData(tableName, hotInstance) {
     } catch(e) {
         console.error("Load data error:", e);
     }
+}
+
+async function insertRowsInChunks(tableName, rows, chunkSize = 500) {
+    for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize);
+        const { error } = await client.from(tableName).insert(chunk);
+        if (error) return error;
+    }
+    return null;
 }
 
 async function saveData(tableName, hotInstance) {
@@ -482,30 +525,58 @@ async function saveData(tableName, hotInstance) {
             return;
         }
 
+        // Backup existing rows before clearing table so insert failure never causes silent data loss
+        let backupRows = [];
+        try {
+            backupRows = await fetchAllRows(() => client.from(tableName).select('*').order('id', { ascending: true }));
+        } catch (bakErr) {
+            console.warn('Could not read backup before save:', bakErr);
+        }
+
         // Clear table and insert new
-        let { error: delErr } = await client.from(tableName).delete().neq('id', 0); 
+        let { error: delErr } = await client.from(tableName).delete().neq('id', 0);
+        if (delErr) throw delErr;
         
-        let { error: insErr } = await client.from(tableName).insert(validRows);
+        let insErr = await insertRowsInChunks(tableName, validRows);
         
         // If insert failed due to missing schema column (e.g. 'Процент на АЛ в детайл' not yet added to Supabase)
         if (insErr && insErr.message && insErr.message.includes("schema cache")) {
             console.warn("Schema cache error detected, retrying without unmapped columns:", insErr.message);
+            await client.from(tableName).delete().neq('id', 0);
             let fallbackRows = validRows.map(r => {
                 let copy = { ...r };
                 delete copy['Процент на АЛ в детайл'];
                 delete copy['Процент АЛ в детайл'];
                 return copy;
             });
-            let retry = await client.from(tableName).insert(fallbackRows);
-            if (!retry.error) {
+            let retryErr = await insertRowsInChunks(tableName, fallbackRows);
+            if (!retryErr) {
                 Swal.fire('Запазено с предупреждение', 'Данните са запазени, но колоната "Процент на АЛ в детайл" все още не съществува в Supabase таблицата. Добавете я през SQL Editor: ALTER TABLE public.acc_nomenklatura ADD COLUMN "Процент на АЛ в детайл" text;', 'warning');
-                loadData(tableName, hotInstance);
+                await loadData(tableName, hotInstance);
+                if (searchValToRestore && typeof window.searchNom === 'function') {
+                    window.searchNom(searchValToRestore);
+                }
                 return;
             }
-            throw retry.error;
+            insErr = retryErr;
         }
 
-        if (insErr) throw insErr;
+        if (insErr) {
+            if (backupRows.length > 0) {
+                await client.from(tableName).delete().neq('id', 0);
+                let restoreErr = await insertRowsInChunks(tableName, backupRows);
+                if (restoreErr) {
+                    const backupWithoutIds = backupRows.map(({ id, created_at, ...rest }) => rest);
+                    restoreErr = await insertRowsInChunks(tableName, backupWithoutIds);
+                }
+                if (!restoreErr) {
+                    Swal.fire('Грешка', `Неуспешен запис (${insErr.message}). Предишните данни бяха възстановени автоматично.`, 'error');
+                    return;
+                }
+                throw new Error(`${insErr.message} (Грешка и при възстановяване: ${restoreErr.message})`);
+            }
+            throw insErr;
+        }
         
         Swal.fire('Успех', 'Данните са запазени!', 'success');
         await loadData(tableName, hotInstance);
@@ -519,8 +590,9 @@ async function saveData(tableName, hotInstance) {
 
 // Initial load
 window.addEventListener('load', () => {
-    // Set today's date in calendar by default
-    const today = new Date().toISOString().split('T')[0];
+    // Set today's date in calendar by default (local YYYY-MM-DD)
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     document.getElementById('invoice-date').value = today;
     const parts = today.split('-');
     document.getElementById('invoice-header-date').value = `${parts[2]}.${parts[1]}.${parts[0]}`;
@@ -643,13 +715,22 @@ function generateInvoice() {
         addLookup(htsMap, r[1], r);
     });
 
-    // Materials map for aluminum price calculation
+    // Exchange rate USD/EUR (1 USD = rate EUR, 1 EUR = 1.95583 BGN => 1 USD = rate * 1.95583 BGN)
+    const EUR_TO_BGN = 1.95583;
+    const rawRate = parseFloat(String(document.getElementById('invoice-rate')?.value || '').replace(',', '.'));
+    if (isNaN(rawRate) || rawRate <= 0) {
+        Swal.fire('Внимание', 'Моля, въведете валиден курс USD/EUR (напр. 0.8702), за да се конвертират цените от лв. в USD!', 'warning');
+        return;
+    }
+    const bgnPerUsd = rawRate * EUR_TO_BGN;
+
+    // Materials map for aluminum price calculation (normalized keys)
     let materialsData = hotMaterials.getData().filter(r => r && r[0]);
-    let materialsMap = {};
+    let materialsMap = new Map();
     materialsData.forEach(r => {
         let priceStr = String(r[1] || '').replace(',', '.').replace(/[^\d.-]/g, '');
         let price = parseFloat(priceStr);
-        if (!isNaN(price)) materialsMap[r[0]] = price;
+        if (!isNaN(price)) addLookup(materialsMap, r[0], price);
     });
 
     let invoiceRows = [];
@@ -689,9 +770,9 @@ function generateInvoice() {
             htsCode = String(htsRow[3]).trim();
         }
 
-        // 5. Resolve Unit Cost:
-        // Priority 1: Unit cost from Data (htsRow[2])
-        // Priority 2: Цена на изделие за брой from Nomenklatura (nomRow[17])
+        // 5. Resolve Unit Cost (in USD):
+        // Priority 1: Unit cost from Data (htsRow[2], already in USD)
+        // Priority 2: Цена на изделие за брой from Nomenklatura (nomRow[17], in BGN -> convert to USD)
         let unitCost = 0;
         if (htsRow) {
             let c = parseNumber(htsRow[2]);
@@ -699,7 +780,7 @@ function generateInvoice() {
         }
         if ((!unitCost || unitCost === 0) && nomRow) {
             let c = parseNumber(nomRow[17]); // "Цена на изделие лв_бр"
-            if (c !== null && c > 0) unitCost = c;
+            if (c !== null && c > 0) unitCost = c / bgnPerUsd;
         }
 
         let amount = qty * unitCost;
@@ -722,10 +803,10 @@ function generateInvoice() {
 
             const getPrice = (typeStr, weightStr, manualPriceStr) => {
                 let manual = parseNumber(manualPriceStr);
-                if (manual !== null && manual > 0) return manual; // Manual override if entered
+                if (manual !== null && manual > 0) return manual / bgnPerUsd; // "Цена на AL ... с ДДС" (лв -> USD)
                 let weight = parseNumber(weightStr) || 0;
-                let matPrice = materialsMap[typeStr] || 0;
-                if (weight > 0 && matPrice > 0) return weight * matPrice;
+                let matPrice = getLookup(materialsMap, typeStr) || 0; // "лв/кг с ДДС"
+                if (weight > 0 && matPrice > 0) return (weight * matPrice) / bgnPerUsd;
                 return null;
             };
 
@@ -879,8 +960,7 @@ async function fetchMonthPlan() {
         }
         const monthNum = String(PLAN_MONTHS.indexOf(month) + 1);
 
-        const { data, error } = await client.from('plan').select('*').eq('Година', year);
-        if (error) throw error;
+        const data = await fetchAllRows(() => client.from('plan').select('*').eq('Година', year));
 
         const rows = (data || []).filter(p => {
             const m = String(p['Месец'] || '').trim();
@@ -911,21 +991,27 @@ async function fetchMonthPlan() {
 
 async function fetchActivePlan() {
     try {
-        const { data, error } = await client.from('plan').select('*').eq('Статус', 'Активен');
-        if (error) throw error;
+        const data = await fetchAllRows(() => client.from('plan').select('*').eq('Статус', 'Активен'));
         
         if (!data || data.length === 0) {
             Swal.fire('Информация', 'Няма намерени активни планове в системата!', 'info');
             return;
         }
 
-        const mappedData = data.map(p => ({
-            'бр.': p['Целево количество'],
-            'Номер': p['Вътрешно име']
+        const totals = new Map();
+        data.forEach(p => {
+            const name = String(p['Вътрешно име'] || '').trim();
+            if (!name) return;
+            totals.set(name, (totals.get(name) || 0) + (parseFloat(p['Целево количество']) || 0));
+        });
+
+        const mappedData = [...totals.entries()].map(([name, qty]) => ({
+            'бр.': qty,
+            'Номер': name
         }));
         
         hotPlan.loadData(mappedData);
-        Swal.fire('Успех', `Извлечени са ${mappedData.length} записа от Активния План! Натисни "Запази промените", за да ги съхраниш.`, 'success');
+        Swal.fire('Успех', `Извлечени са ${mappedData.length} детайла от Активния План! Натисни "Запази промените", за да ги съхраниш.`, 'success');
     } catch(err) {
         console.error(err);
         Swal.fire('Грешка при извличане', err.message, 'error');
@@ -948,7 +1034,7 @@ window.exportToExcel = function() {
     
     // Header
     html += '<tr><td colspan="4" style="font-size: 18pt; font-weight: bold; text-align: left;">INVOICE</td></tr>';
-    html += '<tr><td colspan="4" style="font-size: 14pt; font-weight: bold; text-align: left;">No.' + invoiceNo + '/' + dateStr + '</td></tr>';
+    html += '<tr><td colspan="4" style="font-size: 14pt; font-weight: bold; text-align: left;">No.' + escapeAccHtml(invoiceNo) + '/' + escapeAccHtml(dateStr) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
     
     html += '<tr><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Customer:</td><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Seller:</td></tr>';
@@ -959,7 +1045,7 @@ window.exportToExcel = function() {
     
     // Rate Table at top right
     html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
-    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + invoiceDate + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + rate + '</td></tr>';
+    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(invoiceDate) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
     
     // Table Headers
@@ -972,7 +1058,7 @@ window.exportToExcel = function() {
     
     html += '<tr>';
     exportHeaders.forEach((h, i) => {
-        html += '<td style="background-color: #d9d9d9; font-weight: bold; border: 1px solid #000; text-align: center; vertical-align: middle; width: ' + colWidths[i] + 'px; padding: 5px;">' + h + '</td>';
+        html += '<td style="background-color: #d9d9d9; font-weight: bold; border: 1px solid #000; text-align: center; vertical-align: middle; width: ' + colWidths[i] + 'px; padding: 5px;">' + escapeAccHtml(h) + '</td>';
     });
     html += '</tr>';
     
@@ -997,20 +1083,20 @@ window.exportToExcel = function() {
                     val = cell;
                 }
             }
-            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + val + '</td>';
+            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + escapeAccHtml(val) + '</td>';
         });
         html += '</tr>';
     });
     
     // Total
     let total = document.getElementById('invoice-total').innerText;
-    html += '<tr><td colspan="5"></td><td style="font-weight: bold; border: 1px solid #000; text-align: right; font-size: 14px; padding: 5px;">TOTAL USD</td><td style="font-weight: bold; border: 1px solid #000; text-align: center; font-size: 14px; padding: 5px;">$' + total + '</td></tr>';
+    html += '<tr><td colspan="5"></td><td style="font-weight: bold; border: 1px solid #000; text-align: right; font-size: 14px; padding: 5px;">TOTAL USD</td><td style="font-weight: bold; border: 1px solid #000; text-align: center; font-size: 14px; padding: 5px;">$' + escapeAccHtml(total) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
     
     // Footer
     let footers = ['Shipment: C.I.F New York', 'Country of origin: Bulgaria', 'Payment Details: Bank Transfer', 'United Bulgarian Bank', 'IBAN:BG29UBBS888100479603', 'Swift:UBBSBGSF'];
     footers.forEach(f => {
-        html += '<tr><td colspan="5">' + f + '</td></tr>';
+        html += '<tr><td colspan="5">' + escapeAccHtml(f) + '</td></tr>';
     });
     
     html += '</table></body></html>';
@@ -1049,8 +1135,8 @@ window.saveInvoiceToArchive = async function() {
 
     const confirmRes = await Swal.fire({
         title: 'Запазване в архив',
-        html: `Искате ли да архивирате фактура <b>№ ${invNum}</b> от <b>${invDate}</b>?<br>` +
-              `План: <b>${planMonth} ${planYear}</b><br>` +
+        html: `Искате ли да архивирате фактура <b>№ ${escapeAccHtml(invNum)}</b> от <b>${escapeAccHtml(invDate)}</b>?<br>` +
+              `План: <b>${escapeAccHtml(planMonth)} ${escapeAccHtml(planYear)}</b><br>` +
               `Обща сума: <b style="color: #16a34a; font-size: 1.15em;">$${totalUSD.toFixed(2)}</b> (${validRows.length} позиции)`,
         icon: 'question',
         showCancelButton: true,
@@ -1083,7 +1169,7 @@ window.saveInvoiceToArchive = async function() {
         Swal.fire({
             icon: 'success',
             title: 'Успешно архивирана!',
-            html: `Фактура <b>№ ${invNum}</b> беше успешно съхранена в архива.`,
+            html: `Фактура <b>№ ${escapeAccHtml(invNum)}</b> беше успешно съхранена в архива.`,
             confirmButtonText: 'Към архива',
             showCancelButton: true,
             cancelButtonText: 'Остани тук'
@@ -1117,7 +1203,7 @@ window.loadInvoiceArchive = async function() {
         renderArchiveTable(archivedInvoicesList);
     } catch (err) {
         console.error('Грешка при зареждане на архива:', err);
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-danger py-4"><i class="fas fa-exclamation-triangle"></i> Грешка при зареждане: ${err.message}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-danger py-4"><i class="fas fa-exclamation-triangle"></i> Грешка при зареждане: ${escapeAccHtml(err.message)}</td></tr>`;
     }
 };
 
@@ -1140,26 +1226,28 @@ function renderArchiveTable(list) {
 
         const totalFormatted = (parseFloat(item.total_usd) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const planStr = (item.plan_month ? item.plan_month + ' ' : '') + (item.plan_year || '');
+        const safeId = Number(item.id) || 0;
+        const itemsCount = Number(item.items_count || (item.invoice_rows ? item.invoice_rows.length : 0)) || 0;
 
         html += `
-            <tr id="archive-row-${item.id}">
+            <tr id="archive-row-${safeId}">
                 <td style="font-weight: 800; font-family: monospace; font-size: 1.05em; color: #1e3a8a;">
-                    <span class="badge badge-light border border-secondary" style="font-size: 1em; padding: 5px 8px;">${item.invoice_number || 'Н/А'}</span>
+                    <span class="badge badge-light border border-secondary" style="font-size: 1em; padding: 5px 8px;">${escapeAccHtml(item.invoice_number || 'Н/А')}</span>
                 </td>
-                <td>${item.invoice_date || '-'}</td>
-                <td><span class="badge badge-info" style="font-size: 0.9em; padding: 5px 8px; background-color: #0284c7;">${planStr || '-'}</span></td>
-                <td>${item.rate_usd_eur ? item.rate_usd_eur : '-'}</td>
-                <td style="text-align: center;"><span class="badge badge-secondary" style="font-size: 0.85em;">${item.items_count || (item.invoice_rows ? item.invoice_rows.length : 0)} бр.</span></td>
-                <td style="text-align: right; font-weight: 800; color: #15803d; font-size: 1.05em;">$ ${totalFormatted}</td>
-                <td style="color: #64748b; font-size: 0.9em;"><i class="far fa-clock"></i> ${createdFormatted}</td>
+                <td>${escapeAccHtml(item.invoice_date || '-')}</td>
+                <td><span class="badge badge-info" style="font-size: 0.9em; padding: 5px 8px; background-color: #0284c7;">${escapeAccHtml(planStr || '-')}</span></td>
+                <td>${escapeAccHtml(item.rate_usd_eur ? item.rate_usd_eur : '-')}</td>
+                <td style="text-align: center;"><span class="badge badge-secondary" style="font-size: 0.85em;">${itemsCount} бр.</span></td>
+                <td style="text-align: right; font-weight: 800; color: #15803d; font-size: 1.05em;">$ ${escapeAccHtml(totalFormatted)}</td>
+                <td style="color: #64748b; font-size: 0.9em;"><i class="far fa-clock"></i> ${escapeAccHtml(createdFormatted)}</td>
                 <td style="text-align: right; white-space: nowrap;">
-                    <button class="btn btn-sm btn-primary" onclick="restoreArchivedInvoice(${item.id})" title="Зареди фактурата обратно в таблицата за печат или преглед">
+                    <button class="btn btn-sm btn-primary" onclick="restoreArchivedInvoice(${safeId})" title="Зареди фактурата обратно в таблицата за печат или преглед">
                         <i class="fas fa-eye"></i> Преглед
                     </button>
-                    <button class="btn btn-sm btn-success ml-1" onclick="downloadArchivedExcel(${item.id})" title="Свали директно в Excel формат">
+                    <button class="btn btn-sm btn-success ml-1" onclick="downloadArchivedExcel(${safeId})" title="Свали директно в Excel формат">
                         <i class="fas fa-file-excel"></i> Excel
                     </button>
-                    <button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteArchivedInvoice(${item.id})" title="Изтрий от архива">
+                    <button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteArchivedInvoice(${safeId})" title="Изтрий от архива">
                         <i class="fas fa-trash"></i>
                     </button>
                 </td>
@@ -1193,7 +1281,7 @@ window.restoreArchivedInvoice = function(id) {
 
     Swal.fire({
         title: 'Зареждане на фактура',
-        html: `Искате ли да презаредите фактура <b>№ ${item.invoice_number}</b> в главния екран?<br><small class="text-muted">Текущите редове в таблицата ще бъдат заменени с оригиналните данни от архива.</small>`,
+        html: `Искате ли да презаредите фактура <b>№ ${escapeAccHtml(item.invoice_number)}</b> в главния екран?<br><small class="text-muted">Текущите редове в таблицата ще бъдат заменени с оригиналните данни от архива.</small>`,
         icon: 'info',
         showCancelButton: true,
         confirmButtonText: 'Да, зареди',
@@ -1202,9 +1290,15 @@ window.restoreArchivedInvoice = function(id) {
         if (!res.isConfirmed) return;
 
         // Populate fields
+        const rawInvDate = String(item.invoice_date || '').trim();
+        const ddmmyyyy = rawInvDate.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+        const yyyymmdd = rawInvDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const headerDateFormatted = yyyymmdd ? `${yyyymmdd[3]}.${yyyymmdd[2]}.${yyyymmdd[1]}` : rawInvDate;
+        const inputDateFormatted = ddmmyyyy ? `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}` : (yyyymmdd ? rawInvDate : '');
+
         if (document.getElementById('invoice-number')) document.getElementById('invoice-number').value = item.invoice_number || '';
-        if (document.getElementById('invoice-header-date')) document.getElementById('invoice-header-date').value = item.invoice_date || '';
-        if (document.getElementById('invoice-date')) document.getElementById('invoice-date').value = item.invoice_date || '';
+        if (document.getElementById('invoice-header-date')) document.getElementById('invoice-header-date').value = headerDateFormatted;
+        if (document.getElementById('invoice-date')) document.getElementById('invoice-date').value = inputDateFormatted;
         if (document.getElementById('invoice-rate')) document.getElementById('invoice-rate').value = item.rate_usd_eur || '';
         if (document.getElementById('invoice-total')) document.getElementById('invoice-total').innerText = (parseFloat(item.total_usd) || 0).toFixed(2);
 
@@ -1241,7 +1335,7 @@ window.downloadArchivedExcel = function(id) {
     
     // Header
     html += '<tr><td colspan="4" style="font-size: 18pt; font-weight: bold; text-align: left;">INVOICE</td></tr>';
-    html += '<tr><td colspan="4" style="font-size: 14pt; font-weight: bold; text-align: left;">No.' + invoiceNo + '/' + dateStr + '</td></tr>';
+    html += '<tr><td colspan="4" style="font-size: 14pt; font-weight: bold; text-align: left;">No.' + escapeAccHtml(invoiceNo) + '/' + escapeAccHtml(dateStr) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
     
     html += '<tr><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Customer:</td><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Seller:</td></tr>';
@@ -1252,7 +1346,7 @@ window.downloadArchivedExcel = function(id) {
     
     // Rate Table at top right
     html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
-    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + dateStr + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + rate + '</td></tr>';
+    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(dateStr) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
     
     // Table Headers
@@ -1265,7 +1359,7 @@ window.downloadArchivedExcel = function(id) {
     
     html += '<tr>';
     exportHeaders.forEach((h, i) => {
-        html += '<td style="background-color: #d9d9d9; font-weight: bold; border: 1px solid #000; text-align: center; vertical-align: middle; width: ' + colWidths[i] + 'px; padding: 5px;">' + h + '</td>';
+        html += '<td style="background-color: #d9d9d9; font-weight: bold; border: 1px solid #000; text-align: center; vertical-align: middle; width: ' + colWidths[i] + 'px; padding: 5px;">' + escapeAccHtml(h) + '</td>';
     });
     html += '</tr>';
     
@@ -1298,20 +1392,20 @@ window.downloadArchivedExcel = function(id) {
         ];
 
         rowCells.forEach(cell => {
-            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + cell + '</td>';
+            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + escapeAccHtml(cell) + '</td>';
         });
         html += '</tr>';
     });
     
     // Total
     const total = (parseFloat(item.total_usd) || 0).toFixed(2);
-    html += '<tr><td colspan="5"></td><td style="font-weight: bold; border: 1px solid #000; text-align: right; font-size: 14px; padding: 5px;">TOTAL USD</td><td style="font-weight: bold; border: 1px solid #000; text-align: center; font-size: 14px; padding: 5px;">$' + total + '</td></tr>';
+    html += '<tr><td colspan="5"></td><td style="font-weight: bold; border: 1px solid #000; text-align: right; font-size: 14px; padding: 5px;">TOTAL USD</td><td style="font-weight: bold; border: 1px solid #000; text-align: center; font-size: 14px; padding: 5px;">$' + escapeAccHtml(total) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
     
     // Footer
     const footers = ['Shipment: C.I.F New York', 'Country of origin: Bulgaria', 'Payment Details: Bank Transfer', 'United Bulgarian Bank', 'IBAN:BG29UBBS888100479603', 'Swift:UBBSBGSF'];
     footers.forEach(f => {
-        html += '<tr><td colspan="5">' + f + '</td></tr>';
+        html += '<tr><td colspan="5">' + escapeAccHtml(f) + '</td></tr>';
     });
     
     html += '</table></body></html>';
@@ -1331,7 +1425,7 @@ window.deleteArchivedInvoice = async function(id) {
 
     const confirmRes = await Swal.fire({
         title: 'Изтриване от архива',
-        html: `Сигурни ли сте, че искате да изтриете фактура <b>№ ${num}</b> от архива?<br><small class="text-danger">Това действие е необратимо.</small>`,
+        html: `Сигурни ли сте, че искате да изтриете фактура <b>№ ${escapeAccHtml(num)}</b> от архива?<br><small class="text-danger">Това действие е необратимо.</small>`,
         icon: 'warning',
         showCancelButton: true,
         confirmButtonColor: '#dc2626',

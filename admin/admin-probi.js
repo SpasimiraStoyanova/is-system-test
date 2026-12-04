@@ -8,6 +8,37 @@ let probiComponentsCache = {};
 let probiFilter = 'all'; // 'all', 'Чернова', 'В производство', 'Одобрена', 'Отхвърлена'
 let probiSearchQuery = '';
 
+function escapeProbiHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function fetchAllProbiRows(tableName, selectCols = '*', extraFilter = null) {
+    if (!extraFilter && selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(tableName);
+    }
+    const all = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        let query = client.from(tableName).select(selectCols).range(from, from + step - 1);
+        if (typeof extraFilter === 'function') {
+            query = extraFilter(query);
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data && data.length > 0) all.push(...data);
+        if (!data || data.length < step) break;
+        from += step;
+    }
+    return all;
+}
+
 async function renderProbiTab(forceRefresh = false) {
     const mainTable = document.getElementById('mainTable');
     const tableHead = document.getElementById('tableHead');
@@ -120,7 +151,7 @@ function buildProbiUI() {
                 </div>
             </div>
             <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                <input type="text" id="probiSearchInput" placeholder="🔍 Търси проба по име..." value="${probiSearchQuery}" oninput="onProbiSearch(event)" 
+                <input type="text" id="probiSearchInput" placeholder="🔍 Търси проба по име..." value="${escapeProbiHtml(probiSearchQuery)}" oninput="onProbiSearch(event)" 
                     style="padding: 8px 14px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 0.9rem; width: 200px;">
                 <div style="display:inline-flex; align-items:center; gap:4px;">
                     <button type="button" onclick="openProbiInventoryModal()" style="padding: 8px 14px; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; border-radius: 8px; font-weight: 800; font-size: 0.88rem; cursor: pointer; display: flex; align-items: center; gap: 6px;">
@@ -189,9 +220,9 @@ function renderProbaCard(proba) {
     } else {
         compsListHtml = comps.map(c => {
             let newBadge = c.is_new ? `<span style="background:#fef3c7; color:#b45309; font-size:0.7rem; padding:1px 5px; border-radius:4px; font-weight:800; margin-left:4px;">НОВ</span>` : '';
-            let subBadge = c.parent_part_code ? `<span style="color:#6366f1; font-size:0.7rem;">(↳ към ${c.parent_part_code})</span> ` : '';
+            let subBadge = c.parent_part_code ? `<span style="color:#6366f1; font-size:0.7rem;">(↳ към ${escapeProbiHtml(c.parent_part_code)})</span> ` : '';
             return `<span style="display:inline-block; background:#f1f5f9; color:#334155; padding:2px 8px; border-radius:6px; font-size:0.82rem; font-weight:600; margin:2px 3px 2px 0; border:1px solid #e2e8f0;">
-                ${subBadge}${c.part_code} <span style="color:#64748b;">(x${c.qty_per_unit})</span>${newBadge}
+                ${subBadge}${escapeProbiHtml(c.part_code)} <span style="color:#64748b;">(x${escapeProbiHtml(c.qty_per_unit)})</span>${newBadge}
             </span>`;
         }).join('');
     }
@@ -228,7 +259,7 @@ function renderProbaCard(proba) {
             <div>
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
                     <div>
-                        <span style="font-size:1.15rem; font-weight:800; color:#1e293b; line-height:1.3;">${proba.name}</span>
+                        <span style="font-size:1.15rem; font-weight:800; color:#1e293b; line-height:1.3;">${escapeProbiHtml(proba.name)}</span>
                         ${isUrgent ? `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:900; margin-left:8px; display:inline-block;">⚡ СПЕШНА (ТОП ПРИОРИТЕТ)</span>` : ''}
                     </div>
                     <div style="display:flex; align-items:center; gap:6px;">
@@ -238,17 +269,17 @@ function renderProbaCard(proba) {
                             </button>
                         ` : ''}
                         <span style="background:${statusBg}; color:white; padding:3px 9px; border-radius:20px; font-size:0.75rem; font-weight:800; text-transform:uppercase; letter-spacing:0.5px; white-space:nowrap;">
-                            ${statusIcon} ${statusText}
+                            ${statusIcon} ${escapeProbiHtml(statusText)}
                         </span>
                     </div>
                 </div>
 
                 <div style="display:flex; gap:14px; font-size:0.88rem; color:#475569; margin-bottom:12px; font-weight:600;">
-                    <span>🎯 Целева бройка: <b style="color:#1e293b; font-size:1rem;">${proba.target_qty} бр.</b></span>
-                    ${createdDate ? `<span style="color:#64748b;">📅 Създадена: ${createdDate}</span>` : ''}
+                    <span>🎯 Целева бройка: <b style="color:#1e293b; font-size:1rem;">${escapeProbiHtml(proba.target_qty)} бр.</b></span>
+                    ${createdDate ? `<span style="color:#64748b;">📅 Създадена: ${escapeProbiHtml(createdDate)}</span>` : ''}
                 </div>
 
-                ${proba.notes ? `<div style="background:#f8fafc; border-left:3px solid ${isUrgent ? '#ef4444' : '#7c3aed'}; padding:6px 10px; font-size:0.83rem; color:#475569; border-radius:4px; margin-bottom:12px;">${proba.notes}</div>` : ''}
+                ${proba.notes ? `<div style="background:#f8fafc; border-left:3px solid ${isUrgent ? '#ef4444' : '#7c3aed'}; padding:6px 10px; font-size:0.83rem; color:#475569; border-radius:4px; margin-bottom:12px;">${escapeProbiHtml(proba.notes)}</div>` : ''}
 
                 <div style="margin-bottom:14px;">
                     <div style="font-size:0.8rem; font-weight:700; color:#64748b; text-transform:uppercase; margin-bottom:5px;">
@@ -279,6 +310,9 @@ function onProbiSearch(e) {
 
 // --- CREATE PROBA MODAL ---
 async function openCreateProbaModal() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let catalog = { machines: [], allRoutesCache: [], routeDetailCodes: [] };
     try {
         catalog = await loadProbiRoutesCatalog();
@@ -428,6 +462,9 @@ async function openCreateProbaModal() {
 }
 
 window.toggleProbaUrgent = async function(probaId, makeUrgent) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let proba = probiCache.find(p => p.id === probaId);
     if (!proba) return;
     let cleanNotes = (proba.notes || '').replace(/\[СПЕШНА\]\s*/g, '').trim();
@@ -491,7 +528,7 @@ async function openProbiConstructorModal(probaId) {
 
                     let routesDesc = '';
                     if (c.is_new && c.custom_routes && c.custom_routes.length > 0) {
-                        routesDesc = c.custom_routes.map(r => `${r.op_name} (${r.machine || 'без машина'})`).join(' ➔ ');
+                        routesDesc = c.custom_routes.map(r => `${escapeProbiHtml(r.op_name)} (${escapeProbiHtml(r.machine || 'без машина')})`).join(' ➔ ');
                     } else {
                         routesDesc = `<span style="color:#64748b;">от маршрутна карта</span>`;
                     }
@@ -536,8 +573,8 @@ async function openProbiConstructorModal(probaId) {
             <div style="text-align:left; font-size:0.9rem;">
                 <div style="background:#f5f3ff; border:1px solid #ddd6fe; border-radius:8px; padding:10px 14px; margin-bottom:15px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                     <div>
-                        <span style="font-weight:800; color:#6d28d9; font-size:1.05rem;">🧪 ${proba.name}</span>
-                        <span style="color:#5b21b6; margin-left:12px;">Цел: <b>${proba.target_qty} бр.</b></span>
+                        <span style="font-weight:800; color:#6d28d9; font-size:1.05rem;">🧪 ${escapeProbiHtml(proba.name)}</span>
+                        <span style="color:#5b21b6; margin-left:12px;">Цел: <b>${escapeProbiHtml(proba.target_qty)} бр.</b></span>
                     </div>
                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
                         <button type="button" onclick="openProbaRootRoutesModal(${probaId}, 'constructor')" style="padding:6px 12px; background:#059669; color:white; border:none; border-radius:6px; font-weight:800; font-size:0.82rem; cursor:pointer; box-shadow:0 2px 5px rgba(5,150,105,0.28);">
@@ -649,6 +686,9 @@ function filterNomSearch(query) {
 }
 
 async function addExistingPartToProba(partCode, parentPartCode = null) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const probaId = window._currentProbaId;
     if (!probaId) return;
 
@@ -862,9 +902,14 @@ async function openAddSubComponentDialog(parentCompId, parentPartCode, probaId) 
 }
 
 async function removeCompFromProba(compId, probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
-        await client.from('probi_components').delete().eq('id', compId);
-        const { data: comps } = await client.from('probi_components').select('*').eq('proba_id', probaId);
+        const { error: delErr } = await client.from('probi_components').delete().eq('id', compId);
+        if (delErr) throw delErr;
+        const { data: comps, error: fetchErr } = await client.from('probi_components').select('*').eq('proba_id', probaId);
+        if (fetchErr) throw fetchErr;
         probiComponentsCache[probaId] = comps || [];
         openProbiConstructorModal(probaId);
     } catch (err) {
@@ -873,15 +918,21 @@ async function removeCompFromProba(compId, probaId) {
 }
 
 async function updateCompQty(compId, newQty, probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let q = parseFloat(newQty);
     if (isNaN(q) || q <= 0) q = 1;
     try {
-        await client.from('probi_components').update({ qty_per_unit: q }).eq('id', compId);
-        const { data: comps } = await client.from('probi_components').select('*').eq('proba_id', probaId);
+        const { error: updErr } = await client.from('probi_components').update({ qty_per_unit: q }).eq('id', compId);
+        if (updErr) throw updErr;
+        const { data: comps, error: fetchErr } = await client.from('probi_components').select('*').eq('proba_id', probaId);
+        if (fetchErr) throw fetchErr;
         probiComponentsCache[probaId] = comps || [];
         openProbiConstructorModal(probaId);
     } catch (err) {
         console.error('Update qty error:', err);
+        Swal.fire('Грешка', err.message, 'error');
     }
 }
 
@@ -940,6 +991,9 @@ function findMatchingRoutesForCode(allRoutes, rawCopyCode) {
 }
 
 async function openNewPartDialog(probaId, parentPartCode = null) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let machines = [];
     let allRoutesCache = [];
     try {
@@ -964,17 +1018,17 @@ async function openNewPartDialog(probaId, parentPartCode = null) {
     });
     routeDetailCodes.sort((a, b) => a.localeCompare(b, 'bg'));
 
-    let machinesOptionsHtml = machines.map(m => `<option value="${m}">${m}</option>`).join('');
+    let machinesOptionsHtml = machines.map(m => `<option value="${escapeProbiHtml(m)}">${escapeProbiHtml(m)}</option>`).join('');
 
     let skladOptionsHtml = '';
     try {
-        const { data: mats } = await client.from('sklad').select('ID Детайл, Мерна единица').order('ID Детайл');
+        const mats = await fetchAllProbiRows('sklad', 'ID Детайл, Мерна единица', q => q.order('ID Детайл'));
         if (mats) {
-            skladOptionsHtml = mats.map(m => `<option value="${m['ID Детайл']}">${m['ID Детайл']} (${m['Мерна единица'] || 'бр.'})</option>`).join('');
+            skladOptionsHtml = mats.map(m => `<option value="${escapeProbiHtml(m['ID Детайл'])}">${escapeProbiHtml(m['ID Детайл'])} (${escapeProbiHtml(m['Мерна единица'] || 'бр.')})</option>`).join('');
         }
     } catch(e) {}
 
-    let subBanner = parentPartCode ? `<div style="background:#ede9fe; color:#5b21b6; padding:8px; border-radius:6px; font-weight:700; margin-bottom:12px; font-size:0.85rem;">↳ Под-детайл за: <b>${parentPartCode}</b></div>` : '';
+    let subBanner = parentPartCode ? `<div style="background:#ede9fe; color:#5b21b6; padding:8px; border-radius:6px; font-weight:700; margin-bottom:12px; font-size:0.85rem;">↳ Под-детайл за: <b>${escapeProbiHtml(parentPartCode)}</b></div>` : '';
 
     const { value: result } = await Swal.fire({
         title: parentPartCode ? '✨ Нов Пробен Под-детайл' : '✨ Създай НОВ пробен детайл',
@@ -1167,6 +1221,11 @@ window.addManualOpRow = function() {
     const cloned = firstRow.cloneNode(true);
     cloned.querySelector('.manual-op-num').value = nextNum;
     cloned.querySelector('.manual-op-name').value = '';
+    const machineSel = cloned.querySelector('.manual-op-machine');
+    if (machineSel) {
+        machineSel.selectedIndex = 0;
+        machineSel.value = '';
+    }
     list.appendChild(cloned);
 };
 
@@ -1460,6 +1519,9 @@ async function openProbaRootRoutesModal(probaId, returnTarget = 'constructor') {
 
 // --- LAUNCH PROBA ---
 async function launchProba(probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const proba = probiCache.find(p => p.id === probaId);
     const comps = probiComponentsCache[probaId] || [];
 
@@ -1471,7 +1533,7 @@ async function launchProba(probaId) {
     const { isConfirmed } = await Swal.fire({
         title: '🚀 Пускане за изпълнение в цеха?',
         html: `
-            Сигурни ли сте, че искате да пуснете <b>${proba.name}</b> за изработка?<br><br>
+            Сигурни ли сте, че искате да пуснете <b>${escapeProbiHtml(proba.name)}</b> за изработка?<br><br>
             В MES терминалите в цеха ще се генерират <b style="color:#7c3aed;">виолетови карти 🧪 ПРОБА</b> за съответните работни места на детайлите.<br>
             <i>(Наличностите на пробата ще се отчитат в отделен Склад Проби и няма да се показват на телевизионния монитор).</i>
         `,
@@ -1520,14 +1582,14 @@ async function openProbiInventoryModal() {
                 let isReady = r.operation === 'готов продукт';
                 let opBadge = isReady 
                     ? `<span style="background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:4px; font-weight:800;">Готов продукт</span>` 
-                    : `<span style="font-weight:700; color:#334155;">${r.operation}</span>`;
+                    : `<span style="font-weight:700; color:#334155;">${escapeProbiHtml(r.operation)}</span>`;
                 return `
                     <tr style="border-bottom:1px solid #f1f5f9;">
-                        <td style="padding:10px 8px; font-weight:700; color:#6d28d9;">🧪 ${pName}</td>
-                        <td style="padding:10px 8px; font-weight:800; color:#1e293b;">${r.part_code}</td>
+                        <td style="padding:10px 8px; font-weight:700; color:#6d28d9;">🧪 ${escapeProbiHtml(pName)}</td>
+                        <td style="padding:10px 8px; font-weight:800; color:#1e293b;">${escapeProbiHtml(r.part_code)}</td>
                         <td style="padding:10px 8px;">${opBadge}</td>
-                        <td style="padding:10px 8px; text-align:center; font-weight:900; color:#0f766e; font-size:1.05rem;">${r.quantity} бр.</td>
-                        <td style="padding:10px 8px; font-size:0.8rem; color:#64748b;">${dateStr}</td>
+                        <td style="padding:10px 8px; text-align:center; font-weight:900; color:#0f766e; font-size:1.05rem;">${escapeProbiHtml(r.quantity)} бр.</td>
+                        <td style="padding:10px 8px; font-size:0.8rem; color:#64748b;">${escapeProbiHtml(dateStr)}</td>
                     </tr>
                 `;
             }).join('');
@@ -1583,14 +1645,12 @@ async function openAddProbiInventoryModal(preselectedProbaId = null, returnTarge
             await fetchProbiData(true);
         }
 
-        const [bomRes, nomRes, allRoutes] = await Promise.all([
-            client.from('bom').select('"ID Родител", "ID Компонент", "Количество"'),
-            client.from('Номенклатура').select('"ID Детайл", "Вътрешно име", "Тип"').order('ID Детайл').limit(5000),
+        const [allBom, allNom, allRoutes] = await Promise.all([
+            fetchAllProbiRows('bom', '"ID Родител", "ID Компонент", "Количество"'),
+            fetchAllProbiRows('Номенклатура', '"ID Детайл", "Вътрешно име", "Тип"', q => q.order('ID Детайл')),
             fetchAllProbiMarshruti()
         ]);
 
-        const allBom = (bomRes && !bomRes.error && Array.isArray(bomRes.data)) ? bomRes.data : [];
-        const allNom = (nomRes && !nomRes.error && Array.isArray(nomRes.data)) ? nomRes.data : [];
         window._probaNomList = allNom;
 
         const normCode = (v) => String(v || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
@@ -1911,11 +1971,10 @@ async function openAddProbiInventoryModal(preselectedProbaId = null, returnTarge
         }
 
         if (typeof window.insertAdminAuditLog === 'function') {
-            window.insertAdminAuditLog({
-                action: matchRow ? 'UPDATE' : 'INSERT',
+            await window.insertAdminAuditLog({
+                action_type: matchRow ? 'UPDATE' : 'INSERT',
                 table_name: 'probi_inventory',
-                record_id: String(probaId),
-                old_data: matchRow ? { quantity: matchRow.quantity, part_code: partCode, operation: targetOp } : null,
+                old_data: matchRow ? { proba_id: probaId, quantity: matchRow.quantity, part_code: partCode, operation: targetOp } : null,
                 new_data: { proba_id: probaId, part_code: partCode, operation: targetOp, added_qty: qty, new_qty: newInvQty, closed_ops: closedOpsCount }
             });
         }
@@ -1959,20 +2018,16 @@ async function openProbiProgressModal(probaId) {
 
     try {
         const planKey = 'PROBA_' + probaId;
-        const [reportsRes, bomRes, probiInvRes, invRes, skladRes, routesRes] = await Promise.all([
-            client.from('otcheti').select('*').eq('ID План', planKey),
-            client.from('bom').select('*'),
+        const [otchetiList, allBom, probiInvRes, inventoryList, skladList, allRoutes] = await Promise.all([
+            fetchAllProbiRows('otcheti', '*', q => q.eq('ID План', planKey)),
+            fetchAllProbiRows('bom'),
             client.from('probi_inventory').select('*').eq('proba_id', probaId),
-            client.from('inventory').select('*'),
-            client.from('sklad').select('*'),
-            client.from('marshruti').select('*')
+            fetchAllProbiRows('inventory'),
+            fetchAllProbiRows('sklad'),
+            fetchAllProbiMarshruti()
         ]);
-        const otchetiList = reportsRes.data || [];
-        const allBom = bomRes.data || [];
+        if (probiInvRes.error) throw probiInvRes.error;
         const probiInvList = probiInvRes.data || [];
-        const inventoryList = invRes.data || [];
-        const skladList = skladRes.data || [];
-        const allRoutes = routesRes.data || [];
 
         const normStr = s => String(s || '').trim().toLowerCase();
 
@@ -2105,7 +2160,7 @@ async function openProbiProgressModal(probaId) {
 
                     return `
                         <div style="background:${badgeBg}; color:${badgeColor}; border:1px solid ${badgeBorder}; padding:6px 10px; border-radius:6px; font-size:0.83rem; font-weight:700; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
-                            <span>${opIcon} ${op.op_num ? op.op_num + '. ' : ''}${op.op_name} <span style="font-weight:500; font-size:0.75rem; color:#64748b;">(${op.machine || 'без машина'})</span></span>
+                            <span>${opIcon} ${op.op_num ? escapeProbiHtml(op.op_num) + '. ' : ''}${escapeProbiHtml(op.op_name)} <span style="font-weight:500; font-size:0.75rem; color:#64748b;">(${escapeProbiHtml(op.machine || 'без машина')})</span></span>
                             <span style="font-weight:900;">${done} / ${needed} бр.</span>
                         </div>
                     `;
@@ -2177,12 +2232,12 @@ async function openProbiProgressModal(probaId) {
             let isSub = item.depth > 0 || !!item.parent_part_code;
             let boxBorder = isPartDone ? '1.5px solid #86efac' : (isSub ? '1px dashed #cbd5e1' : '1px solid #e2e8f0');
             let boxBg = isPartDone ? '#f0fdf4' : (isSub ? '#f8fafc' : 'white');
-            let badgeSub = isSub ? `<span style="font-size:0.73rem; background:#e0e7ff; color:#4338ca; padding:1px 6px; border-radius:4px; font-weight:700; margin-left:6px;">под-детайл ${item.parent_part_code ? '(↳ към ' + item.parent_part_code + ')' : ''}</span>` : '';
+            let badgeSub = isSub ? `<span style="font-size:0.73rem; background:#e0e7ff; color:#4338ca; padding:1px 6px; border-radius:4px; font-weight:700; margin-left:6px;">под-детайл ${item.parent_part_code ? '(↳ към ' + escapeProbiHtml(item.parent_part_code) + ')' : ''}</span>` : '';
 
             cardsHtmlArray.push(`
                 <div style="background:${boxBg}; border:${boxBorder}; border-radius:10px; padding:12px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,0.03);">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
-                        <span style="font-weight:800; color:#1e293b; font-size:0.95rem;">${item.part_code} ${badgeSub}</span>
+                        <span style="font-weight:800; color:#1e293b; font-size:0.95rem;">${escapeProbiHtml(item.part_code)} ${badgeSub}</span>
                         <div style="display:flex; align-items:center; gap:8px;">
                             <span style="font-weight:700; color:#64748b; font-size:0.83rem;">Нужни: <b>${needed} бр.</b></span>
                             ${partStatusBadge}
@@ -2204,12 +2259,12 @@ async function openProbiProgressModal(probaId) {
                 <div style="background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%); border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 14px 18px; margin-bottom: 16px; box-shadow: 0 2px 5px rgba(124, 58, 237, 0.08);">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                         <div>
-                            <span style="font-weight:900; color:#5b21b6; font-size:1.25rem;">🧪 ${proba.name}</span>
+                            <span style="font-weight:900; color:#5b21b6; font-size:1.25rem;">🧪 ${escapeProbiHtml(proba.name)}</span>
                             <span style="background:#7c3aed; color:white; padding:3px 10px; border-radius:12px; font-weight:800; font-size:0.8rem; margin-left:10px;">⚡ В ПРОИЗВОДСТВО</span>
                             ${proba.is_urgent ? '<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:3px 9px; border-radius:12px; font-weight:900; font-size:0.78rem; margin-left:6px;">⚡ СПЕШНА</span>' : ''}
                         </div>
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                            <span style="color:#6d28d9; font-weight:700; font-size:0.95rem;">Целева серия: <b style="font-size:1.15rem; color:#4c1d95;">${proba.target_qty} бр.</b></span>
+                            <span style="color:#6d28d9; font-weight:700; font-size:0.95rem;">Целева серия: <b style="font-size:1.15rem; color:#4c1d95;">${escapeProbiHtml(proba.target_qty)} бр.</b></span>
                             <button type="button" onclick="openProbiInventoryModal()" style="background:#ffffff; color:#6d28d9; border:1.5px solid #a78bfa; padding:5px 12px; border-radius:8px; font-weight:800; font-size:0.8rem; cursor:pointer; display:inline-flex; align-items:center; gap:5px; box-shadow:0 1px 2px rgba(0,0,0,0.05);" title="Преглед на Склад Проби">📦 Склад Проби</button>
                             ${(typeof window.isViewerMode === 'function' && window.isViewerMode()) ? '' : `<button type="button" onclick="openProbaRootRoutesModal(${proba.id}, 'progress')" style="background:#059669; color:#ffffff; border:none; padding:5px 10px; border-radius:8px; font-weight:800; font-size:0.8rem; cursor:pointer; display:inline-flex; align-items:center; gap:4px; box-shadow:0 1px 2px rgba(0,0,0,0.08);" title="Добави или редактирай операциите на крайния резолвер (Зареждане, Измерване...)">⚙️ Краен модел</button><button type="button" onclick="openAddProbiInventoryModal(${proba.id}, 'progress')" style="background:#16a34a; color:#ffffff; border:none; padding:5px 10px; border-radius:8px; font-weight:800; font-size:0.8rem; cursor:pointer; display:inline-flex; align-items:center; gap:4px; box-shadow:0 1px 2px rgba(0,0,0,0.08);" title="Добави готов детайл директно в Склад Проби">➕ Добави детайл</button>`}
                         </div>
@@ -2255,6 +2310,9 @@ async function openProbiProgressModal(probaId) {
 
 // --- APPROVE & REJECT ---
 async function approveProba(probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const { isConfirmed } = await Swal.fire({
         title: '✅ Одобряване на модела',
         text: 'Потвърждавате ли, че пробният модел е преминал успешно тестовете и е годен за серийно производство?',
@@ -2267,10 +2325,11 @@ async function approveProba(probaId) {
 
     if (isConfirmed) {
         try {
-            await client.from('probi').update({
+            const { error: appErr } = await client.from('probi').update({
                 status: 'Одобрена',
                 completed_at: new Date().toISOString()
             }).eq('id', probaId);
+            if (appErr) throw appErr;
 
             await fetchProbiData(true);
             buildProbiUI();
@@ -2295,6 +2354,9 @@ async function approveProba(probaId) {
 }
 
 async function rejectProba(probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const { isConfirmed } = await Swal.fire({
         title: '❌ Отхвърляне на пробата',
         text: 'Сигурни ли сте, че моделът не отговаря на изискванията и трябва да се прекрати?',
@@ -2307,7 +2369,8 @@ async function rejectProba(probaId) {
 
     if (isConfirmed) {
         try {
-            await client.from('probi').update({ status: 'Отхвърлена' }).eq('id', probaId);
+            const { error: rejErr } = await client.from('probi').update({ status: 'Отхвърлена' }).eq('id', probaId);
+            if (rejErr) throw rejErr;
             await fetchProbiData(true);
             buildProbiUI();
         } catch (err) {
@@ -2317,6 +2380,9 @@ async function rejectProba(probaId) {
 }
 
 async function deleteProba(probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const { isConfirmed } = await Swal.fire({
         title: '🗑️ Изтриване на проба?',
         text: 'Това ще изтрие дефиницията на пробата, компонентите и наличностите в Склад Проби.',
@@ -2329,7 +2395,8 @@ async function deleteProba(probaId) {
 
     if (isConfirmed) {
         try {
-            await client.from('probi').delete().eq('id', probaId);
+            const { error: delErr } = await client.from('probi').delete().eq('id', probaId);
+            if (delErr) throw delErr;
             await fetchProbiData(true);
             buildProbiUI();
             Swal.fire('Изтрита', 'Пробата беше премахната.', 'success');
@@ -2341,7 +2408,14 @@ async function deleteProba(probaId) {
 
 // --- EXPORT TO OFFICIAL NOMENKLATURA & BOM ---
 async function openExportModal(probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const proba = probiCache.find(p => p.id === probaId);
+    if (!proba) {
+        Swal.fire('Грешка', 'Пробата не е намерена!', 'error');
+        return;
+    }
     const comps = probiComponentsCache[probaId] || [];
 
     const { isConfirmed } = await Swal.fire({
@@ -2350,7 +2424,7 @@ async function openExportModal(probaId) {
             <div style="text-align:left; font-size:0.9rem;">
                 Системата ще извърши следните действия:
                 <ul style="margin:10px 0; padding-left:20px; line-height:1.5;">
-                    <li>Вкарване на <b>${proba.name}</b> в таблица <code>Номенклатура</code> (Тип: "Резолвер")</li>
+                    <li>Вкарване на <b>${escapeProbiHtml(proba.name)}</b> в таблица <code>Номенклатура</code> (Тип: "Резолвер")</li>
                     <li>Вкарване на всички нови детайли (${comps.filter(c=>c.is_new).length} бр.) в <code>Номенклатура</code> и <code>marshruti</code></li>
                     <li>Генериране на записите в <code>bom</code> за пълното дърво на новия резолвер</li>
                 </ul>
@@ -2368,34 +2442,37 @@ async function openExportModal(probaId) {
         Swal.fire({ title: 'Прехвърляне на данните...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
         try {
             // 1. Insert root resolver into Номенклатура
-            await client.from('Номенклатура').upsert([{
+            const { error: rootUpsertErr } = await client.from('Номенклатура').upsert([{
                 "ID Детайл": proba.name,
                 "Вътрешно име": proba.name,
                 "Тип": "Резолвер",
                 "Описание": proba.notes || 'Одобрен след проба'
             }], { onConflict: 'ID Детайл' });
+            if (rootUpsertErr) throw rootUpsertErr;
 
             const normCode = (v) => String(v || '').trim().toLowerCase();
             // 2. Insert new components into Номенклатура and marshruti
             for (const c of comps) {
                 const isRootModel = normCode(c.part_code) === normCode(proba.name);
                 if (c.is_new) {
-                    await client.from('Номенклатура').upsert([{
+                    const { error: compUpsertErr } = await client.from('Номенклатура').upsert([{
                         "ID Детайл": c.part_code,
                         "Вътрешно име": c.part_code,
                         "Тип": isRootModel ? "Резолвер" : (c.parent_part_code ? "Под-детайл (от проба)" : "Детайл (от проба)"),
                         "ID Родител": c.material_code || null,
                         "Разходна норма": c.material_norm || 1
                     }], { onConflict: 'ID Детайл' });
+                    if (compUpsertErr) throw compUpsertErr;
 
                     if (c.custom_routes && c.custom_routes.length > 0) {
                         for (const r of c.custom_routes) {
-                            await client.from('marshruti').insert([{
+                            const { error: routeInsErr } = await client.from('marshruti').insert([{
                                 "Код на детайла": c.part_code,
                                 "№ Операция": r.op_num || 10,
                                 "Име на операция": r.op_name,
                                 "Машина": r.machine || ''
                             }]);
+                            if (routeInsErr) throw routeInsErr;
                         }
                     }
                 }
@@ -2403,11 +2480,12 @@ async function openExportModal(probaId) {
                 // 3. Insert BOM line (skip self-reference when c is the root final model)
                 if (!isRootModel) {
                     let parentCode = c.parent_part_code ? c.parent_part_code : proba.name;
-                    await client.from('bom').insert([{
+                    const { error: bomInsErr } = await client.from('bom').insert([{
                         "ID Родител": parentCode,
                         "ID Компонент": c.part_code,
                         "Количество": c.qty_per_unit || 1
                     }]);
+                    if (bomInsErr) throw bomInsErr;
                 }
             }
 
@@ -2423,16 +2501,19 @@ async function openExportModal(probaId) {
             });
 
             if (moveStock) {
-                const { data: pStock } = await client.from('probi_inventory').select('*').eq('proba_id', probaId).gt('quantity', 0);
+                const { data: pStock, error: pStockErr } = await client.from('probi_inventory').select('*').eq('proba_id', probaId).gt('quantity', 0);
+                if (pStockErr) throw pStockErr;
                 if (pStock && pStock.length > 0) {
                     for (const s of pStock) {
-                        await client.from('inventory').insert([{
+                        const { error: invInsErr } = await client.from('inventory').insert([{
                             "ID Детайл": s.part_code,
                             "Операция": s.operation,
                             "Количество": s.quantity
                         }]);
+                        if (invInsErr) throw invInsErr;
                     }
-                    await client.from('probi_inventory').delete().eq('proba_id', probaId);
+                    const { error: pDelErr } = await client.from('probi_inventory').delete().eq('proba_id', probaId);
+                    if (pDelErr) throw pDelErr;
                 }
             }
 

@@ -32,6 +32,40 @@ let searchDebounceTimer = null;
 const TOLERANCE_FAST_RATIO = 0.70; // под 70% от нормата -> аномално бърз (⚡)
 const TOLERANCE_SLOW_RATIO = 1.15; // до +15% над нормата -> в допустим толеранс (✓), над 115% -> забавяне (▲)
 
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function parseSafeTimestamp(val) {
+    if (!val) return null;
+    let s = String(val).trim();
+    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
+        s += 'Z';
+    }
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+}
+
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+    let all = [];
+    let start = 0;
+    while (true) {
+        const { data, error } = await buildQuery().range(start, start + pageSize - 1);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        all.push(...data);
+        if (data.length < pageSize) break;
+        start += pageSize;
+    }
+    return all;
+}
+
 function normRouteKey(detail, operation) {
     const d = String(detail || '').trim().toLowerCase().replace(/\s+/g, ' ');
     const op = String(operation || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -117,23 +151,26 @@ async function fetchAndRenderData() {
     let endIso = new Date(dateTo + 'T23:59:59').toISOString();
     
     try {
-        const [otchetiRes, routesRes] = await Promise.all([
-            client.from('otcheti')
-                  .select('*')
-                  .eq('Статус', 'Отчетено')
-                  .gte('Дата', startIso)
-                  .lte('Дата', endIso)
-                  .order('Дата', {ascending: true}),
-            client.from('marshruti')
-                  .select('*')
-                  .limit(100000)
+        const [otchetiData, routesData] = await Promise.all([
+            fetchAllRows(() => client.from('otcheti')
+                .select('*')
+                .eq('Статус', 'Отчетено')
+                .gte('Дата', startIso)
+                .lte('Дата', endIso)
+                .order('Дата', { ascending: true })
+                .order('id', { ascending: true })),
+            fetchAllRows(() => client.from('marshruti')
+                .select('*')
+                .order('id', { ascending: true }))
+                .catch(err => {
+                    console.warn("Грешка при зареждане на маршрутни карти:", err);
+                    return [];
+                })
         ]);
-        if (otchetiRes.error) throw otchetiRes.error;
-        if (routesRes.error) console.warn("Грешка при зареждане на маршрутни карти:", routesRes.error);
 
         currentNormsMap = {};
-        if (routesRes.data) {
-            routesRes.data.forEach(r => {
+        if (routesData) {
+            routesData.forEach(r => {
                 const norm = parseFloat(r['Норма (мин/бр)']);
                 if (!isNaN(norm) && norm > 0) {
                     const rawCode = String(r['Код на детайла'] || '').trim();
@@ -144,7 +181,7 @@ async function fetchAndRenderData() {
             });
         }
         
-        rawOtchetiData = (otchetiRes.data || []).filter(r => !isSystemReportRow(r));
+        rawOtchetiData = (otchetiData || []).filter(r => !isSystemReportRow(r));
         isGlobalHistoryLoaded = false;
         globalPartHistoryData = [];
 
@@ -156,7 +193,7 @@ async function fetchAndRenderData() {
         let opHtml = '<option value="ALL">Всички служители</option>';
         uniqueOps.forEach(op => {
             let sel = (op === currentSelected) ? 'selected' : '';
-            opHtml += `<option value="${op}" ${sel}>${op}</option>`;
+            opHtml += `<option value="${escapeHtml(op)}" ${sel}>${escapeHtml(op)}</option>`;
         });
         if (opSelect) {
             opSelect.innerHTML = opHtml;
@@ -254,21 +291,24 @@ async function fetchPartAllHistory(query) {
     const loader = document.getElementById('loading');
     if (loader) loader.style.display = 'flex';
     try {
-        const [otchetiRes, routesRes] = await Promise.all([
-            client.from('otcheti')
-                  .select('*')
-                  .eq('Статус', 'Отчетено')
-                  .ilike('ID Детайл', `%${query}%`)
-                  .order('Дата', { ascending: true }),
-            client.from('marshruti')
-                  .select('*')
-                  .limit(100000)
+        const [otchetiData, routesData] = await Promise.all([
+            fetchAllRows(() => client.from('otcheti')
+                .select('*')
+                .eq('Статус', 'Отчетено')
+                .ilike('ID Детайл', `%${query}%`)
+                .order('Дата', { ascending: true })
+                .order('id', { ascending: true })),
+            fetchAllRows(() => client.from('marshruti')
+                .select('*')
+                .order('id', { ascending: true }))
+                .catch(err => {
+                    console.warn("Грешка при зареждане на маршрутни карти:", err);
+                    return [];
+                })
         ]);
-        if (otchetiRes.error) throw otchetiRes.error;
-        if (routesRes.error) console.warn("Грешка при зареждане на маршрутни карти:", routesRes.error);
 
-        if (routesRes.data) {
-            routesRes.data.forEach(r => {
+        if (routesData) {
+            routesData.forEach(r => {
                 const norm = parseFloat(r['Норма (мин/бр)']);
                 if (!isNaN(norm) && norm > 0) {
                     const rawCode = String(r['Код на детайла'] || '').trim();
@@ -279,7 +319,7 @@ async function fetchPartAllHistory(query) {
             });
         }
 
-        globalPartHistoryData = (otchetiRes.data || []).filter(r => !isSystemReportRow(r));
+        globalPartHistoryData = (otchetiData || []).filter(r => !isSystemReportRow(r));
         isGlobalHistoryLoaded = true;
 
         // Update operator filter to show who worked on this part
@@ -290,7 +330,7 @@ async function fetchPartAllHistory(query) {
         let opHtml = '<option value="ALL">Всички служители</option>';
         uniqueOps.forEach(op => {
             let sel = (op === currentSelected) ? 'selected' : '';
-            opHtml += `<option value="${op}" ${sel}>${op}</option>`;
+            opHtml += `<option value="${escapeHtml(op)}" ${sel}>${escapeHtml(op)}</option>`;
         });
         if (opSelect) {
             opSelect.innerHTML = opHtml;
@@ -322,7 +362,7 @@ function clearDetailSearch() {
     let opHtml = '<option value="ALL">Всички служители</option>';
     uniqueOps.forEach(op => {
         let sel = (op === currentSelected) ? 'selected' : '';
-        opHtml += `<option value="${op}" ${sel}>${op}</option>`;
+        opHtml += `<option value="${escapeHtml(op)}" ${sel}>${escapeHtml(op)}</option>`;
     });
     if (opSelect) {
         opSelect.innerHTML = opHtml;
@@ -362,9 +402,9 @@ function updateSearchBadge() {
 
     badge.style.display = 'flex';
     if (isGlobalHistoryLoaded) {
-        badgeText.innerHTML = `🌐 Цялата история за <b>"${currentSearchQuery}"</b> (${globalPartHistoryData.length} отчитания от старта на системата)`;
+        badgeText.innerHTML = `🌐 Цялата история за <b>"${escapeHtml(currentSearchQuery)}"</b> (${globalPartHistoryData.length} отчитания от старта на системата)`;
     } else {
-        badgeText.innerHTML = `📅 Резултати в избрания период за <b>"${currentSearchQuery}"</b>`;
+        badgeText.innerHTML = `📅 Резултати в избрания период за <b>"${escapeHtml(currentSearchQuery)}"</b>`;
     }
 }
 
@@ -399,19 +439,14 @@ function renderCurrentView() {
         let operation = row['Операция'] || '-';
         let qty = parseFloat(row['Количество']) || 0;
         
-        let dateStr = row['Дата'];
-        if (dateStr && !dateStr.endsWith('Z')) dateStr += 'Z';
-        let endTime = new Date(dateStr);
-        
-        let startStr = row['Време Старт'];
-        if (startStr && !startStr.endsWith('Z')) startStr += 'Z';
-        let startTime = startStr ? new Date(startStr) : null;
+        let endTime = parseSafeTimestamp(row['Дата']);
+        let startTime = parseSafeTimestamp(row['Време Старт']);
         
         let durationMs = 0;
         let durationMin = 0;
         let durationText = '-';
         
-        if(startTime && endTime > startTime) {
+        if(startTime && endTime && endTime > startTime) {
             durationMs = endTime.getTime() - startTime.getTime();
             durationMin = Math.floor(durationMs / 60000);
             
@@ -442,13 +477,13 @@ function renderCurrentView() {
             // Custom HTML Tooltip for Timeline
             let tooltip = `
                 <div style="padding:10px; font-family:'Sofia Sans',sans-serif; background:#334155; color:#f8fafc; border:1px solid #475569; border-radius:4px;">
-                    <strong style="color:#38bdf8;">${taskLabel}</strong><br>
-                    <span style="color:#94a3b8;">Дата:</span> ${dateFormatted}<br>
-                    <span style="color:#94a3b8;">Оператор:</span> ${opName}<br>
+                    <strong style="color:#38bdf8;">${escapeHtml(taskLabel)}</strong><br>
+                    <span style="color:#94a3b8;">Дата:</span> ${escapeHtml(dateFormatted)}<br>
+                    <span style="color:#94a3b8;">Оператор:</span> ${escapeHtml(opName)}<br>
                     <span style="color:#94a3b8;">Количество:</span> <strong style="color:#10b981;">${qty} бр.</strong><br>
-                    <span style="color:#94a3b8;">Начало:</span> ${startTime.toLocaleTimeString()}<br>
-                    <span style="color:#94a3b8;">Край:</span> ${endTime.toLocaleTimeString()}<br>
-                    <span style="color:#94a3b8;">Продължителност:</span> <strong style="color:#f59e0b;">${durationText}</strong>${normInfoHtml}
+                    <span style="color:#94a3b8;">Начало:</span> ${escapeHtml(startTime.toLocaleTimeString())}<br>
+                    <span style="color:#94a3b8;">Край:</span> ${escapeHtml(endTime.toLocaleTimeString())}<br>
+                    <span style="color:#94a3b8;">Продължителност:</span> <strong style="color:#f59e0b;">${escapeHtml(durationText)}</strong>${normInfoHtml}
                 </div>
             `;
             
@@ -474,11 +509,15 @@ function renderCurrentView() {
                 detail: detail,
                 operation: operation,
                 qty: 0,
+                timedQty: 0,
                 durationMs: 0
             };
         }
         aggregatedStats[statKey].qty += qty;
-        aggregatedStats[statKey].durationMs += durationMs;
+        if (durationMs > 0) {
+            aggregatedStats[statKey].timedQty += qty;
+            aggregatedStats[statKey].durationMs += durationMs;
+        }
     });
 
     // Update Table Header
@@ -516,7 +555,7 @@ function renderCurrentView() {
     let keys = Object.keys(aggregatedStats);
     if (keys.length === 0) {
         let msg = currentSearchQuery 
-            ? `Няма намерени отчитания за детайл "${currentSearchQuery}".`
+            ? `Няма намерени отчитания за детайл "${escapeHtml(currentSearchQuery)}".`
             : `Няма намерени отчитания за избрания период.`;
         tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:30px; color:#94a3b8; font-style:italic;">${msg}</td></tr>`;
     }
@@ -540,8 +579,8 @@ function renderCurrentView() {
                    || null;
         let isTooFast = false;
 
-        if (stat.qty > 0 && stat.durationMs > 0) {
-            avgNumber = (stat.durationMs / 60000) / stat.qty;
+        if (stat.timedQty > 0 && stat.durationMs > 0) {
+            avgNumber = (stat.durationMs / 60000) / stat.timedQty;
             avgMinStr = `${avgNumber.toFixed(1)} мин/бр`;
             if (normVal) {
                 if (avgNumber < normVal * TOLERANCE_FAST_RATIO) {
@@ -586,15 +625,14 @@ function renderCurrentView() {
         if (isTooFast) {
             tr.style.background = 'rgba(234, 179, 8, 0.05)';
         }
-        let safeDet = stat.detail.replace(/'/g, "\\'");
-        let detailHtml = `<strong style="cursor:pointer; color:#f8fafc; transition:color 0.15s;" onmouseover="this.style.color='#38bdf8'" onmouseout="this.style.color='#f8fafc'" onclick="quickFilterByDetail('${safeDet}')" title="Кликни за бързо филтриране по този детайл">${stat.detail}</strong>`;
+        let detailHtml = `<strong class="js-detail-filter" data-detail="${escapeHtml(stat.detail)}" style="cursor:pointer; color:#f8fafc; transition:color 0.15s;" onmouseover="this.style.color='#38bdf8'" onmouseout="this.style.color='#f8fafc'" title="Кликни за бързо филтриране по този детайл">${escapeHtml(stat.detail)}</strong>`;
         let cellHighlight = isTooFast ? 'background:rgba(234, 179, 8, 0.12); border-left:3px solid #eab308; padding-left:8px;' : '';
 
         if (currentViewMode === 'operator') {
             tr.innerHTML = `
-                <td><strong style="color:#38bdf8;">${stat.operator}</strong></td>
+                <td><strong style="color:#38bdf8;">${escapeHtml(stat.operator)}</strong></td>
                 <td>${detailHtml}</td>
-                <td>${stat.operation}</td>
+                <td>${escapeHtml(stat.operation)}</td>
                 <td style="color:#10b981; font-weight:900;">${stat.qty} бр.</td>
                 <td style="color:#f59e0b; font-weight:600;">${timeStr}</td>
                 <td style="font-weight:700; ${cellHighlight}">${avgMinStr}</td>
@@ -602,11 +640,15 @@ function renderCurrentView() {
         } else {
             tr.innerHTML = `
                 <td>${detailHtml}</td>
-                <td>${stat.operation}</td>
+                <td>${escapeHtml(stat.operation)}</td>
                 <td style="color:#10b981; font-weight:900;">${stat.qty} бр.</td>
                 <td style="color:#f59e0b; font-weight:600;">${timeStr}</td>
                 <td style="font-weight:700; ${cellHighlight}">${avgMinStr}</td>
             `;
+        }
+        const detailEl = tr.querySelector('.js-detail-filter');
+        if (detailEl) {
+            detailEl.addEventListener('click', () => quickFilterByDetail(detailEl.dataset.detail || ''));
         }
         tbody.appendChild(tr);
     }

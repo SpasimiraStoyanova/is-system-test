@@ -566,16 +566,39 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx) {
     const qFrom = new Date(Date.UTC(year, monthIdx, 0, 0, 0, 0)).toISOString();
     const qTo = new Date(Date.UTC(year, monthIdx + 1, 2, 23, 59, 59, 999)).toISOString();
 
+    const fetchAllSalaryRows = async (table, selectCols, extraFilter = null, orderBy = null) => {
+        if (typeof window.fetchAllAdminRows === 'function') {
+            return await window.fetchAllAdminRows(table, selectCols, extraFilter, orderBy);
+        }
+        const PAGE_SIZE = 1000;
+        let allRows = [];
+        let start = 0;
+        while (true) {
+            let q = client.from(table).select(selectCols);
+            if (typeof extraFilter === 'function') q = extraFilter(q) || q;
+            if (orderBy && orderBy.column) q = q.order(orderBy.column, { ascending: orderBy.ascending !== false });
+            const { data, error } = await q.range(start, start + PAGE_SIZE - 1);
+            if (error) return { data: allRows, error };
+            if (!data || data.length === 0) break;
+            allRows = allRows.concat(data);
+            if (data.length < PAGE_SIZE) break;
+            start += PAGE_SIZE;
+        }
+        return { data: allRows, error: null };
+    };
+
     const [persRes, checkRes, auditsRes, workers3sRes, otchetiRes, savedLogsRes] = await Promise.all([
         client.from('personal').select('*').eq('Статус', 'Активен'),
-        client.from('chekiraniya').select('*').gte('Време', qFrom).lte('Време', qTo).order('Време', { ascending: true }).limit(100000),
-        client.from('audit_3s_logs').select('*').gte('created_at', qFrom).lte('created_at', qTo).order('created_at', { ascending: false }).limit(10000),
+        fetchAllSalaryRows('chekiraniya', '*', q => q.gte('Време', qFrom).lte('Време', qTo), { column: 'Време', ascending: true }),
+        fetchAllSalaryRows('audit_3s_logs', '*', q => q.gte('created_at', qFrom).lte('created_at', qTo), { column: 'created_at', ascending: false }),
         client.from('audit_3s_workers').select('*').eq('is_active', true),
-        client.from('otcheti').select('id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"').gte('Дата', qFrom).lte('Дата', qTo).limit(50000),
+        fetchAllSalaryRows('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"', q => q.gte('Дата', qFrom).lte('Дата', qTo), { column: 'Дата', ascending: true }),
         client.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year).then(r => r).catch(() => ({ data: [] }))
     ]);
 
     if (persRes.error) throw persRes.error;
+    if (checkRes.error) throw checkRes.error;
+    if (otchetiRes.error) throw otchetiRes.error;
     const workers = persRes.data || [];
     const allChecks = checkRes.data || [];
     const allAudits = auditsRes.data || [];
@@ -809,7 +832,7 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx) {
             // 2. Отчети за месеца (Непопълнен дневен отчет + Брак записи)
             const workerOtcheti = monthOtcheti.filter(o => {
                 const op = salNorm(o['Оператор']);
-                return op === email || op === nameNorm || (nameNorm.length >= 3 && op.includes(nameNorm));
+                return op !== '' && ((email && op === email) || (nameNorm && op === nameNorm));
             });
 
             const reportedDatesSet = new Set();
@@ -1410,7 +1433,7 @@ window.showDisciplineModal = function (idx) {
     `).join('');
 
     Swal.fire({
-        title: `⚖️ Дисциплина (60%): ${calc.workerName}`,
+        title: `⚖️ Дисциплина (60%): ${salEsc(calc.workerName)}`,
         width: 760,
         html: `
             <div style="text-align:left; font-size:0.88em; max-height:70vh; overflow-y:auto;">
@@ -1587,7 +1610,7 @@ window.show3sDetailsModal = function (idx) {
     `).join('');
 
     Swal.fire({
-        title: `🧹 3S Одити (30%): ${calc.workerName}`,
+        title: `🧹 3S Одити (30%): ${salEsc(calc.workerName)}`,
         width: 700,
         html: `
             <div style="text-align:left; font-size:0.88em;">
@@ -1673,7 +1696,7 @@ window.openManagerScoreModal = function (idx) {
     const isViewer = typeof window.isViewerMode === 'function' && window.isViewerMode();
 
     Swal.fire({
-        title: `👔 Оценка на ръководителя (10%): ${calc.workerName}`,
+        title: `👔 Оценка на ръководителя (10%): ${salEsc(calc.workerName)}`,
         html: `
             <div style="text-align:left; font-size:0.9em; display:flex; flex-direction:column; gap:10px;">
                 <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px; font-size:0.85em; color:#475569;">
@@ -1725,7 +1748,7 @@ window.openRewardsModal = function (idx) {
     `).join('');
 
     Swal.fire({
-        title: `🎁 Поощрения (+ EUR): ${calc.workerName}`,
+        title: `🎁 Поощрения (+ EUR): ${salEsc(calc.workerName)}`,
         width: 660,
         html: `
             <div style="text-align:left; font-size:0.88em;">
@@ -1750,10 +1773,11 @@ window.openRewardsModal = function (idx) {
                     </div>
                     <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                         <input id="rewTypeInp" type="text" placeholder="Вид (напр. Kaizen)" style="flex:1; min-width:130px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;">
-                        <input id="rewAmtInp" type="number" step="any" placeholder="EUR" style="width:75px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-weight:800; text-align:center;">
+                        <input id="rewAmtInp" type="number" step="any" placeholder="EUR" oninput="var e=document.getElementById('rewValidationErr'); if(e){e.style.display='none'; e.textContent='';}" style="width:75px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-weight:800; text-align:center;">
                         <input id="rewNoteInp" type="text" placeholder="Обосновка..." style="flex:1.4; min-width:140px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;">
                         <button type="button" onclick="addWorkerReward(${idx})" style="padding:6px 12px; background:#16a34a; color:#fff; border:none; border-radius:6px; font-weight:800; cursor:pointer;">Добави</button>
                     </div>
+                    <div id="rewValidationErr" style="display:none; margin-top:6px; padding:5px 8px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; border-radius:5px; font-size:0.84em; font-weight:700;"></div>
                 </div>
                 `}
 
@@ -1776,8 +1800,16 @@ window.openRewardsModal = function (idx) {
 window.presetReward = function (type, amt) {
     const t = document.getElementById('rewTypeInp');
     const a = document.getElementById('rewAmtInp');
+    const errEl = document.getElementById('rewValidationErr');
     if (t) t.value = type;
     if (a) a.value = amt;
+    if (errEl) {
+        errEl.style.display = 'none';
+        errEl.textContent = '';
+    }
+    if (typeof Swal !== 'undefined' && typeof Swal.resetValidationMessage === 'function') {
+        Swal.resetValidationMessage();
+    }
 };
 
 window.toggleWorkerPerfectMonth = function (workerIdx, checked) {
@@ -1792,11 +1824,24 @@ window.addWorkerReward = function (workerIdx) {
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     const type = (document.getElementById('rewTypeInp')?.value || 'Поощрение').trim();
-    const amount = parseFloat(document.getElementById('rewAmtInp')?.value) || 0;
+    const amtEl = document.getElementById('rewAmtInp');
+    const amount = parseFloat(amtEl?.value) || 0;
     const note = (document.getElementById('rewNoteInp')?.value || '').trim();
+    const errEl = document.getElementById('rewValidationErr');
     if (amount <= 0) {
-        Swal.showValidationMessage('Въведете сума > 0 EUR');
+        if (errEl) {
+            errEl.textContent = '⚠️ Въведете сума > 0 EUR.';
+            errEl.style.display = 'block';
+        }
+        if (amtEl) amtEl.focus();
         return;
+    }
+    if (errEl) {
+        errEl.style.display = 'none';
+        errEl.textContent = '';
+    }
+    if (typeof Swal !== 'undefined' && typeof Swal.resetValidationMessage === 'function') {
+        Swal.resetValidationMessage();
     }
     calc.rewards.push({ type, amount, note });
     recomputeWorkerCalculations(workerIdx);
@@ -2106,7 +2151,7 @@ window.openWorkerPositionLevelModal = function (idx) {
     ).join('');
 
     Swal.fire({
-        title: `🏷️ Позиция и Ниво: ${calc.workerName}`,
+        title: `🏷️ Позиция и Ниво: ${salEsc(calc.workerName)}`,
         width: 560,
         html: `
             <div style="text-align:left; font-size:0.9em; display:flex; flex-direction:column; gap:10px;">

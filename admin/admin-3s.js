@@ -12,6 +12,7 @@ let audit3sLogsCache = [];
 let audit3sSectorWorkersCache = [];
 let allPersonnelListCache = [];
 let editingQuestionId = null;
+let current3sSearchQuery = '';
 
 async function render3sTab(forceRefresh = false) {
     const mainTable = document.getElementById('mainTable');
@@ -206,6 +207,18 @@ function render3sSettingsSubTab() {
     let assignedWorkerNames = new Set(sectorWorkers.map(w => w.worker_name));
     let unassignedWorkers = allPersonnelListCache.filter(p => !assignedWorkerNames.has(p['Име']));
 
+    if (current3sSearchQuery) {
+        const q = current3sSearchQuery.toLowerCase();
+        sectorQuestions = sectorQuestions.filter(item =>
+            (item.question_title && item.question_title.toLowerCase().includes(q)) ||
+            (item.question_desc && item.question_desc.toLowerCase().includes(q)) ||
+            (item.question_code && item.question_code.toLowerCase().includes(q)) ||
+            (item.category && item.category.toLowerCase().includes(q))
+        );
+        sectorAreas = sectorAreas.filter(a => a.area_name && a.area_name.toLowerCase().includes(q));
+        sectorWorkers = sectorWorkers.filter(w => w.worker_name && w.worker_name.toLowerCase().includes(q));
+    }
+
     let sectorButtonsHtml = sectors.map(s => `
         <button type="button" onclick="select3sSector('${s}')" style="background:${current3sSector===s?'#1e293b':'#f1f5f9'}; color:${current3sSector===s?'#ffffff':'#334155'}; border:1.5px solid ${current3sSector===s?'#1e293b':'#cbd5e1'}; padding:8px 18px; border-radius:20px; font-weight:800; cursor:pointer; font-size:0.92em; display:inline-flex; align-items:center; gap:6px;">
             <span>${s==='Измерване и монтаж'?'🔧':(s==='Бобиньорки'?'🧵':'⚙️')}</span> ${s}
@@ -243,7 +256,7 @@ function render3sSettingsSubTab() {
                                     <div>
                                         <span style="font-size:0.75em; font-weight:800; background:#e0e7ff; color:#4338ca; padding:2px 8px; border-radius:4px; text-transform:uppercase;">${escapeHtml(q.category)}</span>
                                         <h4 style="margin:4px 0 0 0; font-size:1.05em; font-weight:800; color:#1e293b;">
-                                            ${q.question_code ? q.question_code + ' ' : ''}${escapeHtml(q.question_title)}
+                                            ${q.question_code ? escapeHtml(q.question_code) + ' ' : ''}${escapeHtml(q.question_title)}
                                         </h4>
                                     </div>
                                     <div style="display:flex; gap:6px;">
@@ -357,6 +370,9 @@ function render3sSettingsSubTab() {
 
 // Auditor Save
 async function saveSectorAuditor() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const input = document.getElementById('sectorAuditorInput');
     const name = (input.value || '').trim();
     if (!name) {
@@ -401,6 +417,9 @@ async function saveSectorAuditor() {
 
 // Sector Workers Add / Delete
 async function addSectorWorker() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const select = document.getElementById('newSectorWorkerSelect');
     const workerName = select ? select.value : '';
     if (!workerName) return;
@@ -420,6 +439,9 @@ async function addSectorWorker() {
 }
 
 async function deleteSectorWorker(workerId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
         const { error } = await client
             .from('audit_3s_workers')
@@ -436,6 +458,9 @@ async function deleteSectorWorker(workerId) {
 
 // Area Add / Delete
 async function addSectorArea() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const input = document.getElementById('newAreaNameInput');
     const name = (input.value || '').trim();
     if (!name) return;
@@ -456,6 +481,9 @@ async function addSectorArea() {
 }
 
 async function deleteSectorArea(areaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
         const { error } = await client
             .from('audit_3s_areas')
@@ -472,6 +500,9 @@ async function deleteSectorArea(areaId) {
 
 // Question Modal Logic
 function openAdd3sQuestionModal() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     editingQuestionId = null;
     document.getElementById('modal3sTitle').innerText = `➕ Нов въпрос за "${current3sSector}"`;
     document.getElementById('m3sCategory').value = '1. Sort (Сортиране)';
@@ -488,6 +519,9 @@ function openAdd3sQuestionModal() {
 }
 
 function openEdit3sQuestionModal(questionId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let q = audit3sTemplatesCache.find(item => item.id === questionId);
     if (!q) return;
 
@@ -518,6 +552,9 @@ function close3sQuestionModal() {
 }
 
 async function save3sQuestion() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let title = document.getElementById('m3sTitleInput').value.trim();
     if (!title) {
         Swal.fire('Внимание', 'Моля, въведете заглавие на въпроса.', 'warning');
@@ -570,6 +607,9 @@ async function save3sQuestion() {
 }
 
 async function delete3sQuestion(questionId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const res = await Swal.fire({
         title: 'Изтриване на този въпрос?',
         text: 'Въпросът няма да се появява повече в бъдещите одити.',
@@ -607,6 +647,16 @@ function render3sLogsSubTab() {
     let filtered = audit3sLogsCache;
     if (logsSectorFilter !== 'all') {
         filtered = filtered.filter(l => l.sector === logsSectorFilter);
+    }
+    if (current3sSearchQuery) {
+        const q = current3sSearchQuery.toLowerCase();
+        filtered = filtered.filter(l =>
+            (l.target_name && l.target_name.toLowerCase().includes(q)) ||
+            (l.auditor_name && l.auditor_name.toLowerCase().includes(q)) ||
+            (l.sector && l.sector.toLowerCase().includes(q)) ||
+            (l.notes && l.notes.toLowerCase().includes(q)) ||
+            (l.audit_date && String(l.audit_date).toLowerCase().includes(q))
+        );
     }
 
     area.innerHTML = `
@@ -727,7 +777,7 @@ function view3sLogDetails(logId) {
         return `
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:8px; text-align:left;">
                 <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                    <span style="font-weight:700; color:#1e293b;">Въпрос #${qId}</span>
+                    <span style="font-weight:700; color:#1e293b;">Въпрос #${escapeHtml(qId)}</span>
                     <strong style="color:${ans.points===4?'#10b981':'#f59e0b'};">${ans.points} / 4 т.</strong>
                 </div>
                 <div style="font-size:0.88em; color:#475569;">${escapeHtml(ans.text)}</div>
@@ -778,32 +828,22 @@ function export3sLogsToExcel() {
     let ws = XLSX.utils.json_to_sheet(data);
     let wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "3S_Одити");
-    XLSX.writeFile(wb, `3S_Oditi_${new Date().toISOString().split('T')[0]}.xlsx`);
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    XLSX.writeFile(wb, `3S_Oditi_${todayStr}.xlsx`);
 }
 
 function on3sSearchFromGlobal(query) {
+    current3sSearchQuery = String(query || '').trim();
     if (current3sSubTab === 'logs') {
-        const q = query.toLowerCase().trim();
-        if (!q) {
-            render3sLogsSubTab();
-            return;
-        }
-        let filtered = audit3sLogsCache.filter(l => 
-            (l.target_name && l.target_name.toLowerCase().includes(q)) ||
-            (l.auditor_name && l.auditor_name.toLowerCase().includes(q)) ||
-            (l.sector && l.sector.toLowerCase().includes(q)) ||
-            (l.notes && l.notes.toLowerCase().includes(q))
-        );
-        // Temporary update cache for display
-        let orig = audit3sLogsCache;
-        audit3sLogsCache = filtered;
         render3sLogsSubTab();
-        audit3sLogsCache = orig;
+    } else {
+        render3sSettingsSubTab();
     }
 }
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

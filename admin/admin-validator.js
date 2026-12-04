@@ -5,6 +5,46 @@
 let validatorResults = [];
 let currentValidatorFilter = 'all';
 
+function escapeValidatorHtml(str) {
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function safeValidatorUrl(url) {
+    const clean = String(url || '').trim();
+    return /^https?:\/\//i.test(clean) ? escapeValidatorHtml(clean) : '';
+}
+
+function encodeValidatorUriArg(str) {
+    return encodeURIComponent(String(str == null ? '' : str)).replace(/'/g, '%27');
+}
+
+async function fetchAllValidatorRows(tableName, selectCols = '*', extraFilter = null) {
+    if (!extraFilter && selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(tableName);
+    }
+    const all = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        let query = client.from(tableName).select(selectCols).range(from, from + step - 1);
+        if (typeof extraFilter === 'function') {
+            query = extraFilter(query);
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data && data.length > 0) all.push(...data);
+        if (!data || data.length < step) break;
+        from += step;
+    }
+    return all;
+}
+
 window.openPlanValidatorModal = async function() {
     const backdrop = document.getElementById('planValidatorModalBackdrop');
     if (!backdrop) return;
@@ -32,7 +72,7 @@ async function initValidatorSelectors() {
     const currentYear = new Date().getFullYear();
     
     try {
-        const { data: plans } = await client.from('plan').select('Месец, Година').limit(500);
+        const plans = await fetchAllValidatorRows('plan', 'Месец, Година');
         let foundMonths = new Set();
         let foundYears = new Set();
         
@@ -79,26 +119,21 @@ window.runPlanValidation = async function() {
     content.innerHTML = `
         <div style="text-align: center; padding: 50px 20px;">
             <div style="font-size: 2.2em; animation: spin 1s linear infinite; display: inline-block;">⚙️</div>
-            <div style="font-size: 1.1em; font-weight: 700; color: #475569; margin-top: 15px;">Анализиране на план за ${selectedMonth} ${selectedYear}...</div>
+            <div style="font-size: 1.1em; font-weight: 700; color: #475569; margin-top: 15px;">Анализиране на план за ${escapeValidatorHtml(selectedMonth)} ${escapeValidatorHtml(selectedYear)}...</div>
             <div style="font-size: 0.85em; color: #94a3b8; margin-top: 5px;">Проверка на технологични маршрути, Номенклатура (заготовки), BOM състав и склад материали</div>
         </div>
     `;
     if (statusText) statusText.innerText = 'Зареждане...';
 
     try {
-        // 1. Fetch plans for selected month/year
-        const { data: plans, error: pErr } = await client.from('plan')
-            .select('*')
-            .eq('Месец', selectedMonth)
-            .eq('Година', selectedYear)
-            .limit(10000);
-        if (pErr) throw pErr;
+        // 1. Fetch plans for selected month/year (paginated)
+        const plans = await fetchAllValidatorRows('plan', '*', q => q.eq('Месец', selectedMonth).eq('Година', selectedYear));
 
         if (!plans || plans.length === 0) {
             content.innerHTML = `
                 <div style="text-align:center; padding:50px 20px; color:#64748b;">
                     <div style="font-size: 3em; margin-bottom: 10px;">📅</div>
-                    <div style="font-weight: 700; font-size: 1.15em; color: #334155;">Няма въведени детайли в плана за ${selectedMonth} ${selectedYear}.</div>
+                    <div style="font-weight: 700; font-size: 1.15em; color: #334155;">Няма въведени детайли в плана за ${escapeValidatorHtml(selectedMonth)} ${escapeValidatorHtml(selectedYear)}.</div>
                     <div style="margin-top: 8px;">Можете да заредите план от PDF или да добавите детайли от таб "Месечен План".</div>
                 </div>
             `;
@@ -106,20 +141,14 @@ window.runPlanValidation = async function() {
             return;
         }
 
-        // 2. Fetch routes, BOMs, inventory and nomenclature
-        const [routesRes, bomRes, skladRes, invRes, nomRes] = await Promise.all([
-            client.from('marshruti').select('*').limit(50000),
-            client.from('bom').select('*').limit(50000),
-            client.from('sklad').select('*').limit(50000),
-            client.from('inventory').select('*').limit(50000),
-            client.from('Номенклатура').select('*').limit(50000)
+        // 2. Fetch routes, BOMs, inventory and nomenclature (paginated)
+        const [routesData, bomData, skladData, invData, nomData] = await Promise.all([
+            fetchAllValidatorRows('marshruti'),
+            fetchAllValidatorRows('bom'),
+            fetchAllValidatorRows('sklad'),
+            fetchAllValidatorRows('inventory'),
+            fetchAllValidatorRows('Номенклатура')
         ]);
-
-        const routesData = routesRes.data || [];
-        const bomData = bomRes.data || [];
-        const skladData = skladRes.data || [];
-        const invData = invRes.data || [];
-        const nomData = nomRes.data || [];
 
         // Build Nomenclature map (Keyed by both ID Детайл and Вътрешно име)
         const nomMap = {};
@@ -413,7 +442,7 @@ window.runPlanValidation = async function() {
 
     } catch (err) {
         console.error('Validation error:', err);
-        content.innerHTML = `<div style="text-align:center; padding:30px; color:#ef4444; font-weight:700;">Грешка при валидиране: ${err.message}</div>`;
+        content.innerHTML = `<div style="text-align:center; padding:30px; color:#ef4444; font-weight:700;">Грешка при валидиране: ${escapeValidatorHtml(err.message)}</div>`;
     }
 };
 
@@ -526,20 +555,24 @@ function renderValidatorResults() {
             const badgeColor = isError ? '#b91c1c' : (isWarn ? '#92400e' : '#166534');
             const badgeText = isError ? '🔴 БЛОКИРАЩ ПРОБЛЕМ' : (isWarn ? '🟡 ПРЕПОРЪКА' : '🟢 100% ГОТОВ ЗА СТАРТ');
 
+            const safeItemArg = encodeValidatorUriArg(item.code || item.name);
+            const safeDrawingHref = safeValidatorUrl(item.drawingLink);
+            const safeUnit = escapeValidatorHtml(item.unit);
+
             html += `
                 <div style="background: ${bgColor}; border: 1px solid ${borderColor}; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.03); display: flex; flex-direction: column; gap: 10px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
                         <div>
-                            <span style="font-weight: 800; font-size: 1.05em; color: #0f172a;">${item.name}</span>
-                            ${item.code && item.code !== item.name ? `<span style="color: #64748b; font-size: 0.88em; margin-left: 6px;">(${item.code})</span>` : ''}
+                            <span style="font-weight: 800; font-size: 1.05em; color: #0f172a;">${escapeValidatorHtml(item.name)}</span>
+                            ${item.code && item.code !== item.name ? `<span style="color: #64748b; font-size: 0.88em; margin-left: 6px;">(${escapeValidatorHtml(item.code)})</span>` : ''}
                             <span style="margin-left: 10px; background: #f1f5f9; color: #334155; font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 0.82em;">План: ${item.targetQty} бр.</span>
                         </div>
                         <div style="display: flex; align-items: center; gap: 8px;">
                             ${item.recipeType === 'bom' ? `
-                                <button type="button" onclick="openResolverTree('${item.code || item.name}')" style="background:#f1f5f9; color:#0284c7; border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-weight:700; cursor:pointer; font-size:0.8em;" title="Визуален състав и дърво на изделието">🌳 Състав (Резолвер)</button>
+                                <button type="button" onclick="openResolverTree(decodeURIComponent('${safeItemArg}'))" style="background:#f1f5f9; color:#0284c7; border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-weight:700; cursor:pointer; font-size:0.8em;" title="Визуален състав и дърво на изделието">🌳 Състав (Резолвер)</button>
                             ` : ''}
-                            ${item.drawingLink ? `
-                                <a href="${item.drawingLink}" target="_blank" rel="noopener" style="background:#f8fafc; color:#475569; border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-weight:700; font-size:0.8em; text-decoration:none; display:inline-flex; align-items:center; gap:4px;" title="Отвори чертеж">📐 Чертеж</a>
+                            ${safeDrawingHref ? `
+                                <a href="${safeDrawingHref}" target="_blank" rel="noopener noreferrer" style="background:#f8fafc; color:#475569; border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-weight:700; font-size:0.8em; text-decoration:none; display:inline-flex; align-items:center; gap:4px;" title="Отвори чертеж">📐 Чертеж</a>
                             ` : ''}
                             <span style="background: ${badgeBg}; color: ${badgeColor}; font-weight: 800; font-size: 0.78em; padding: 4px 10px; border-radius: 12px; letter-spacing: 0.3px;">${badgeText}</span>
                         </div>
@@ -554,7 +587,7 @@ function renderValidatorResults() {
                             ${item.recipeType === 'bom' ? `
                                 ✅ <b>BOM:</b> ${item.bomsCount} съставни части
                             ` : (item.recipeType === 'nom' ? `
-                                ✅ <b>Заготовка:</b> ${item.nomParent} <span style="color:#64748b;">(${item.norm > 0 ? item.norm + ' ' + item.unit + '/бр.' : 'по спецификация'})</span>
+                                ✅ <b>Заготовка:</b> ${escapeValidatorHtml(item.nomParent)} <span style="color:#64748b;">(${item.norm > 0 ? item.norm + ' ' + safeUnit + '/бр.' : 'по спецификация'})</span>
                             ` : `
                                 <span style="color:#d97706; font-weight:bold;">⚠️ Липсва заготовка / BOM</span>
                             `)}
@@ -565,7 +598,7 @@ function renderValidatorResults() {
                             ` : (item.inHouseParts.length > 0 ? `
                                 <span style="color:#0284c7; font-weight:bold;">⚙️ Цехови детайли: ${item.inHouseParts.length} бр.</span>
                             ` : (item.warehouseMaterialsOk.length > 0 ? `
-                                <span style="color:#16a34a; font-weight:bold;">✅ Материал на склад: Наличен (${item.warehouseMaterialsOk[0].available} ${item.warehouseMaterialsOk[0].unit || ''})</span>
+                                <span style="color:#16a34a; font-weight:bold;">✅ Материал на склад: Наличен (${item.warehouseMaterialsOk[0].available} ${escapeValidatorHtml(item.warehouseMaterialsOk[0].unit || '')})</span>
                             ` : `
                                 <span style="color:#16a34a; font-weight:bold;">✅ Материали: На склад</span>
                             `))}
@@ -582,9 +615,9 @@ function renderValidatorResults() {
                             ${item.inHouseParts.map(p => `
                                 <div style="display: flex; justify-content: space-between; align-items: center; padding: 3px 0; border-bottom: 1px dashed #e2e8f0;">
                                     <div>
-                                        <b style="color: #0f172a;">${p.code}</b> — ${p.needed} бр.
+                                        <b style="color: #0f172a;">${escapeValidatorHtml(p.code)}</b> — ${p.needed} бр.
                                         <span style="color: #64748b; font-size: 0.9em; margin-left: 6px;">
-                                            (${p.hasRoutes ? `⚙️ ${p.routesCount} оп.: ${p.opsSummary}` : '<span style="color:#d97706; font-weight:700;">⚠️ Липсва маршрут</span>'})
+                                            (${p.hasRoutes ? `⚙️ ${p.routesCount} оп.: ${escapeValidatorHtml(p.opsSummary)}` : '<span style="color:#d97706; font-weight:700;">⚠️ Липсва маршрут</span>'})
                                         </span>
                                     </div>
                                     <div>
@@ -604,18 +637,18 @@ function renderValidatorResults() {
                         <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 2px;">
                             ${item.errors.map(e => `
                                 <div style="display: flex; align-items: center; justify-content: space-between; background: #fef2f2; border: 1px solid #fecaca; padding: 6px 12px; border-radius: 6px; font-size: 0.85em; color: #991b1b;">
-                                    <div><b>❌ ${e.title}:</b> ${e.desc}</div>
+                                    <div><b>❌ ${escapeValidatorHtml(e.title)}:</b> ${escapeValidatorHtml(e.desc)}</div>
                                     ${e.type === 'missing_route' ? `
-                                        <button type="button" onclick="quickAddRouteFromValidator('${item.code || item.name}')" style="background:#dc2626; color:white; border:none; padding:4px 10px; border-radius:4px; font-weight:700; cursor:pointer; font-size:0.8em; white-space:nowrap; margin-left:10px;">➕ Добави Маршрут</button>
+                                        <button type="button" onclick="quickAddRouteFromValidator(decodeURIComponent('${safeItemArg}'))" style="background:#dc2626; color:white; border:none; padding:4px 10px; border-radius:4px; font-weight:700; cursor:pointer; font-size:0.8em; white-space:nowrap; margin-left:10px;">➕ Добави Маршрут</button>
                                     ` : ''}
                                 </div>
                             `).join('')}
 
                             ${item.warnings.map(w => `
                                 <div style="display: flex; align-items: center; justify-content: space-between; background: #fffbeb; border: 1px solid #fef3c7; padding: 6px 12px; border-radius: 6px; font-size: 0.85em; color: #92400e;">
-                                    <div><b>⚠️ ${w.title}:</b> ${w.desc}</div>
+                                    <div><b>⚠️ ${escapeValidatorHtml(w.title)}:</b> ${escapeValidatorHtml(w.desc)}</div>
                                     ${w.type === 'missing_recipe' ? `
-                                        <button type="button" onclick="quickEditNomenclatureFromValidator('${item.code || item.name}')" style="background:#d97706; color:white; border:none; padding:4px 10px; border-radius:4px; font-weight:700; cursor:pointer; font-size:0.8em; white-space:nowrap; margin-left:10px;">➕ Задай в Номенклатура</button>
+                                        <button type="button" onclick="quickEditNomenclatureFromValidator(decodeURIComponent('${safeItemArg}'))" style="background:#d97706; color:white; border:none; padding:4px 10px; border-radius:4px; font-weight:700; cursor:pointer; font-size:0.8em; white-space:nowrap; margin-left:10px;">➕ Задай в Номенклатура</button>
                                     ` : ''}
                                 </div>
                             `).join('')}
@@ -647,10 +680,10 @@ window.quickEditNomenclatureFromValidator = function(detailName) {
     window.closePlanValidatorModal();
     switchTab('nomenklatura');
     setTimeout(() => {
-        const searchInput = document.getElementById('adminGlobalSearch');
+        const searchInput = document.getElementById('searchInput');
         if (searchInput) {
             searchInput.value = detailName;
-            filterTableRows();
+            if (typeof filterTable === 'function') filterTable();
         }
     }, 200);
 };

@@ -51,36 +51,41 @@ BEGIN
         FROM parsed_routes
         WHERE op_name = p_op;
 
-        WITH parsed_routes AS (
-            SELECT
-                CASE
-                    WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
-                    THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
-                    ELSE NULL
-                END AS op_num,
-                LOWER(TRIM(COALESCE(r->>'op_name', r->>'Име на операция', ''))) AS op_name
-            FROM jsonb_array_elements(custom_routes_json) AS r
-        )
-        SELECT op_name INTO prev_op
-        FROM parsed_routes
-        WHERE op_name != ''
-          AND (current_op_num IS NULL OR op_num < current_op_num)
-        ORDER BY op_num DESC NULLS LAST
-        LIMIT 1;
+        IF current_op_num IS NOT NULL THEN
+            WITH parsed_routes AS (
+                SELECT
+                    CASE
+                        WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                        THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
+                        ELSE NULL
+                    END AS op_num,
+                    LOWER(TRIM(COALESCE(r->>'op_name', r->>'Име на операция', ''))) AS op_name
+                FROM jsonb_array_elements(custom_routes_json) AS r
+            )
+            SELECT op_name INTO prev_op
+            FROM parsed_routes
+            WHERE op_name != ''
+              AND op_num < current_op_num
+            ORDER BY op_num DESC NULLS LAST
+            LIMIT 1;
 
-        WITH parsed_routes AS (
-            SELECT
-                CASE
-                    WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
-                    THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
-                    ELSE NULL
-                END AS op_num
-            FROM jsonb_array_elements(custom_routes_json) AS r
-        )
-        SELECT NOT EXISTS (
-            SELECT 1 FROM parsed_routes
-            WHERE current_op_num IS NOT NULL AND op_num > current_op_num
-        ) INTO is_last_op;
+            WITH parsed_routes AS (
+                SELECT
+                    CASE
+                        WHEN TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                        THEN CAST(TRIM(COALESCE(r->>'op_num', r->>'№ Операция', '')) AS numeric)
+                        ELSE NULL
+                    END AS op_num
+                FROM jsonb_array_elements(custom_routes_json) AS r
+            )
+            SELECT NOT EXISTS (
+                SELECT 1 FROM parsed_routes
+                WHERE op_num > current_op_num
+            ) INTO is_last_op;
+        ELSE
+            prev_op := NULL;
+            is_last_op := false;
+        END IF;
 
         RETURN;
     END IF;
@@ -92,18 +97,23 @@ BEGIN
     ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
     LIMIT 1;
 
-    SELECT LOWER(TRIM("Име на операция")) INTO prev_op
-    FROM public.marshruti
-    WHERE LOWER(TRIM("Код на детайла")) = p_detail
-      AND (current_op_num IS NULL OR CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) < current_op_num)
-    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
-    LIMIT 1;
-
-    SELECT NOT EXISTS (
-        SELECT 1 FROM public.marshruti
+    IF current_op_num IS NOT NULL THEN
+        SELECT LOWER(TRIM("Име на операция")) INTO prev_op
+        FROM public.marshruti
         WHERE LOWER(TRIM("Код на детайла")) = p_detail
-          AND (current_op_num IS NOT NULL AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) > current_op_num)
-    ) INTO is_last_op;
+          AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) < current_op_num
+        ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
+        LIMIT 1;
+
+        SELECT NOT EXISTS (
+            SELECT 1 FROM public.marshruti
+            WHERE LOWER(TRIM("Код на детайла")) = p_detail
+              AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) > current_op_num
+        ) INTO is_last_op;
+    ELSE
+        prev_op := NULL;
+        is_last_op := false;
+    END IF;
 END;
 $$;
 
@@ -136,14 +146,14 @@ BEGIN
     IF new_operator ILIKE '%СИСТЕМА (Бракуван Компонент)%' THEN RETURN; END IF;
     IF new_op ILIKE 'Опаковане%' THEN RETURN; END IF;
 
-    -- Проверка дали детайлът е материал (от Номенклатура, склад или операция Склад Материали)
+    -- Проверка дали детайлът е материал (от Номенклатура или склад)
     SELECT EXISTS (
         SELECT 1 FROM public."Номенклатура"
         WHERE LOWER(TRIM("ID Детайл")) = new_detail AND LOWER(TRIM("Тип")) ILIKE '%материал%'
     ) OR EXISTS (
         SELECT 1 FROM public.sklad
         WHERE LOWER(TRIM("ID Детайл")) = new_detail
-    ) OR (new_op ILIKE '%склад материали%') INTO is_material;
+    ) INTO is_material;
 
     -- АКО Е СПАСЕН МАТЕРИАЛ: Връщаме го в Склад Материали (sklad) и НЕ го слагаме в inventory
     IF new_operator ILIKE '%СИСТЕМА (Спасен)%' AND is_material THEN
@@ -159,7 +169,7 @@ BEGIN
     END IF;
 
     IF new_op ILIKE 'Експедиция%' THEN
-        IF NOT is_proba THEN
+        IF NOT is_proba AND new_status IN ('отчетено', 'изпратено') THEN
             UPDATE public.inventory
             SET "Количество" = GREATEST(0, COALESCE("Количество"::text, '0')::numeric - new_qty)
             WHERE LOWER(TRIM("ID Детайл")) = new_detail AND LOWER(TRIM("Операция")) = 'готов продукт';
@@ -294,7 +304,11 @@ BEGIN
     -- СТЪПКА 2: Добавяме в текущата операция
     IF new_status = 'отчетено' THEN
         DECLARE
-            target_op text := CASE WHEN is_last_op THEN 'готов продукт' ELSE new_op END;
+            target_op text := CASE
+                WHEN is_last_op OR (new_operator ILIKE '%СИСТЕМА (Спасен)%' AND NOT is_material AND (new_op ILIKE '%склад материали%' OR new_op = 'готов продукт'))
+                THEN 'готов продукт'
+                ELSE new_op
+            END;
         BEGIN
             IF is_proba THEN
                 UPDATE public.probi_inventory
@@ -355,7 +369,7 @@ BEGIN
     ) OR EXISTS (
         SELECT 1 FROM public.sklad
         WHERE LOWER(TRIM("ID Детайл")) = old_detail
-    ) OR (old_op ILIKE '%склад материали%') INTO is_material;
+    ) INTO is_material;
 
     -- Ако се изтрие отчет за спасен материал, връщаме изписването в sklad
     IF old_operator ILIKE '%СИСТЕМА (Спасен)%' AND is_material THEN
@@ -369,7 +383,7 @@ BEGIN
     -- Експедиция от massLogisticsAction (Статус 'Изпратено', Операция 'Експедиция', Оператор 'Система (Логистика) ...'):
     -- проверяваме ПРЕДИ всякакво прескачане за 'СИСТЕМА'!
     IF old_op ILIKE 'Експедиция%' THEN
-        IF NOT is_proba THEN
+        IF NOT is_proba AND old_status IN ('отчетено', 'изпратено') THEN
             UPDATE public.inventory
             SET "Количество" = COALESCE("Количество"::text, '0')::numeric + old_qty
             WHERE LOWER(TRIM("ID Детайл")) = old_detail AND LOWER(TRIM("Операция")) = 'готов продукт';
@@ -389,7 +403,11 @@ BEGIN
     -- Вадим обратно от текущата операция (работи и за СИСТЕМА (Експедиция) с отрицателно old_qty и СИСТЕМА (Спасен) полуфабрикат)
     IF old_status = 'отчетено' THEN
         DECLARE
-            target_op text := CASE WHEN is_last_op THEN 'готов продукт' ELSE old_op END;
+            target_op text := CASE
+                WHEN is_last_op OR (old_operator ILIKE '%СИСТЕМА (Спасен)%' AND NOT is_material AND (old_op ILIKE '%склад материали%' OR old_op = 'готов продукт'))
+                THEN 'готов продукт'
+                ELSE old_op
+            END;
         BEGIN
             IF is_proba THEN
                 UPDATE public.probi_inventory

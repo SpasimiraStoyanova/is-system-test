@@ -5,7 +5,97 @@ let globalUnboxedItems = [];     // Опаковани детайли, чака�
 let globalBoxedCartons = {};     // Оформени кашони с техните детайли
 let currentActiveMonth = '';
 let currentActiveYear = '';
+let globalActivePeriods = [];    // Уникални месец/година на активните планове или кашоните
 window.__boxedCartonList = [];   // Безопасен масив за кашоните
+
+async function changeMachine(isInitial = false) {
+    currentMachine = 'ОПАКОВАНЕ';
+    try {
+        if (localStorage.getItem('mes_machine') === null) {
+            localStorage.setItem('mes_machine', 'ОПАКОВАНЕ');
+        }
+    } catch (e) {}
+    const el = document.getElementById('uiMachineName');
+    if (el) el.innerText = 'ОПАКОВАНЕ';
+}
+
+async function loadHistoryFromDB() {
+    if (!currentOperator || currentOperator === "undefined" || !navigator.onLine) return;
+    try {
+        const { data, error } = await client.from('otcheti')
+            .select('"ID Детайл", "Операция", Количество, Дата, Статус')
+            .eq('Оператор', currentOperator)
+            .ilike('Операция', 'Опаковане%')
+            .in('Статус', ['Отчетено', 'Изпратено', 'Брак'])
+            .order('Дата', { ascending: false })
+            .limit(15);
+
+        if (error) throw error;
+        if (data) {
+            localHistoryData = data.map(r => {
+                let d = (typeof window.parseSafeUtcDate === 'function') ? window.parseSafeUtcDate(r['Дата']) : new Date(r['Дата']);
+                let timeStr = d.getDate().toString().padStart(2, '0') + '.' + (d.getMonth() + 1).toString().padStart(2, '0') + ' ' + d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
+                let opStr = String(r['Операция'] || '').trim();
+                let boxMatch = opStr.match(/Кашон №\s*(.+)/i);
+                let typeStr = r['Статус'] === 'Брак' ? 'БРАК' : (boxMatch ? ('КАШОН ' + boxMatch[1].trim()) : 'ОПАКОВАНИ (без кашон)');
+                return {
+                    time: timeStr,
+                    type: typeStr,
+                    qty: r['Количество'],
+                    name: String(r['ID Детайл'] || '').trim() || 'Детайл'
+                };
+            });
+            if (typeof updateHistoryUI === 'function') updateHistoryUI();
+        }
+    } catch (e) {
+        console.error("Грешка при зареждане на история от базата:", e);
+    }
+}
+
+function toggleHistory() {
+    var panel = document.getElementById('historyPanel');
+    if (!panel) return;
+    panel.style.display = (panel.style.display === 'none' || panel.style.display === '') ? 'block' : 'none';
+    if (panel.style.display === 'block') {
+        var msgPanel = document.getElementById('messagesPanel');
+        if (msgPanel) msgPanel.style.display = 'none';
+        if (typeof loadHistoryFromDB === 'function') loadHistoryFromDB();
+    }
+}
+
+async function toggleMessages() {
+    var panel = document.getElementById('messagesPanel');
+    if (!panel) return;
+    if (panel.style.display === 'none' || panel.style.display === '') {
+        panel.style.display = 'block';
+        var histPanel = document.getElementById('historyPanel');
+        if (histPanel) histPanel.style.display = 'none';
+        if (typeof fetchMessages === 'function') await fetchMessages();
+    } else {
+        panel.style.display = 'none';
+    }
+}
+
+async function fetchAllRows(table, select = '*', extraFilter = null, orderBy = null, maxRows = Infinity) {
+    let result = [];
+    let start = 0;
+    while (true) {
+        let query = client.from(table).select(select).range(start, start + 999);
+        if (extraFilter) {
+            query = extraFilter(query);
+        }
+        if (orderBy) {
+            query = query.order(orderBy.col, { ascending: orderBy.asc });
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data) result.push(...data);
+        if (!data || data.length < 1000 || result.length >= maxRows) break;
+        start += 1000;
+    }
+    if (result.length > maxRows) result = result.slice(0, maxRows);
+    return { data: result };
+}
 
 function switchPackingTab(tabName) {
     currentPackingTab = tabName;
@@ -53,16 +143,20 @@ async function loadTasks(isSilent = false) {
     }
     
     try {
-        const [plansRes, routesRes, reportsRes, nomRes, gpRes] = await Promise.all([
-            client.from('plan').select('*').in('Статус', ['Активен', 'Завършен', 'Опакован', '📦 Опакован']).limit(100000), 
-            client.from('marshruti').select('*').limit(100000), 
-            client.from('otcheti').select('*').order('Дата', {ascending: false}).limit(100000), 
-            client.from('Номенклатура').select('*').limit(100000),
-            client.from('inventory').select('*').ilike('Операция', '%готов продукт%').limit(100000)
+        currentActiveMonth = '';
+        currentActiveYear = '';
+        window.currentActiveMonth = '';
+        window.currentActiveYear = '';
+        globalActivePeriods = [];
+
+        const [plansRes, reportsRes, nomRes, gpRes] = await Promise.all([
+            fetchAllRows('plan', '*', q => q.in('Статус', ['Активен', 'Завършен', 'Опакован', '📦 Опакован'])),
+            fetchAllRows('otcheti', '*', q => q.eq('Статус', 'Отчетено').ilike('Операция', '%Опаковане%'), { col: 'Дата', asc: false }),
+            fetchAllRows('Номенклатура'),
+            fetchAllRows('inventory', '*', q => q.ilike('Операция', '%готов продукт%'))
         ]);
 
         if (plansRes.error) throw plansRes.error;
-        if (routesRes.error) throw routesRes.error; 
         if (reportsRes.error) throw reportsRes.error;
         if (gpRes.error) throw gpRes.error;
 
@@ -85,19 +179,24 @@ async function loadTasks(isSilent = false) {
         let planRoots = {}; 
         let planNames = {};
         let planIdMap = {};
+        let planPeriods = {};
+        let activePeriodsMap = {};
 
         plansRes.data.forEach(plan => {
             if (String(plan['Статус']).trim() === 'Изпратен' || String(plan['Статус']).trim() === '🚚 Изпратен') return;
             let planId = String(plan.id).trim(); 
             let rootItem = String(plan['Вътрешно име']).trim(); 
             let targetQty = parseFloat(plan['Целево количество']) || 0;
-            let monthYear = (plan['Месец'] && plan['Година']) ? (plan['Месец'] + ' ' + plan['Година']) : '';
-            
-            if (plan['Месец'] && plan['Година'] && !currentActiveMonth) {
-                currentActiveMonth = plan['Месец'];
-                currentActiveYear = plan['Година'];
-                window.currentActiveMonth = currentActiveMonth;
-                window.currentActiveYear = currentActiveYear;
+            let pMonth = plan['Месец'] ? String(plan['Месец']).trim() : '';
+            let pYear = plan['Година'] ? String(plan['Година']).trim() : '';
+            let monthYear = (pMonth && pYear) ? (pMonth + ' ' + pYear) : '';
+
+            if (pMonth && pYear) {
+                planPeriods[planId] = { month: pMonth, year: pYear };
+                let periodKey = pMonth + '___' + pYear;
+                if (!activePeriodsMap[periodKey]) {
+                    activePeriodsMap[periodKey] = { month: pMonth, year: pYear };
+                }
             }
 
             let groupKey = planId; 
@@ -113,6 +212,15 @@ async function loadTasks(isSilent = false) {
             planNames[groupKey] = monthYear ? monthYear : plan['Вътрешно име'];
             planIdMap[groupKey] = planId;
         });
+
+        let activePlanIds = new Set(Object.values(planIdMap));
+        globalActivePeriods = Object.values(activePeriodsMap);
+        if (globalActivePeriods.length > 0) {
+            currentActiveMonth = globalActivePeriods[0].month;
+            currentActiveYear = globalActivePeriods[0].year;
+            window.currentActiveMonth = currentActiveMonth;
+            window.currentActiveYear = currentActiveYear;
+        }
 
         let packagedQty = {};
         let explicitPlanPackagedQty = {};
@@ -133,10 +241,24 @@ async function loadTasks(isSilent = false) {
             let qty = parseFloat(r['Количество']) || 0;
 
             if (op.startsWith('опаковане')) {
+                let pIdParts = rawPId ? rawPId.split(',').map(s => s.trim()).filter(Boolean) : [];
+                let belongsToActivePlan = pIdParts.some(p => activePlanIds.has(p));
+
+                // Броим опакованите количества САМО за активните/завършени/опаковани (неизпратени) планове
+                if (!belongsToActivePlan) return;
+
                 packagedQty[code] = (packagedQty[code] || 0) + qty;
                 if (rawPId) {
                     let planKey = code + '_' + rawPId;
                     explicitPlanPackagedQty[planKey] = (explicitPlanPackagedQty[planKey] || 0) + qty;
+                }
+
+                let matchedPeriod = null;
+                for (let pid of pIdParts) {
+                    if (planPeriods[pid]) {
+                        matchedPeriod = planPeriods[pid];
+                        break;
+                    }
                 }
 
                 // Проверяваме дали редът има номер на кашон
@@ -149,8 +271,13 @@ async function loadTasks(isSilent = false) {
                             totalQty: 0,
                             items: {},
                             reports: [],
+                            month: matchedPeriod ? matchedPeriod.month : '',
+                            year: matchedPeriod ? matchedPeriod.year : '',
                             lastDate: r['Дата'] || r['Време Старт']
                         };
+                    } else if (matchedPeriod && (!boxedCartons[boxNum].month || !boxedCartons[boxNum].year)) {
+                        boxedCartons[boxNum].month = matchedPeriod.month;
+                        boxedCartons[boxNum].year = matchedPeriod.year;
                     }
                     boxedCartons[boxNum].totalQty += qty;
                     boxedCartons[boxNum].reports.push(r);
@@ -162,6 +289,8 @@ async function loadTasks(isSilent = false) {
                             internalName: namesMap[code] || '',
                             plan_id: rawPId,
                             plan_name: planNames[rawPId] || ('План ' + rawPId),
+                            month: matchedPeriod ? matchedPeriod.month : '',
+                            year: matchedPeriod ? matchedPeriod.year : '',
                             qty: 0
                         };
                     }
@@ -243,7 +372,7 @@ async function loadTasks(isSilent = false) {
 
     } catch (err) { 
         console.error(err); 
-        document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + err.message + '</div>'; 
+        document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + escapeHtml(err.message || err) + '</div>'; 
     }
 }
 
@@ -297,9 +426,9 @@ function renderTasks(tasks) {
     var html = '';
     tasks.forEach(function(t) {
         let borderStyle = 'border-left: 6px solid #16a34a;';
-        let labelHtml = `<span class="plan-label" style="background:#fef3c7; color:#d97706; padding: 4px 8px; border-radius: 6px; font-weight: 800;">ПЛАН: ${t.plan_name}</span>`;
-        let partCode = t.name; 
-        let internalNameHtml = t.internalName ? `<div class="detail-code" style="color: #64748b; font-weight: 700; margin-top: 3px;">${t.internalName}</div>` : '';
+        let labelHtml = `<span class="plan-label" style="background:#fef3c7; color:#d97706; padding: 4px 8px; border-radius: 6px; font-weight: 800;">ПЛАН: ${escapeHtml(t.plan_name)}</span>`;
+        let partCode = escapeHtml(t.name); 
+        let internalNameHtml = t.internalName ? `<div class="detail-code" style="color: #64748b; font-weight: 700; margin-top: 3px;">${escapeHtml(t.internalName)}</div>` : '';
         
         let unboxedItem = globalUnboxedItems.find(u => u.code === t.name.toLowerCase() && String(u.plan_id) === String(t.plan_id));
         let unboxedQty = unboxedItem ? unboxedItem.availableQty : 0;
@@ -491,14 +620,26 @@ function renderDoneBoxes() {
 
     window.__boxedCartonList = boxKeys;
 
+    let boxPeriodsMap = {};
+    boxKeys.forEach(bKey => {
+        let box = globalBoxedCartons[bKey];
+        if (box && box.month && box.year) {
+            boxPeriodsMap[box.month + '___' + box.year] = { month: box.month, year: box.year };
+        }
+    });
+    let periodsToShow = Object.values(boxPeriodsMap);
+    if (periodsToShow.length === 0 && currentActiveMonth && currentActiveYear) {
+        periodsToShow = [{ month: currentActiveMonth, year: currentActiveYear }];
+    }
+
     let printPackingListBtn = '';
-    if (currentActiveMonth && currentActiveYear) {
-        printPackingListBtn = `
-            <div style="margin-bottom: 16px; text-align: center;">
-                <button type="button" class="btn" onclick="window.open('packing-list.html?month=${encodeURIComponent(currentActiveMonth)}&year=${encodeURIComponent(currentActiveYear)}', '_blank')" style="background-color: #0f172a; width: 100%; padding: 15px; font-size: 1.05em; font-weight: 800; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 4px 10px rgba(15, 23, 42, 0.25);">
-                    <span>🖨️</span> <span>Отвори Packing List за ${escapeHtml(currentActiveMonth)} ${escapeHtml(currentActiveYear)}</span>
+    if (periodsToShow.length > 0) {
+        printPackingListBtn = periodsToShow.map(p => `
+            <div style="margin-bottom: 12px; text-align: center;">
+                <button type="button" class="btn" onclick="window.open('packing-list.html?month=${encodeURIComponent(p.month)}&year=${encodeURIComponent(p.year)}', '_blank')" style="background-color: #0f172a; width: 100%; padding: 15px; font-size: 1.05em; font-weight: 800; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 4px 10px rgba(15, 23, 42, 0.25);">
+                    <span>🖨️</span> <span>Отвори Packing List за ${escapeHtml(p.month)} ${escapeHtml(p.year)}</span>
                 </button>
-            </div>`;
+            </div>`).join('');
     }
 
     let html = printPackingListBtn;
@@ -555,7 +696,7 @@ function renderDoneBoxes() {
 }
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

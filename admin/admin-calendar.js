@@ -3,6 +3,55 @@
 // ========================================================
 
 
+function parseCalendarLocalNoon(dateStr) {
+    const parts = String(dateStr || '').split('-');
+    if (parts.length === 3) {
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        const d = parseInt(parts[2], 10);
+        if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
+            return new Date(y, m - 1, d, 12, 0, 0);
+        }
+    }
+    const fallback = new Date();
+    fallback.setHours(12, 0, 0, 0);
+    return fallback;
+}
+
+function formatCalendarLocalYmd(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function setCalendarGlobalAlertSub(html) {
+    const banner = document.getElementById('adminGlobalAlertBanner');
+    if (!banner) return;
+    const subIds = ['alertSub_requests', 'alertSub_calendar', 'alertSub_rooms'];
+    subIds.forEach(id => {
+        if (!document.getElementById(id)) {
+            const div = document.createElement('div');
+            div.id = id;
+            div.style.display = 'none';
+            banner.appendChild(div);
+        }
+    });
+    const target = document.getElementById('alertSub_calendar');
+    if (target) {
+        target.innerHTML = html || '';
+        const hasContent = Boolean(html && html.trim());
+        target.style.display = hasContent ? 'block' : 'none';
+        target.style.marginBottom = hasContent ? '8px' : '0';
+    }
+    const anyVisible = subIds.some(id => {
+        const el = document.getElementById(id);
+        return el && el.innerHTML.trim() !== '';
+    });
+    banner.style.display = anyVisible ? 'block' : 'none';
+}
+
 // Помощни функции за обекти, категории и видимост
 function getEventObjectDisplay(ev) {
     if (ev.machine_name && ev.machine_name.trim() !== '') {
@@ -160,7 +209,7 @@ function renderCalendarDashboardAlerts() {
 
     calendarState.events.forEach(ev => {
         if (ev.status === 'completed') return;
-        const evDate = new Date(ev.event_date);
+        const evDate = parseCalendarLocalNoon(ev.event_date);
         evDate.setHours(0, 0, 0, 0);
         const diffTime = evDate - today;
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -296,7 +345,7 @@ function renderCalendarListView() {
         return true;
     });
 
-    filteredEvents.sort((a,b) => new Date(a.event_date) - new Date(b.event_date));
+    filteredEvents.sort((a,b) => parseCalendarLocalNoon(a.event_date) - parseCalendarLocalNoon(b.event_date));
 
     const today = new Date();
     today.setHours(0,0,0,0);
@@ -331,7 +380,7 @@ function renderCalendarListView() {
     `;
 
     tableHtml += filteredEvents.map(ev => {
-        const evDate = new Date(ev.event_date);
+        const evDate = parseCalendarLocalNoon(ev.event_date);
         evDate.setHours(0,0,0,0);
         const diffDays = Math.ceil((evDate - today) / (1000 * 60 * 60 * 24));
         let deadlineBadge = '';
@@ -466,7 +515,7 @@ function renderCalendarMonthView() {
                 statusClass = 'completed';
                 catColor = '#64748b';
             } else {
-                const evDate = new Date(ev.event_date);
+                const evDate = parseCalendarLocalNoon(ev.event_date);
                 evDate.setHours(0, 0, 0, 0);
                 const diffTime = evDate - today;
                 const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -660,7 +709,7 @@ window.openEventDetailsModal = function(eventId) {
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const evDate = new Date(ev.event_date);
+    const evDate = parseCalendarLocalNoon(ev.event_date);
     evDate.setHours(0, 0, 0, 0);
     const diffDays = Math.ceil((evDate - today) / (1000 * 60 * 60 * 24));
 
@@ -752,7 +801,7 @@ window.openCompleteEventModal = function(eventId) {
     const defaultAdminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор';
     document.getElementById('compModalEventId').value = ev.id;
     document.getElementById('compModalTitle').innerText = `Отчитане: ${ev.title} (${ev.machine_name || 'Завод'})`;
-    document.getElementById('compDateInput').value = new Date().toISOString().split('T')[0];
+    document.getElementById('compDateInput').value = formatCalendarLocalYmd(new Date());
     document.getElementById('compByInput').value = defaultAdminActor;
     document.getElementById('compNotesInput').value = '';
     document.getElementById('compPartsInput').value = '';
@@ -812,7 +861,7 @@ window.saveEventCompletion = async function(e) {
         // 3. Ако е периодично, автоматично създаваме следващото събитие
         let nextDateStr = null;
         if (ev.is_recurring) {
-            const nextDate = new Date(completedDate);
+            const nextDate = parseCalendarLocalNoon(completedDate);
             const val = ev.repeat_interval_value || 1;
             const unit = ev.repeat_interval_unit || 'months';
 
@@ -826,7 +875,7 @@ window.saveEventCompletion = async function(e) {
                 nextDate.setFullYear(nextDate.getFullYear() + val);
             }
 
-            nextDateStr = nextDate.toISOString().split('T')[0];
+            nextDateStr = formatCalendarLocalYmd(nextDate);
 
             const { error: nextErr } = await client.from('factory_events').insert([{
                 title: ev.title,
@@ -981,9 +1030,12 @@ window.openAddEventModal = function(defaultDate) {
     document.getElementById('evFormTitle').innerText = '➕ Насрочване на нова задача / събитие';
     document.getElementById('evTitleInput').value = '';
     document.getElementById('evCategorySelect').value = 'Машини';
+    onEvCategoryChange();
     document.getElementById('evMachineSelect').value = '';
+    const customObjInp = document.getElementById('evCustomObjectInput');
+    if (customObjInp) customObjInp.value = '';
     document.getElementById('evDeptInput').value = '';
-    document.getElementById('evDateInput').value = defaultDate || new Date().toISOString().split('T')[0];
+    document.getElementById('evDateInput').value = defaultDate || formatCalendarLocalYmd(new Date());
     document.getElementById('evNotifyDaysInput').value = '30';
     document.getElementById('evRecurringCb').checked = true;
     document.getElementById('evIntervalValInput').value = '6';
@@ -1007,8 +1059,28 @@ window.openEditEventModal = function(eventId) {
 
     document.getElementById('evFormTitle').innerText = '✏️ Редакция на задача';
     document.getElementById('evTitleInput').value = ev.title;
-    document.getElementById('evCategorySelect').value = ev.category || 'Машини';
-    document.getElementById('evMachineSelect').value = ev.machine_name || '';
+    const cat = ev.category || 'Машини';
+    document.getElementById('evCategorySelect').value = cat;
+    onEvCategoryChange();
+    const macSel = document.getElementById('evMachineSelect');
+    const customObjInp = document.getElementById('evCustomObjectInput');
+    if (cat === 'Машини') {
+        const hasOption = macSel && Array.from(macSel.options).some(o => o.value === (ev.machine_name || ''));
+        if (hasOption) {
+            macSel.value = ev.machine_name || '';
+            if (customObjInp) customObjInp.value = '';
+            onEvMachineChange();
+        } else if (ev.machine_name) {
+            if (macSel) macSel.value = '__custom__';
+            onEvMachineChange();
+            if (customObjInp) customObjInp.value = ev.machine_name;
+        } else {
+            if (macSel) macSel.value = '';
+            if (customObjInp) customObjInp.value = '';
+        }
+    } else {
+        if (customObjInp) customObjInp.value = ev.machine_name || '';
+    }
     document.getElementById('evDeptInput').value = ev.department || '';
     document.getElementById('evDateInput').value = ev.event_date;
     document.getElementById('evNotifyDaysInput').value = ev.notify_days_before !== undefined ? ev.notify_days_before : 30;
@@ -1047,10 +1119,20 @@ window.saveEventForm = async function(e) {
         return;
     }
 
+    const cat = document.getElementById('evCategorySelect').value;
+    const macVal = document.getElementById('evMachineSelect').value;
+    const customObjVal = (document.getElementById('evCustomObjectInput')?.value || '').trim();
+    let resolvedMachineName = null;
+    if (cat === 'Машини') {
+        resolvedMachineName = (macVal === '__custom__') ? (customObjVal || null) : (macVal || null);
+    } else {
+        resolvedMachineName = customObjVal || ((macVal && macVal !== '__custom__') ? macVal : null);
+    }
+
     const payload = {
         title: title,
-        category: document.getElementById('evCategorySelect').value,
-        machine_name: document.getElementById('evMachineSelect').value || null,
+        category: cat,
+        machine_name: resolvedMachineName,
         department: document.getElementById('evDeptInput').value.trim() || null,
         event_date: document.getElementById('evDateInput').value,
         notify_days_before: parseInt(document.getElementById('evNotifyDaysInput').value) || 0,
@@ -1209,7 +1291,7 @@ window.openAddManualLogModal = function() {
     if (!modal) return;
 
     const defaultAdminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор';
-    document.getElementById('manualLogDate').value = new Date().toISOString().split('T')[0];
+    document.getElementById('manualLogDate').value = formatCalendarLocalYmd(new Date());
     document.getElementById('manualLogMachineSelect').value = '';
     document.getElementById('manualLogActivityType').value = 'Извънреден ремонт';
     document.getElementById('manualLogTitle').value = '';
@@ -1317,7 +1399,7 @@ function renderMachinesDirectory() {
         const logCount = calendarState.logs.filter(l => l.machine_name === mac.name).length;
         const pendingEvents = calendarState.events
             .filter(e => e.machine_name === mac.name && e.status === 'pending')
-            .sort((a,b) => new Date(a.event_date) - new Date(b.event_date));
+            .sort((a,b) => parseCalendarLocalNoon(a.event_date) - parseCalendarLocalNoon(b.event_date));
         const pendingCount = pendingEvents.length;
         const nextEvent = pendingEvents[0];
 
@@ -1330,7 +1412,7 @@ function renderMachinesDirectory() {
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
                         <span class="machine-status-badge ${mac.status || 'active'}">${mac.status === 'maintenance' ? 'В ремонт' : 'Активна'}</span>
-                        <button onclick="openEditMachineModal(${mac.id})" title="Редактирай машина" style="border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">✏️</button>
+                        <button onclick="openCalendarEditMachineModal(${mac.id})" title="Редактирай машина" style="border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">✏️</button>
                         <button onclick="deleteMachine(${mac.id}, '${escapeHtml(mac.name)}')" title="Изтрий машина" style="border: 1px solid #fecaca; background: #fef2f2; color: #dc2626; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">🗑️</button>
                     </div>
                 </div>
@@ -1397,9 +1479,10 @@ window.viewMachineHistory = function(macName) {
 window.scheduleTaskForMachine = function(macName) {
     openAddEventModal();
     document.getElementById('evMachineSelect').value = macName;
+    onEvMachineChange();
 };
 
-window.openEditMachineModal = function(machineId) {
+window.openCalendarEditMachineModal = function(machineId) {
     const mac = calendarState.machines.find(m => m.id === machineId);
     if (!mac) return;
 
@@ -1495,7 +1578,7 @@ window.deleteMachine = async function(machineId, machineName) {
     }
 };
 
-window.openAddMachineModal = function() {
+window.openCalendarAddMachineModal = function() {
     Swal.fire({
         title: '➕ Добавяне на нова машина',
         html: `
@@ -1560,7 +1643,12 @@ function updateMachineDropdowns() {
     const calFilterSel = document.getElementById('calMachineFilterSelect');
 
     const optionsHtml = '<option value="">(Няма / Общо за завода)</option>' +
-        calendarState.machines.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)}</option>`).join('');
+        calendarState.machines.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)}</option>`).join('') +
+        '<option value="Админ">🔒 Админ</option>' +
+        '<option value="Офис">🔒 Офис</option>' +
+        '<option value="Счетоводство">🔒 Счетоводство</option>' +
+        '<option value="Автопарк">🚗 Автопарк</option>' +
+        '<option value="__custom__">✏️ Друг обект (ръчно)...</option>';
 
     const allObjectsSet = new Set();
     calendarState.machines.forEach(m => { if (m.name) allObjectsSet.add(m.name); });
@@ -1768,7 +1856,7 @@ function initCalendarModalHtml() {
                         <span style="font-size: 1.1em; font-weight: 800; color: #1e293b;">Списък на заводския парк и машини</span>
                         <div style="font-size: 0.85em; color: #64748b;">Основа за техническия паспорт и бърз преглед на сервизната история</div>
                     </div>
-                    <button class="btn-cal-action" onclick="openAddMachineModal()" style="background: #4338ca; color: white;">
+                    <button class="btn-cal-action" onclick="openCalendarAddMachineModal()" style="background: #4338ca; color: white;">
                         ➕ Добави нова машина
                     </button>
                 </div>
@@ -1908,18 +1996,25 @@ function initCalendarModalHtml() {
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                         <div>
                             <label style="font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Категория: *</label>
-                            <select id="evCategorySelect" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                            <select id="evCategorySelect" onchange="onEvCategoryChange()" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
                                 <option value="Машини">🔧 Машини и оборудване</option>
                                 <option value="ЗБУТ / ЧР">🩺 ЗБУТ / ЧР (Медицински)</option>
                                 <option value="Инфраструктура">🏢 Инфраструктура & Сграда</option>
+                                <option value="Автопарк">🚗 Автопарк / МПС (Винетки, ГТП)</option>
+                                <option value="Администрация">🔒 Администрация & Финанси</option>
                                 <option value="Общи">📌 Общи събития</option>
                             </select>
                         </div>
                         <div>
-                            <label style="font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Машина / Обект:</label>
-                            <select id="evMachineSelect" onchange="onEvMachineChange()" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
-                                <option value="">(Цял завод / Общо)</option>
-                            </select>
+                            <label id="evObjectLabel" style="font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Машина от цеха: *</label>
+                            <div id="evMachineSelectBox">
+                                <select id="evMachineSelect" onchange="onEvMachineChange()" style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                                    <option value="">(Цял завод / Общо)</option>
+                                </select>
+                            </div>
+                            <div id="evCustomObjectBox" style="display: none;">
+                                <input type="text" id="evCustomObjectInput" placeholder="Въведете обект / МПС / звено..." style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                            </div>
                         </div>
                     </div>
 
@@ -1976,11 +2071,14 @@ function initCalendarModalHtml() {
                         <textarea id="evNotesInput" rows="2" placeholder="напр. Необходими са 20л масло Shell Tellus 46, проверка на филтри..." style="width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-family: inherit;"></textarea>
                     </div>
 
-                    <div>
+                    <div id="evTerminalCbWrap">
                         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #475569;">
                             <input type="checkbox" id="evTerminalCb" checked style="accent-color: #4338ca;">
                             <span>Позволи отчитане директно от Терминала на машината от оператора</span>
                         </label>
+                    </div>
+                    <div id="evAdminOnlyNotice" style="display: none; background: #f1f5f9; border: 1px solid #cbd5e1; color: #475569; padding: 8px 12px; border-radius: 8px; font-size: 0.85em; font-weight: 600;">
+                        🔒 Това събитие се вижда САМО в Админ панела и никога на терминалите в цеха.
                     </div>
                 </div>
 
@@ -2096,7 +2194,7 @@ window.checkAdminCalendarAlertsOnLoad = async function(isSilent = false) {
         let upcomingEvents = [];
 
         (events || []).forEach(ev => {
-            const evDate = new Date(ev.event_date);
+            const evDate = parseCalendarLocalNoon(ev.event_date);
             evDate.setHours(0, 0, 0, 0);
             const diffDays = Math.ceil((evDate - today) / (1000 * 60 * 60 * 24));
             const notifyDays = ev.notify_days_before !== undefined ? ev.notify_days_before : 30;
@@ -2132,8 +2230,7 @@ window.checkAdminCalendarAlertsOnLoad = async function(isSilent = false) {
         updateBadgeDisplay(subBadge);
 
         // 2. Глобален известителен банер над контролите в Админ панела
-        const globalBanner = document.getElementById('adminGlobalAlertBanner');
-        if (globalBanner) {
+        if (document.getElementById('adminGlobalAlertBanner')) {
             if (urgentCount > 0) {
                 let bannerHtml = '';
                 if (overdue.length > 0) {
@@ -2181,11 +2278,9 @@ window.checkAdminCalendarAlertsOnLoad = async function(isSilent = false) {
                     `;
                 }
 
-                globalBanner.innerHTML = bannerHtml;
-                globalBanner.style.display = 'block';
+                setCalendarGlobalAlertSub(bannerHtml);
             } else {
-                globalBanner.innerHTML = '';
-                globalBanner.style.display = 'none';
+                setCalendarGlobalAlertSub('');
             }
         }
 
