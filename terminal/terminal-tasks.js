@@ -3051,10 +3051,14 @@ window.traceAllDeficitOrigins = function(partName, opNum, opName, missingQty = 1
                 const rStockKey = norm + '_' + normalizeStr(rOpName);
                 const rawAvail = stockMap[rStockKey] !== undefined ? stockMap[rStockKey] : 0;
 
-                // Ако това е непосредствено предходната операция при току-що направен отчет, наличността е била погълната
-                const effectiveAvail = (isTopReported && i === curIndex - 1 && evalCtx && evalCtx.reportedQty > 0)
-                    ? (rawAvail - Number(evalCtx.reportedQty))
-                    : rawAvail;
+                // Ако това е непосредствено предходната операция при току-що направен отчет, наличността е била погълната.
+                // Ако слизаме в BOM дете (!isTopReported), наличността на последната му операция вече е приспадната при mc.deficit.
+                let effectiveAvail = rawAvail;
+                if (isTopReported && i === curIndex - 1 && evalCtx && evalCtx.reportedQty > 0) {
+                    effectiveAvail = rawAvail - Number(evalCtx.reportedQty);
+                } else if (!isTopReported && i === startCheckIdx) {
+                    effectiveAvail = 0;
+                }
 
                 if (i < startCheckIdx && (rawAvail >= neededQty || rawAvail > 0)) {
                     // Намерен буфер по-нагоре ("Скачени съдове"): спираме веригата тук с ревизия
@@ -3217,39 +3221,41 @@ window.traceAllDeficitOrigins = function(partName, opNum, opName, missingQty = 1
                 };
             });
 
-            // Ако има точно 1 липсващ клон с 1 линеен маршрут -> сливаме веригата дете -> родител в една обща каскада
-            if (childResults.length === 1 && childResults[0].branches.length === 1) {
-                const onlyBranch = childResults[0].branches[0];
-                const mergedCascade = [...(onlyBranch.cascadeOps || []), ...routeTailOps];
-                const mergedChain = [
-                    ...(onlyBranch.chain || []),
-                    ...routeTailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)
-                ];
+            const allBranches = [];
+            const inheritedTailOps = [];
+            childResults.forEach(cr => {
+                const crBranches = Array.isArray(cr.branches) ? cr.branches : [];
+                const crTail = Array.isArray(cr.tailOps) ? cr.tailOps : [];
+                if (crBranches.length === 1) {
+                    const singleBr = { ...crBranches[0] };
+                    if (crTail.length > 0) {
+                        singleBr.cascadeOps = [...(singleBr.cascadeOps || []), ...crTail];
+                        singleBr.chain = [...(singleBr.chain || []), ...crTail.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)];
+                    }
+                    allBranches.push(singleBr);
+                } else if (crBranches.length > 1) {
+                    crBranches.forEach(b => allBranches.push(b));
+                    if (crTail.length > 0) {
+                        inheritedTailOps.push(...crTail);
+                    }
+                }
+            });
+
+            const fullTailOps = [...inheritedTailOps, ...routeTailOps];
+            if (allBranches.length === 1) {
+                const onlyBranch = { ...allBranches[0] };
+                if (fullTailOps.length > 0) {
+                    onlyBranch.cascadeOps = [...(onlyBranch.cascadeOps || []), ...fullTailOps];
+                    onlyBranch.chain = [...(onlyBranch.chain || []), ...fullTailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)];
+                }
+                return { branches: [onlyBranch], tailOps: [] };
+            }
+            if (allBranches.length > 1) {
                 return {
-                    branches: [{
-                        ...onlyBranch,
-                        cascadeOps: mergedCascade,
-                        chain: mergedChain
-                    }],
-                    tailOps: []
+                    branches: allBranches,
+                    tailOps: fullTailOps
                 };
             }
-
-            // Множество липсващи клонове (напр. Вал + Роторен пакет): събираме всички клонове и пазим routeTailOps като обща бариера на родителя
-            const allBranches = [];
-            childResults.forEach(cr => {
-                (cr.branches || []).forEach(b => {
-                    if (cr.tailOps && cr.tailOps.length > 0) {
-                        b.cascadeOps = [...(b.cascadeOps || []), ...cr.tailOps];
-                        b.chain = [...(b.chain || []), ...cr.tailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)];
-                    }
-                    allBranches.push(b);
-                });
-            });
-            return {
-                branches: allBranches,
-                tailOps: routeTailOps
-            };
         }
 
         // Няма липсващи деца: първата стъпка в routeTailOps е коренът за този клон

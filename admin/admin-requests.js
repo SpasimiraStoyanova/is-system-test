@@ -142,6 +142,10 @@ function playNotificationChime() {
     }
 }
 
+function hasSpotAuditUpstream(obj) {
+    return Boolean(obj && (obj.audit_result || (obj.upstream_op_num !== undefined && obj.upstream_op_num !== null && obj.upstream_op_num !== '')));
+}
+
 function formatTransitAuditSummary(obj) {
     if (!obj) return 'потвърди транзит';
     const transitCount = (obj.transit_qty !== undefined && obj.transit_qty !== null)
@@ -198,12 +202,25 @@ function showAdminRequestToast(req) {
             `;
         } else if (parsedObj.phase === 'reconciliation_cascade') {
             badgeTitle = '🔄 ДООТЧИТАНЕ ПО КАСКАДА';
+            const cascadeSourceTxt = hasSpotAuditUpstream(parsedObj)
+                ? `Оп. ${escapeReqHtml(parsedObj.upstream_op_num || '')} ${escapeReqHtml(formatTransitAuditSummary(parsedObj))}.`
+                : `Липсващите бройки се проследяват по веригата.`;
             detailHtml = `
                 <div style="font-size:0.88em; color:#1e293b; font-weight:700;">
                     Детайл: <span style="color:#0284c7;">${escapeReqHtml(req.part_name)}</span> (липсват <b>${escapeReqHtml(parsedObj.missing_qty)} бр.</b>)
                 </div>
                 <div style="font-size:0.82em; color:#166534; background:#f0fdf4; padding:4px 8px; border-radius:6px; border:1px solid #bbf7d0;">
-                    👉 Оп. ${escapeReqHtml(parsedObj.upstream_op_num || '')} ${escapeReqHtml(formatTransitAuditSummary(parsedObj))}. Сигнал за доотчитане към <b>${escapeReqHtml(parsedObj.target_machine)}</b> (Оп. ${escapeReqHtml(parsedObj.target_op_num || '')} ${escapeReqHtml(parsedObj.target_op_name || '')}).
+                    👉 ${cascadeSourceTxt} Сигнал за доотчитане към <b>${escapeReqHtml(parsedObj.target_machine)}</b> (Оп. ${escapeReqHtml(parsedObj.target_op_num || '')} ${escapeReqHtml(parsedObj.target_op_name || '')}).
+                </div>
+            `;
+        } else if (parsedObj.phase === 'waiting_sibling_branches') {
+            badgeTitle = '⏳ ИЗЧАКВА КОМПОНЕНТИ';
+            detailHtml = `
+                <div style="font-size:0.88em; color:#1e293b; font-weight:700;">
+                    Детайл: <span style="color:#0284c7;">${escapeReqHtml(req.part_name)}</span> (очаква паралелни клонове)
+                </div>
+                <div style="font-size:0.82em; color:#92400e; background:#fefce8; padding:4px 8px; border-radius:6px; border:1px solid #fde68a;">
+                    ⏳ ${escapeReqHtml(req.reasons || 'Изчаква доотчитане на вложените компоненти.')}
                 </div>
             `;
         } else if (parsedObj.phase === 'over_reporting_detected') {
@@ -443,7 +460,14 @@ function updatePlanningBadgesAndBanner() {
                 if (tObj.phase === 'spot_audit_pending') {
                     summaryText = `В ${escapeReqHtml(dateStr)} ч. <b>${escapeReqHtml(first.operator || 'Оператор')}</b> отчете <b>${escapeReqHtml(tObj.reported_qty)} бр.</b> за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(first.part_name)}</span> (Оп. ${escapeReqHtml(tObj.reported_by_op_num || '')}) ➔ <b style="color:#c2410c;">дефицит -${escapeReqHtml(tObj.missing_qty)} бр.</b>! Стартирана експресна ревизия на Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} (${escapeReqHtml(tObj.upstream_machine || '')})`;
                 } else if (tObj.phase === 'reconciliation_cascade') {
-                    summaryText = `В ${escapeReqHtml(dateStr)} ч. ревизията на Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} ${escapeReqHtml(formatTransitAuditSummary(tObj))} ➔ <b style="color:#15803d;">Чака се доотчитане на ${escapeReqHtml(tObj.missing_qty)} бр.</b> от <b style="color:#0369a1;">${escapeReqHtml(tObj.target_machine)}</b> (Оп. ${escapeReqHtml(tObj.target_op_num || '')} ${escapeReqHtml(tObj.target_op_name || '')})`;
+                    if (hasSpotAuditUpstream(tObj)) {
+                        summaryText = `В ${escapeReqHtml(dateStr)} ч. ревизията на Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} ${escapeReqHtml(formatTransitAuditSummary(tObj))} ➔ <b style="color:#15803d;">Чака се доотчитане на ${escapeReqHtml(tObj.missing_qty)} бр.</b> от <b style="color:#0369a1;">${escapeReqHtml(tObj.target_machine)}</b> (Оп. ${escapeReqHtml(tObj.target_op_num || '')} ${escapeReqHtml(tObj.target_op_name || '')})`;
+                    } else {
+                        const targetPartTxt = tObj.target_part ? ` на <b style="color:#0369a1;">${escapeReqHtml(tObj.target_part)}</b>` : '';
+                        summaryText = `В ${escapeReqHtml(dateStr)} ч. <b>${escapeReqHtml(first.operator || 'Оператор')}</b> отчете <b>${escapeReqHtml(tObj.reported_qty)} бр.</b> за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(first.part_name)}</span> ➔ <b style="color:#15803d;">Чака се каскадно доотчитане на ${escapeReqHtml(tObj.missing_qty)} бр.</b>${targetPartTxt} от <b style="color:#0369a1;">${escapeReqHtml(tObj.target_machine)}</b> (Оп. ${escapeReqHtml(tObj.target_op_num || '')} ${escapeReqHtml(tObj.target_op_name || '')})`;
+                    }
+                } else if (tObj.phase === 'waiting_sibling_branches') {
+                    summaryText = `⏳ В ${escapeReqHtml(dateStr)} ч. за <span style="color:#0284c7; font-weight:800;">${escapeReqHtml(first.part_name)}</span> се изчаква доотчитане на вложените компоненти ➔ след това ще се отключи <b style="color:#0369a1;">${escapeReqHtml(tObj.target_part || '')}</b> (${escapeReqHtml(tObj.target_machine)} / Оп. ${escapeReqHtml(tObj.target_op_num || '')} ${escapeReqHtml(tObj.target_op_name || '')})`;
                 } else if (tObj.phase === 'over_reporting_detected') {
                     summaryText = `🚨 В ${escapeReqHtml(dateStr)} ч. Оп. ${escapeReqHtml(tObj.upstream_op_num || '')} потвърди наличност ➔ <b style="color:#dc2626;">Грешка в отчет на Оп. ${escapeReqHtml(tObj.reported_by_op_num || '')} за ${escapeReqHtml(first.part_name)}</b> (надписани ${escapeReqHtml(tObj.missing_qty)} бр. / чужд кашон)`;
                 } else {
@@ -612,10 +636,21 @@ function renderMaterialRequestsList() {
         let targetDetailHtml = '';
         if (isDiscrepancy) {
             if (targetObj && targetObj.phase === 'reconciliation_cascade') {
+                const cascadeHeader = hasSpotAuditUpstream(targetObj)
+                    ? `🔄 <b>Каскадно доотчитане:</b> Ревизията на <b>Оп. ${escapeReqHtml(targetObj.upstream_op_num || '')} (${escapeReqHtml(targetObj.upstream_machine || '')})</b> ${escapeReqHtml(formatTransitAuditSummary(targetObj))}.<br>`
+                    : `🔄 <b>Каскадно доотчитане по веригата:</b> При отчет на <b>${escapeReqHtml(req.part_name)}</b> (${escapeReqHtml(targetObj.reported_qty ?? '')} бр.) бе установена липса по предходни звена.<br>`;
+                const targetPartBadge = tPart ? ` на <b>${escapeReqHtml(tPart)}</b>` : '';
                 targetDetailHtml = `
                     <div style="background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #166534; line-height: 1.5;">
-                        🔄 <b>Каскадно доотчитане:</b> Ревизията на <b>Оп. ${escapeReqHtml(targetObj.upstream_op_num || '')} (${escapeReqHtml(targetObj.upstream_machine || '')})</b> ${escapeReqHtml(formatTransitAuditSummary(targetObj))}.<br>
-                        Очаква се доотчитане на <b>${escapeReqHtml(targetObj.missing_qty)} бр.</b> на работно място <b>${escapeReqHtml(tMachine)}</b> (Оп. ${escapeReqHtml(tOpNum || '')} ${escapeReqHtml(tOpName || '')}).
+                        ${cascadeHeader}
+                        Очаква се доотчитане на <b>${escapeReqHtml(targetObj.missing_qty)} бр.</b>${targetPartBadge} на работно място <b>${escapeReqHtml(tMachine)}</b> (Оп. ${escapeReqHtml(tOpNum || '')} ${escapeReqHtml(tOpName || '')}).
+                        ${(targetObj.chain && targetObj.chain.length > 0) ? `<div style="margin-top:6px; font-size:0.82em; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:4px 8px; border-radius:6px;">🔗 <b>Верига назад:</b> ${targetObj.chain.map(c => escapeReqHtml(c)).join(' ⬅️ ')}</div>` : ''}
+                    </div>
+                `;
+            } else if (targetObj && targetObj.phase === 'waiting_sibling_branches') {
+                targetDetailHtml = `
+                    <div style="background: #fefce8; border: 1.5px solid #fde68a; border-radius: 8px; padding: 10px 14px; font-size: 0.88em; color: #92400e; line-height: 1.5;">
+                        ⏳ <b>Изчаква паралелни клонове:</b> ${escapeReqHtml(req.reasons || 'След доотчитане на всички вложени компоненти ще се отключи каскадата за родителския детайл.')}
                     </div>
                 `;
             } else if (targetObj && targetObj.phase === 'over_reporting_detected') {
