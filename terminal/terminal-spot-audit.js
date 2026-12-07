@@ -708,15 +708,21 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                 const nextOp = intermediateOps[0];
                 const remainingOps = intermediateOps.slice(1);
 
-                const targetCascadePart = auditNotes.audit_target_part || (audit && audit.part_code) || partName;
+                const prevReqNotes = (fallbackDiscReqs && fallbackDiscReqs[0] && fallbackDiscReqs[0].notes)
+                    ? (() => { try { return JSON.parse(fallbackDiscReqs[0].notes); } catch(e) { return {}; } })()
+                    : {};
+                const targetCascadePart = nextOp.part || auditNotes.audit_target_part || (audit && audit.part_code) || partName;
+                const stepMissingQty = nextOp.missingQty || cascadeQty;
                 const nextNotes = {
                     type: 'discrepancy',
                     phase: 'reconciliation_cascade',
+                    cascade_group_id: prevReqNotes.cascade_group_id || null,
+                    branch_role: prevReqNotes.branch_role || null,
                     reported_by_part: partName,
                     reported_qty: auditNotes.reported_qty,
                     reported_by_op_num: reportedOpNum,
                     reported_by_op_name: reportedOpName,
-                    missing_qty: cascadeQty,
+                    missing_qty: stepMissingQty,
                     original_missing_qty: rawMissingQty,
                     transit_qty: evaluation.transitQty,
                     over_reported_qty: evaluation.overReportedQty,
@@ -814,6 +820,13 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     .from('material_requests')
                     .update(updPayload)
                     .eq('id', fallbackDiscReqs[0].id);
+                if (!hasIssue && typeof window.tryPromoteWaitingParentBarriers === 'function') {
+                    let prevNotes = {};
+                    try { prevNotes = JSON.parse(fallbackDiscReqs[0].notes || '{}'); } catch (e) {}
+                    if (prevNotes && prevNotes.cascade_group_id && prevNotes.branch_role === 'child_branch') {
+                        await window.tryPromoteWaitingParentBarriers(prevNotes.cascade_group_id);
+                    }
+                }
             }
         } else {
             // СЛУЧАЙ Б: Всички очаквани бройки стоят физически пред машината -> грешка/надписване при последния отчет!

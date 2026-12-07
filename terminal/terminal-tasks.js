@@ -2103,13 +2103,16 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           const mReqs = pendingMatReqRes ? pendingMatReqRes.data : null;
 
           if (mReqs && mReqs.length > 0) {
+              if (typeof window.promoteReadyParentBarriersFromPending === 'function') {
+                  await window.promoteReadyParentBarriersFromPending(mReqs);
+              }
               mReqs.forEach(req => {
                   let tObj = {};
                   try { tObj = JSON.parse(req.notes || '{}'); } catch(e) {}
                   if (!tObj || tObj.type !== 'discrepancy') return;
 
                   const tPhase = tObj.phase || 'standard';
-                  if (tPhase === 'spot_audit_pending' || tPhase === 'over_reporting_detected') return;
+                  if (tPhase === 'spot_audit_pending' || tPhase === 'over_reporting_detected' || tPhase === 'waiting_sibling_branches') return;
 
                   let tMachine = tObj.target_machine || req.target_machine || '';
                   if (!machineMatchesTarget(currentMachine, tMachine)) return;
@@ -2987,6 +2990,300 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
     };
 };
 
+// Проследяване на ВСИЧКИ липсващи клонове и пълната каскадна верига (вкл. през дете -> родител и без буфер)
+window.traceAllDeficitOrigins = function(partName, opNum, opName, missingQty = 1, evalCtx = null) {
+    if (!partName) return { branches: [], parentTailOps: [] };
+
+    const stockMap = (evalCtx && evalCtx.stockMap) ? evalCtx.stockMap : (window.globalPhysicalStock || {});
+    const getSkladVal = (cNorm) => (evalCtx && evalCtx.skladMap)
+        ? (evalCtx.skladMap[cNorm] || 0)
+        : ((typeof window.getSkladQty === 'function') ? window.getSkladQty(cNorm) : 0);
+    const bomData = (typeof globalBomData !== 'undefined' && globalBomData) ? globalBomData : [];
+
+    function collectFromNode(curPart, curOpNum, curOpName, neededQty, visitedParts, isTopReported) {
+        const norm = normalizeStr(curPart);
+        const opNorm = normalizeStr(curOpName || '');
+        const visitKey = norm + '_' + (curOpNum || opNorm || 'last');
+        if (!norm || neededQty <= 0 || visitedParts.has(visitKey)) {
+            return { branches: [], tailOps: [] };
+        }
+        const nextVisited = new Set(visitedParts);
+        nextVisited.add(visitKey);
+
+        const routes = (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail[norm])
+            ? globalRoutesByDetail[norm]
+            : [];
+
+        let curIndex = -1;
+        if (routes.length > 0) {
+            if (curOpNum) curIndex = routes.findIndex(r => parseInt(r['№ Операция'], 10) === parseInt(curOpNum, 10));
+            if (curIndex === -1 && opNorm) curIndex = routes.findIndex(r => normalizeStr(r['Име на операция']) === opNorm);
+            if (curIndex === -1 && !isTopReported) curIndex = routes.length - 1;
+        }
+
+        const stepToObj = (idx) => {
+            const rt = routes[idx];
+            const rOpName = String(rt['Име на операция']).trim();
+            const rOpNum = parseInt(rt['№ Операция'], 10) || (idx + 1) * 10;
+            const rMach = rt['Машина'] || 'Обща';
+            const rStock = stockMap[norm + '_' + normalizeStr(rOpName)] || 0;
+            return {
+                part: curPart,
+                opNum: rOpNum,
+                opName: rOpName,
+                machine: rMach,
+                availStock: rStock,
+                missingQty: neededQty
+            };
+        };
+
+        // Събираме всички липсващи операции по маршрута на този детайл.
+        // При горното отчетено ниво гледаме строго от (curIndex - 1) надолу до 0.
+        // При вложен детайл (дете) гледаме от curIndex (последната му оп.) надолу до 0.
+        const startCheckIdx = isTopReported ? (curIndex - 1) : curIndex;
+        let routeTailOps = [];
+        let foundUpstreamBuffer = null;
+
+        if (routes.length > 0 && startCheckIdx >= 0) {
+            for (let i = startCheckIdx; i >= 0; i--) {
+                const rt = routes[i];
+                const rOpName = String(rt['Име на операция']).trim();
+                const rStockKey = norm + '_' + normalizeStr(rOpName);
+                const rawAvail = stockMap[rStockKey] !== undefined ? stockMap[rStockKey] : 0;
+
+                // Ако това е непосредствено предходната операция при току-що направен отчет, наличността е била погълната
+                const effectiveAvail = (isTopReported && i === curIndex - 1 && evalCtx && evalCtx.reportedQty > 0)
+                    ? (rawAvail - Number(evalCtx.reportedQty))
+                    : rawAvail;
+
+                if (i < startCheckIdx && (rawAvail >= neededQty || rawAvail > 0)) {
+                    // Намерен буфер по-нагоре ("Скачени съдове"): спираме веригата тук с ревизия
+                    foundUpstreamBuffer = stepToObj(i);
+                    break;
+                } else if (i === startCheckIdx && effectiveAvail >= neededQty && effectiveAvail > 0) {
+                    // Предходната операция реално има достатъчно бройки -> няма липса нагоре по маршрута
+                    break;
+                } else {
+                    routeTailOps.unshift(stepToObj(i));
+                }
+            }
+        }
+
+        if (foundUpstreamBuffer && routeTailOps.length > 0) {
+            const anomalyChain = [
+                `${curPart} (Оп. ${foundUpstreamBuffer.opNum} ${foundUpstreamBuffer.opName} / ${foundUpstreamBuffer.machine})`,
+                ...routeTailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)
+            ];
+            return {
+                branches: [{
+                    rootPart: curPart,
+                    rootOpNum: foundUpstreamBuffer.opNum,
+                    rootOpName: foundUpstreamBuffer.opName,
+                    rootMachine: foundUpstreamBuffer.machine,
+                    deficitQty: neededQty,
+                    isChild: !isTopReported,
+                    isRaw: false,
+                    isAnomaly: true,
+                    anomaly: {
+                        partName: curPart,
+                        missingQty: neededQty,
+                        upstreamOp: foundUpstreamBuffer,
+                        intermediateOps: routeTailOps
+                    },
+                    cascadeOps: routeTailOps,
+                    chain: anomalyChain,
+                    intermediate: routeTailOps[0] || null,
+                    reason: `Намерен остатък от ${foundUpstreamBuffer.availStock} бр. на ${curPart} Оп. ${foundUpstreamBuffer.opNum} (${foundUpstreamBuffer.opName})`
+                }],
+                tailOps: []
+            };
+        }
+
+        // Определяме на коя операция се влагат BOM компоненти (ако сме стигнали до Op 10 / idx 0, или текущо отчетена операция без маршрут нагоре)
+        const reachedFirstOp = (routes.length === 0) || (routeTailOps.length > 0 && parseInt(routeTailOps[0].opNum, 10) === parseInt(routes[0]['№ Операция'] || 10, 10)) || (curIndex === 0);
+        const opNumsToCheckBom = new Set();
+        if (isTopReported && curIndex >= 0 && routes[curIndex]) {
+            const topOpNum = parseInt(routes[curIndex]['№ Операция'], 10) || 0;
+            if (topOpNum > 0) opNumsToCheckBom.add(topOpNum);
+        }
+        routeTailOps.forEach(st => {
+            if (st.opNum > 0) opNumsToCheckBom.add(parseInt(st.opNum, 10));
+        });
+
+        let bomChildren = [];
+        if (reachedFirstOp || opNumsToCheckBom.size > 0) {
+            bomChildren = bomData.filter(b => {
+                if (normalizeStr(b['ID Родител']) !== norm) return false;
+                const bomOp = b['Влага се на Оп. №'] ? (parseFloat(b['Влага се на Оп. №']) || 0) : 0;
+                if (bomOp > 0) return opNumsToCheckBom.has(bomOp);
+                return reachedFirstOp;
+            });
+        }
+
+        const topOpNumVal = (isTopReported && curIndex >= 0 && routes[curIndex])
+            ? (parseInt(routes[curIndex]['№ Операция'], 10) || 0)
+            : 0;
+
+        const missingChildren = [];
+        bomChildren.forEach(child => {
+            const childCode = String(child['ID Компонент']).trim();
+            const cNorm = normalizeStr(childCode);
+            const cRoutes = (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail[cNorm]) ? globalRoutesByDetail[cNorm] : [];
+            let childStock = 0;
+            if (cRoutes.length > 0) {
+                const lastCOp = normalizeStr(cRoutes[cRoutes.length - 1]['Име на операция']);
+                childStock = stockMap[cNorm + '_' + lastCOp] || 0;
+            } else {
+                const skladAvail = getSkladVal(cNorm);
+                childStock = (stockMap[cNorm + '_готов продукт'] || 0) + skladAvail;
+            }
+            const mult = parseFloat(child['Количество']) || 1;
+            const bomOp = child['Влага се на Оп. №'] ? (parseFloat(child['Влага се на Оп. №']) || 0) : 0;
+            const consumedDirectlyAtTop = isTopReported && evalCtx && evalCtx.reportedQty > 0 && (
+                (bomOp > 0 && topOpNumVal > 0 && bomOp === topOpNumVal) || (bomOp === 0 && curIndex <= 0)
+            );
+            const deficit = consumedDirectlyAtTop
+                ? Math.max(0, (Number(evalCtx.reportedQty) * mult) - childStock)
+                : Math.max(0, (neededQty * mult) - childStock);
+            if (deficit > 0) {
+                missingChildren.push({
+                    code: childCode,
+                    norm: cNorm,
+                    routes: cRoutes,
+                    stock: childStock,
+                    multiplier: mult,
+                    deficit: deficit
+                });
+            }
+        });
+
+        // Проверка и за ID Родител от Номенклатура (суровина/заготовка), ако стигаме до Оп. 10
+        if (reachedFirstOp && missingChildren.length === 0) {
+            const curNom = (typeof globalNomData !== 'undefined' && globalNomData)
+                ? globalNomData.find(n => normalizeStr(n['ID Детайл']) === norm)
+                : null;
+            if (curNom && curNom['ID Родител'] && normalizeStr(curNom['ID Родител']) !== '') {
+                const rawMatCode = String(curNom['ID Родител']).trim();
+                const matNorm = normalizeStr(rawMatCode);
+                if (!bomData.some(b => normalizeStr(b['ID Родител']) === norm && normalizeStr(b['ID Компонент']) === matNorm)) {
+                    const matMult = parseFloat(curNom['Разходна норма']) || 1;
+                    const matRoutes = (typeof globalRoutesByDetail !== 'undefined' && globalRoutesByDetail[matNorm]) ? globalRoutesByDetail[matNorm] : [];
+                    let matStock = 0;
+                    if (matRoutes.length > 0) {
+                        const lastMatOp = normalizeStr(matRoutes[matRoutes.length - 1]['Име на операция']);
+                        matStock = stockMap[matNorm + '_' + lastMatOp] || 0;
+                    } else {
+                        matStock = (stockMap[matNorm + '_готов продукт'] || 0) + getSkladVal(matNorm);
+                    }
+                    const matDeficit = (isTopReported && evalCtx && evalCtx.reportedQty > 0 && curIndex <= 0)
+                        ? Math.max(0, (Number(evalCtx.reportedQty) * matMult) - matStock)
+                        : Math.max(0, (neededQty * matMult) - matStock);
+                    if (matDeficit > 0) {
+                        missingChildren.push({
+                            code: rawMatCode,
+                            norm: matNorm,
+                            routes: matRoutes,
+                            stock: matStock,
+                            multiplier: matMult,
+                            deficit: matDeficit
+                        });
+                    }
+                }
+            }
+        }
+
+        if (missingChildren.length > 0) {
+            const childResults = missingChildren.map(mc => {
+                if (mc.routes.length > 0) {
+                    const lastR = mc.routes[mc.routes.length - 1];
+                    return collectFromNode(mc.code, lastR['№ Операция'], lastR['Име на операция'], mc.deficit, nextVisited, false);
+                }
+                return {
+                    branches: [{
+                        rootPart: mc.code,
+                        rootOpNum: null,
+                        rootOpName: 'Склад Материали',
+                        rootMachine: 'Склад Материали',
+                        deficitQty: mc.deficit,
+                        isChild: true,
+                        isRaw: true,
+                        isAnomaly: false,
+                        cascadeOps: [],
+                        chain: [`${mc.code} (Склад Материали)`],
+                        intermediate: null,
+                        reason: `Липсва суровина/материал ${mc.code} от Склад Материали`
+                    }],
+                    tailOps: []
+                };
+            });
+
+            // Ако има точно 1 липсващ клон с 1 линеен маршрут -> сливаме веригата дете -> родител в една обща каскада
+            if (childResults.length === 1 && childResults[0].branches.length === 1) {
+                const onlyBranch = childResults[0].branches[0];
+                const mergedCascade = [...(onlyBranch.cascadeOps || []), ...routeTailOps];
+                const mergedChain = [
+                    ...(onlyBranch.chain || []),
+                    ...routeTailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)
+                ];
+                return {
+                    branches: [{
+                        ...onlyBranch,
+                        cascadeOps: mergedCascade,
+                        chain: mergedChain
+                    }],
+                    tailOps: []
+                };
+            }
+
+            // Множество липсващи клонове (напр. Вал + Роторен пакет): събираме всички клонове и пазим routeTailOps като обща бариера на родителя
+            const allBranches = [];
+            childResults.forEach(cr => {
+                (cr.branches || []).forEach(b => {
+                    if (cr.tailOps && cr.tailOps.length > 0) {
+                        b.cascadeOps = [...(b.cascadeOps || []), ...cr.tailOps];
+                        b.chain = [...(b.chain || []), ...cr.tailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`)];
+                    }
+                    allBranches.push(b);
+                });
+            });
+            return {
+                branches: allBranches,
+                tailOps: routeTailOps
+            };
+        }
+
+        // Няма липсващи деца: първата стъпка в routeTailOps е коренът за този клон
+        if (routeTailOps.length > 0) {
+            const firstStep = routeTailOps[0];
+            return {
+                branches: [{
+                    rootPart: firstStep.part,
+                    rootOpNum: firstStep.opNum,
+                    rootOpName: firstStep.opName,
+                    rootMachine: firstStep.machine,
+                    deficitQty: firstStep.missingQty || neededQty,
+                    isChild: !isTopReported,
+                    isRaw: false,
+                    isAnomaly: false,
+                    cascadeOps: routeTailOps,
+                    chain: routeTailOps.map(o => `${o.part} (Оп. ${o.opNum} ${o.opName} / ${o.machine})`),
+                    intermediate: routeTailOps[1] || null,
+                    reason: `Липсва отчет от ${firstStep.part} Оп. ${firstStep.opNum} (${firstStep.opName}) на ${firstStep.machine}`
+                }],
+                tailOps: []
+            };
+        }
+
+        return { branches: [], tailOps: [] };
+    }
+
+    const res = collectFromNode(partName, opNum, opName, missingQty, new Set(), true);
+    return {
+        branches: res.branches || [],
+        parentTailOps: res.tailOps || []
+    };
+};
+
 function findUpstreamTargetForBlockedTask(taskObj, fallbackPartName, fallbackOpName, reasonsStr) {
     if (!taskObj) {
         return {
@@ -3362,6 +3659,121 @@ window.acknowledgeTerminalAndon = function(reqId) {
     }
 };
 
+window.tryPromoteWaitingParentBarriers = async function(cascadeGroupId, pendingSnapshot = null) {
+    if (!cascadeGroupId) return;
+    try {
+        let rows = pendingSnapshot;
+        if (!Array.isArray(rows)) {
+            const { data } = await client
+                .from('material_requests')
+                .select('*')
+                .eq('status', 'Чакаща')
+                .limit(200);
+            rows = data || [];
+        }
+
+        let hasOpenChildBranch = false;
+        const waitingBarriers = [];
+        const openTargetKeys = new Set();
+
+        rows.forEach(r => {
+            if (String(r.status || '').trim() !== 'Чакаща') return;
+            let notes = {};
+            try { notes = JSON.parse(r.notes || '{}'); } catch (e) {}
+            if (!notes || notes.type !== 'discrepancy') return;
+            const rPartNorm = normalizeStr(notes.target_part || r.target_part || '');
+            const rOpNum = String(notes.target_op_num || r.target_op_num || '').trim();
+            if (notes.phase !== 'waiting_sibling_branches' && rPartNorm) {
+                openTargetKeys.add(`${rPartNorm}__${rOpNum}`);
+                openTargetKeys.add(`${rPartNorm}__`);
+            }
+            if (notes.cascade_group_id !== cascadeGroupId) return;
+            if (notes.branch_role === 'child_branch' && notes.phase !== 'waiting_sibling_branches') {
+                hasOpenChildBranch = true;
+            } else if (notes.phase === 'waiting_sibling_branches') {
+                waitingBarriers.push({ row: r, notes });
+            }
+        });
+
+        if (hasOpenChildBranch || waitingBarriers.length === 0) return;
+
+        for (const item of waitingBarriers) {
+            const waitKeys = Array.isArray(item.notes.wait_for_existing_keys) ? item.notes.wait_for_existing_keys : [];
+            const stillWaitingExisting = waitKeys.some(wk => {
+                const pN = normalizeStr(wk.part || '');
+                const oN = String(wk.opNum || '').trim();
+                return pN && (openTargetKeys.has(`${pN}__${oN}`) || (!oN && openTargetKeys.has(`${pN}__`)));
+            });
+            if (stillWaitingExisting) continue;
+
+            const tailOps = Array.isArray(item.notes.parent_tail_ops) ? item.notes.parent_tail_ops : [];
+            if (tailOps.length === 0) {
+                item.row.status = 'Осигурена';
+                await client
+                    .from('material_requests')
+                    .update({
+                        status: 'Осигурена',
+                        resolved_at: new Date().toISOString(),
+                        resolved_by: 'Всички вложени компоненти са доотчетени'
+                    })
+                    .eq('id', item.row.id);
+                continue;
+            }
+            const firstOp = tailOps[0];
+            const restOps = tailOps.slice(1);
+            const nextPart = firstOp.part || item.row.target_part || item.row.part_name;
+            const promotedNotes = {
+                ...item.notes,
+                phase: 'reconciliation_cascade',
+                branch_role: 'parent_active',
+                target_part: nextPart,
+                target_op_num: firstOp.opNum,
+                target_op_name: firstOp.opName,
+                target_machine: firstOp.machine,
+                missing_qty: firstOp.missingQty || item.notes.missing_qty || 1,
+                current_reconcile_op: firstOp,
+                remaining_cascade_ops: restOps
+            };
+            const promotedReason = `Всички липсващи компоненти са доотчетени! Остава доотчитане на ${nextPart} — Оп. ${firstOp.opNum} (${firstOp.opName}) на ${firstOp.machine}.`;
+            item.row.target_part = nextPart;
+            item.row.target_op_num = String(firstOp.opNum || '');
+            item.row.target_op_name = firstOp.opName || '';
+            item.row.target_machine = firstOp.machine || 'Обща';
+            item.row.reasons = promotedReason;
+            item.row.notes = JSON.stringify(promotedNotes);
+            await client
+                .from('material_requests')
+                .update({
+                    target_part: nextPart,
+                    target_op_num: String(firstOp.opNum || ''),
+                    target_op_name: firstOp.opName || '',
+                    target_machine: firstOp.machine || 'Обща',
+                    reasons: promotedReason,
+                    notes: item.row.notes
+                })
+                .eq('id', item.row.id);
+        }
+    } catch (err) {
+        console.warn('tryPromoteWaitingParentBarriers error:', err);
+    }
+};
+
+window.promoteReadyParentBarriersFromPending = async function(pendingRows) {
+    if (!Array.isArray(pendingRows) || pendingRows.length === 0) return;
+    const barrierGroupIds = new Set();
+    pendingRows.forEach(r => {
+        try {
+            const n = JSON.parse(r.notes || '{}');
+            if (n && n.type === 'discrepancy' && n.phase === 'waiting_sibling_branches' && n.cascade_group_id) {
+                barrierGroupIds.add(n.cascade_group_id);
+            }
+        } catch (e) {}
+    });
+    for (const grpId of barrierGroupIds) {
+        await window.tryPromoteWaitingParentBarriers(grpId, pendingRows);
+    }
+};
+
 window.autoResolveAndonForTask = async function(taskData, val) {
     if (!taskData || !taskData.name) return;
     try {
@@ -3375,6 +3787,7 @@ window.autoResolveAndonForTask = async function(taskData, val) {
             .limit(200);
 
         if (pending && pending.length > 0) {
+            let anyResolved = false;
             for (const req of pending) {
                 // Safeguard 1: Никога не затваряме заявка, създадена от същата тази задача
                 if (req.task_id === taskData.id) continue;
@@ -3387,6 +3800,9 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                 } catch(e) {}
 
                 if (tObj && tObj.type === 'discrepancy') {
+                    if (tObj.phase === 'waiting_sibling_branches' || tObj.phase === 'spot_audit_pending' || tObj.phase === 'over_reporting_detected') {
+                        continue;
+                    }
                     // Safeguard 2: Никога не затваряме заявка за разминаване от детайла, който я е генерирал (само от входящия/предходния детайл!)
                     if (normalizeStr(req.part_name) === taskPartNorm && normalizeStr(tPart) !== taskPartNorm) continue;
 
@@ -3396,32 +3812,36 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                         const resolvedQtyNum = Math.max(0, parseFloat(val) || 0);
                         const remainingAfterThis = Math.max(0, origMissingQty - resolvedQtyNum);
 
-                        // КАСКАДНО ДООТЧИТАНЕ: Ако има следващи операции по веригата, прехвърляме щафетата напред!
+                        // КАСКАДНО ДООТЧИТАНЕ: Ако има следващи операции по веригата (вкл. преход дете -> родител), прехвърляме щафетата напред!
                         if (tObj.phase === 'reconciliation_cascade' && tObj.remaining_cascade_ops && tObj.remaining_cascade_ops.length > 0) {
                             const nextCascadeOp = tObj.remaining_cascade_ops[0];
                             const remaining = tObj.remaining_cascade_ops.slice(1);
-                            const cascadeStepQty = origMissingQty > 0 ? Math.min(origMissingQty, resolvedQtyNum) : resolvedQtyNum;
+                            const nextPart = nextCascadeOp.part || tPart;
+                            const nextStepQty = nextCascadeOp.missingQty || (origMissingQty > 0 ? Math.min(origMissingQty, resolvedQtyNum) : resolvedQtyNum) || origMissingQty;
                             const partialWarn = (origMissingQty > 0 && remainingAfterThis > 0)
-                                ? ` (Внимание: отчетени ${resolvedQtyNum} от ${origMissingQty} бр., остават ${remainingAfterThis} бр. на Оп. ${taskOpNum})`
+                                ? ` (Внимание: отчетени ${resolvedQtyNum} от ${origMissingQty} бр., остават ${remainingAfterThis} бр. на ${tPart} Оп. ${taskOpNum})`
                                 : '';
                             const updatedNotes = {
                                 ...tObj,
-                                missing_qty: cascadeStepQty || origMissingQty,
+                                target_part: nextPart,
+                                missing_qty: nextStepQty,
                                 current_reconcile_op: nextCascadeOp,
                                 remaining_cascade_ops: remaining,
                                 target_op_num: nextCascadeOp.opNum,
                                 target_op_name: nextCascadeOp.opName,
                                 target_machine: nextCascadeOp.machine,
+                                last_resolved_part: tPart,
                                 last_resolved_op: taskOpNum,
                                 last_resolved_by: currentOperator || 'Оператор',
                                 last_resolved_qty: resolvedQtyNum,
                                 partial_unreconciled_qty: remainingAfterThis > 0 ? remainingAfterThis : 0
                             };
-                            const updatedReasons = `Разминаване в отчетите: Оп. ${taskOpNum} (${taskData.op}) беше доотчетена (${resolvedQtyNum} бр.) от ${currentOperator || 'Оператор'}. Остава доотчитане на Оп. ${nextCascadeOp.opNum} (${nextCascadeOp.opName}) на ${nextCascadeOp.machine}!${partialWarn}`;
+                            const updatedReasons = `Разминаване в отчетите: ${tPart} Оп. ${taskOpNum} (${taskData.op}) беше доотчетена (${resolvedQtyNum} бр.) от ${currentOperator || 'Оператор'}. Остава доотчитане на ${nextPart} Оп. ${nextCascadeOp.opNum} (${nextCascadeOp.opName}) на ${nextCascadeOp.machine}!${partialWarn}`;
 
                             await client
                                 .from('material_requests')
                                 .update({
+                                    target_part: nextPart,
                                     target_machine: nextCascadeOp.machine,
                                     target_op_num: String(nextCascadeOp.opNum),
                                     target_op_name: nextCascadeOp.opName,
@@ -3450,7 +3870,7 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                             continue;
                         }
 
-                        // Ако няма повече междинни операции и бройките са изравнени, дефицитът е напълно занулен!
+                        // Ако няма повече междинни операции и бройките са изравнени, дефицитът за този клон е напълно занулен!
                         await client
                             .from('material_requests')
                             .update({
@@ -3460,6 +3880,9 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                                 resolved_by: `${currentOperator || 'Оператор'} (доотчетени ${val} бр., дефицитът е изравнен)`
                             })
                             .eq('id', req.id);
+
+                        req.status = 'Осигурена';
+                        anyResolved = true;
                     }
                 } else if (tPart && normalizeStr(tPart) === taskPartNorm) {
                     await client
@@ -3470,7 +3893,13 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                             resolved_by: `${currentOperator || 'Оператор'} (отчетени ${val} бр.)`
                         })
                         .eq('id', req.id);
+                    req.status = 'Осигурена';
+                    anyResolved = true;
                 }
+            }
+
+            if (anyResolved && typeof window.promoteReadyParentBarriersFromPending === 'function') {
+                await window.promoteReadyParentBarriersFromPending(pending);
             }
         }
     } catch(err) {
@@ -3615,9 +4044,13 @@ async function checkTerminalAndonAlerts() {
             .select('*')
             .eq('status', 'Чакаща')
             .order('created_at', { ascending: false })
-            .limit(20);
+            .limit(200);
 
         if (error || !data) return;
+
+        if (typeof window.promoteReadyParentBarriersFromPending === 'function') {
+            await window.promoteReadyParentBarriersFromPending(data);
+        }
 
         let ackList = [];
         try {
@@ -3637,11 +4070,9 @@ async function checkTerminalAndonAlerts() {
                 if (tObj.intermediate_machine) tIntermMachine = tObj.intermediate_machine;
             } catch(e) {}
 
-            // ВАЖНО: Докато тече експресна ревизия (spot_audit_pending) или ако е установен надпис,
+            // ВАЖНО: Докато тече експресна ревизия (spot_audit_pending), чака братски клонове или има установен надпис,
             // на терминала НЕ се показва банер за доотчитане!
-            // Операторът на първата операция вижда САМО картата за ревизия (да преброи наличността).
-            // Доотчитане ще се поиска САМО след като ревизията потвърди транзит, и то от междинните операции (Оп. 20 / Оп. 30)!
-            if (tPhase === 'spot_audit_pending' || tPhase === 'over_reporting_detected') {
+            if (tPhase === 'spot_audit_pending' || tPhase === 'over_reporting_detected' || tPhase === 'waiting_sibling_branches') {
                 return false;
             }
 
@@ -3700,12 +4131,15 @@ async function checkTerminalAndonAlerts() {
             const safeReqOp = escapeHtml(reqOp);
             const safeMissingQty = escapeHtml(tObj.missing_qty || 1);
             if (tObj.phase === 'reconciliation_cascade') {
-                const countDetail = (tObj.upstream_confirmed_qty !== undefined && tObj.upstream_expected_qty !== undefined)
+                const hasUpstreamAudit = tObj.upstream_op_num !== null && tObj.upstream_op_num !== undefined && tObj.upstream_op_num !== '';
+                const countDetail = (tObj.upstream_confirmed_qty !== undefined && tObj.upstream_confirmed_qty !== null && tObj.upstream_expected_qty !== undefined && tObj.upstream_expected_qty !== null)
                     ? ` (преброени ${escapeHtml(tObj.upstream_confirmed_qty)} от ${escapeHtml(tObj.upstream_expected_qty)} бр.)`
                     : '';
+                const headerLine = hasUpstreamAudit
+                    ? `🔍 <b>Ревизията на предходна операция (Оп. ${escapeHtml(tObj.upstream_op_num)}) потвърди транзит на детайлите${countDetail}!</b><br>`
+                    : '';
                 bodyText = `
-                    🔍 <b>Ревизията на предходна операция (Оп. ${escapeHtml(tObj.upstream_op_num || 10)}) потвърди транзит на детайлите${countDetail}!</b>
-                    <br>
+                    ${headerLine}
                     По веригата за детайл <b style="color:#0369a1;">${safeTargetPart}</b> липсва отчет от вашата операция (<b>${targetOpNum ? 'Оп. ' + safeTargetOpNum + ' - ' : ''}${safeTargetOpName}</b>) за <b style="color:#c2410c;">${safeMissingQty} бр.</b>
                     <br><br>
                     👉 <b>Към вас:</b> Моля, ако сте изработили бройките, въведете точния брой в оранжевата карта или натиснете зеления бутон долу!

@@ -1023,6 +1023,237 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
             }
         }
 
+        const myMachine = (currentMachine && currentMachine !== 'ВСИЧКИ') ? currentMachine : (taskData.machine || 'Обща');
+        const createdAtIso = new Date().toISOString();
+        const opEmail = (typeof currentEmail !== 'undefined' && currentEmail) ? currentEmail : ((typeof currentOperator !== 'undefined' && currentOperator) ? currentOperator : '');
+
+        const traceRes = (typeof window.traceAllDeficitOrigins === 'function')
+            ? window.traceAllDeficitOrigins(taskData.name, taskData.opNum, taskData.op, missingQty, evalCtx)
+            : { branches: [], parentTailOps: [] };
+        const branches = Array.isArray(traceRes.branches) ? traceRes.branches : [];
+        const parentTailOps = Array.isArray(traceRes.parentTailOps) ? traceRes.parentTailOps : [];
+
+        if (branches.length > 0) {
+            let existingPending = [];
+            try {
+                const { data: exData } = await client
+                    .from('material_requests')
+                    .select('id, target_part, target_op_num, target_machine, notes')
+                    .eq('status', 'Чакаща')
+                    .order('created_at', { ascending: false })
+                    .limit(200);
+                existingPending = exData || [];
+            } catch (e) {}
+
+            const findExistingPending = (tPartStr, tOpNumStr) => {
+                const pN = normalizeStr(tPartStr || '');
+                const oS = String(tOpNumStr || '').trim();
+                return existingPending.find(ep => {
+                    let en = {};
+                    try { en = JSON.parse(ep.notes || '{}'); } catch (e) {}
+                    if (!en || en.type !== 'discrepancy' || en.phase === 'waiting_sibling_branches') return false;
+                    const epPart = normalizeStr(en.target_part || ep.target_part || '');
+                    const epOp = String(en.target_op_num || ep.target_op_num || '').trim();
+                    return epPart === pN && (!oS || !epOp || epOp === oS);
+                });
+            };
+
+            const hasParentBarrier = (branches.length > 1) && parentTailOps.length > 0;
+            const cascadeGroupId = hasParentBarrier ? ('grp_' + Date.now() + '_' + Math.floor(Math.random() * 1000)) : null;
+            const waitForExistingKeys = [];
+            const missingChildLabels = [];
+
+            for (let bIdx = 0; bIdx < branches.length; bIdx++) {
+                const br = branches[bIdx];
+                const bMissingQty = br.deficitQty > 0 ? br.deficitQty : missingQty;
+                const bRole = hasParentBarrier ? 'child_branch' : null;
+                const bChain = Array.isArray(br.chain) ? br.chain : [];
+                const chainInfo = bChain.length > 0 ? ` [Верига: ${bChain.join(' ⬅️ ')}]` : '';
+
+                let bTargetPart = br.rootPart || taskData.name;
+                let bTargetOpNum = br.rootOpNum ? String(br.rootOpNum) : '';
+                let bTargetOpName = br.rootOpName || '';
+                let bTargetMachine = br.rootMachine || 'Обща';
+                let bPhase = 'standard';
+                let bRemainingOps = [];
+                let bReasons = '';
+                let bUpstreamOp = null;
+
+                if (br.isAnomaly && br.anomaly && br.anomaly.upstreamOp) {
+                    bPhase = 'spot_audit_pending';
+                    bUpstreamOp = br.anomaly.upstreamOp;
+                    bRemainingOps = Array.isArray(br.cascadeOps) && br.cascadeOps.length > 0
+                        ? br.cascadeOps
+                        : (br.anomaly.intermediateOps || []);
+                    bReasons = `Разминаване: отчетени ${val} бр. за ${taskData.name} на ${curOpNum} (${taskData.op}). Стартирана автоматична ревизия на ${bTargetPart} Оп. ${bTargetOpNum} (${bTargetOpName}) на ${bTargetMachine}.${chainInfo}`;
+                } else if (!br.isRaw && Array.isArray(br.cascadeOps) && br.cascadeOps.length > 0) {
+                    const firstStep = br.cascadeOps[0];
+                    bPhase = 'reconciliation_cascade';
+                    bRemainingOps = br.cascadeOps.slice(1);
+                    bTargetPart = firstStep.part || bTargetPart;
+                    bTargetOpNum = firstStep.opNum ? String(firstStep.opNum) : bTargetOpNum;
+                    bTargetOpName = firstStep.opName || bTargetOpName;
+                    bTargetMachine = firstStep.machine || bTargetMachine;
+                    bReasons = `Разминаване в отчетите: ${currentOperator} отчете ${val} бр. за ${taskData.name} на ${curOpNum} (${taskData.op}). Липсва отчет за ${bTargetPart} Оп. ${bTargetOpNum} (${bTargetOpName}) на ${bTargetMachine} (${firstStep.missingQty || bMissingQty} бр.).${chainInfo}`;
+                } else {
+                    bPhase = 'standard';
+                    bReasons = `Разминаване в материали/компоненти: отчетени ${val} бр. за ${taskData.name} на ${curOpNum} (${taskData.op}). Липсва ${bTargetPart} (${bTargetOpName || 'Склад'}) — ${bMissingQty} бр.${chainInfo}`;
+                }
+
+                missingChildLabels.push(`${bTargetPart}${bTargetOpNum ? ' (Оп. ' + bTargetOpNum + ')' : ''}`);
+
+                const duplicateReq = findExistingPending(bTargetPart, bTargetOpNum);
+                if (duplicateReq) {
+                    if (hasParentBarrier) {
+                        waitForExistingKeys.push({ part: bTargetPart, opNum: bTargetOpNum });
+                    }
+                    continue;
+                }
+
+                if (br.isAnomaly && bUpstreamOp) {
+                    try {
+                        const spotData = {
+                            target_machine: bTargetMachine,
+                            target_worker: null,
+                            part_code: bTargetPart,
+                            operation: bTargetOpName,
+                            expected_qty: bUpstreamOp.availStock || 0,
+                            status: 'PENDING',
+                            created_at: createdAtIso,
+                            notes: JSON.stringify({
+                                type: 'auto_deficit_check',
+                                reported_part: taskData.name,
+                                audit_target_part: bTargetPart,
+                                reported_op_num: taskData.opNum,
+                                reported_op_name: taskData.op,
+                                reported_qty: val,
+                                reported_machine: myMachine,
+                                prev_op_stock: prevStock,
+                                missing_qty: bMissingQty,
+                                parent_missing_qty: missingQty,
+                                upstream_op_num: bUpstreamOp.opNum,
+                                upstream_op_name: bUpstreamOp.opName,
+                                upstream_machine: bUpstreamOp.machine,
+                                upstream_expected_qty: bUpstreamOp.availStock || 0,
+                                intermediate_ops: bRemainingOps
+                            })
+                        };
+                        await client.from('spot_audits').insert([spotData]);
+                    } catch (sErr) {
+                        console.warn('spot_audits insert error:', sErr);
+                    }
+                }
+
+                const stepMissingQty = (bPhase === 'reconciliation_cascade' && br.cascadeOps && br.cascadeOps[0] && br.cascadeOps[0].missingQty)
+                    ? br.cascadeOps[0].missingQty
+                    : bMissingQty;
+
+                const branchReqData = {
+                    task_id: taskData.id + (branches.length > 1 ? `_b${bIdx}` : ''),
+                    part_name: taskData.name,
+                    op_name: taskData.op,
+                    machine: myMachine,
+                    operator: currentOperator,
+                    operator_email: opEmail,
+                    reasons: bReasons,
+                    target_part: bTargetPart,
+                    target_op_num: bTargetOpNum || null,
+                    target_op_name: bTargetOpName,
+                    target_machine: bTargetMachine,
+                    status: 'Чакаща',
+                    created_at: createdAtIso,
+                    notes: JSON.stringify({
+                        type: 'discrepancy',
+                        phase: bPhase,
+                        cascade_group_id: cascadeGroupId,
+                        branch_role: bRole,
+                        is_prev_op: isPrevOp,
+                        reported_by_part: taskData.name,
+                        reported_qty: val,
+                        prev_qty: prevStock,
+                        upstream_expected_qty: bUpstreamOp ? (bUpstreamOp.availStock || 0) : null,
+                        missing_qty: stepMissingQty,
+                        reported_by_operator: currentOperator,
+                        reported_by_op_num: taskData.opNum,
+                        reported_by_op_name: taskData.op,
+                        reported_machine: myMachine,
+                        target_part: bTargetPart,
+                        target_machine: bTargetMachine,
+                        target_op_num: bTargetOpNum || null,
+                        target_op_name: bTargetOpName,
+                        target_operator: `Колега на ${bTargetMachine}`,
+                        upstream_op_num: bUpstreamOp ? bUpstreamOp.opNum : null,
+                        upstream_op_name: bUpstreamOp ? bUpstreamOp.opName : null,
+                        upstream_machine: bUpstreamOp ? bUpstreamOp.machine : null,
+                        intermediate_ops: br.isAnomaly ? bRemainingOps : [],
+                        remaining_cascade_ops: br.isAnomaly ? [] : bRemainingOps,
+                        chain: bChain
+                    })
+                };
+
+                const resBr = await client.from('material_requests').insert([branchReqData]);
+                if (resBr.error) {
+                    console.warn('material_requests discrepancy branch insert error:', resBr.error);
+                }
+
+                const msgTitle = `🔔 Липсващи отчетени заготовки (${bTargetPart})`;
+                const msgBody = `Операторът ${currentOperator} на ${curOpNum} (${taskData.op}) отчете ${val} бр. за ${taskData.name}, но в системата липсват ${stepMissingQty} бр. за ${bTargetPart} от вашето работно място (${bTargetMachine}${bTargetOpNum ? ' / Оп. ' + bTargetOpNum : ''}). Моля, доотчетете си изработените детайли!`;
+                await client.from('chekiraniya').insert([{
+                    "Име": "СИСТЕМА",
+                    "Имейл": "СИСТЕМА",
+                    "Действие": "Съобщение",
+                    "Време": createdAtIso,
+                    "Локация": "ALL",
+                    "Бележка": msgTitle + "|||" + msgBody
+                }]);
+            }
+
+            if (hasParentBarrier) {
+                const firstParentOp = parentTailOps[0];
+                const barrierReasons = `⏳ Изчаква доотчитане на вложените компоненти (${missingChildLabels.join(', ')}), след което ще се отвори доотчитане за ${firstParentOp.part} Оп. ${firstParentOp.opNum} (${firstParentOp.opName}).`;
+                const barrierData = {
+                    task_id: taskData.id + '_barrier',
+                    part_name: taskData.name,
+                    op_name: taskData.op,
+                    machine: myMachine,
+                    operator: currentOperator,
+                    operator_email: opEmail,
+                    reasons: barrierReasons,
+                    target_part: firstParentOp.part || taskData.name,
+                    target_op_num: String(firstParentOp.opNum || ''),
+                    target_op_name: firstParentOp.opName || '',
+                    target_machine: firstParentOp.machine || 'Обща',
+                    status: 'Чакаща',
+                    created_at: createdAtIso,
+                    notes: JSON.stringify({
+                        type: 'discrepancy',
+                        phase: 'waiting_sibling_branches',
+                        cascade_group_id: cascadeGroupId,
+                        branch_role: 'parent_barrier',
+                        wait_for_existing_keys: waitForExistingKeys,
+                        parent_tail_ops: parentTailOps,
+                        reported_by_part: taskData.name,
+                        reported_qty: val,
+                        missing_qty: firstParentOp.missingQty || missingQty,
+                        reported_by_operator: currentOperator,
+                        reported_by_op_num: taskData.opNum,
+                        reported_by_op_name: taskData.op,
+                        reported_machine: myMachine,
+                        target_part: firstParentOp.part || taskData.name,
+                        target_op_num: firstParentOp.opNum,
+                        target_op_name: firstParentOp.opName,
+                        target_machine: firstParentOp.machine || 'Обща'
+                    })
+                };
+                const resBar = await client.from('material_requests').insert([barrierData]);
+                if (resBar.error) {
+                    console.warn('material_requests barrier insert error:', resBar.error);
+                }
+            }
+
+            return;
+        }
+
         if (typeof window.traceRootDeficitOrigin === 'function') {
             rootOrigin = window.traceRootDeficitOrigin(taskData.name, taskData.opNum, taskData.op, missingQty, new Set(), false, evalCtx);
         }
