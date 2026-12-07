@@ -7,7 +7,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Sofia+Sans:wght@400;600;700;800;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=9">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="planner-bobini.js?v=21" defer></script>
+  <script src="planner-bobini.js?v=22" defer></script>
   <style>
     :root {
       --bg-dark: #0f172a;
@@ -1419,10 +1419,12 @@
             <select id="wz-detail-select" onchange="onWizardDetailChange()" style="width:100%; padding:10px; background:#0f172a; color:#fff; border:1px solid var(--border-light); border-radius:8px; font-size:1.05em;">
             </select>
             <div id="wz-detail-info" style="font-size:0.95em; color:#38bdf8; margin-top:8px; font-weight:700;"></div>
+            <div id="wz-detail-readiness" style="font-size:0.88em; margin-top:6px;"></div>
             
-            <div style="display:flex; gap:10px; align-items:center; margin-top:10px;">
-              <input type="number" id="wz-qty-input" min="1" placeholder="Бройки за изработка..." oninput="updateWizardCalc()" style="flex:1; padding:10px; font-size:1.2em; font-weight:bold; background:#0f172a; color:#fff; border:1px solid var(--border-light); border-radius:8px;">
-              <button type="button" class="btn-micro" style="padding:10px 16px; font-size:1em; font-weight:bold; background:#3b82f6; color:#fff; border-radius:8px; min-height:46px;" onclick="fillWizardRemaining()">⚡ Цялото оставащо</button>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+              <input type="number" id="wz-qty-input" min="1" placeholder="Бройки за изработка..." oninput="updateWizardCalc()" style="flex:1; min-width:130px; padding:10px; font-size:1.2em; font-weight:bold; background:#0f172a; color:#fff; border:1px solid var(--border-light); border-radius:8px;">
+              <button type="button" id="btn-wizard-fill-avail" class="btn-micro" style="display:none; padding:10px 14px; font-size:0.95em; font-weight:bold; background:#10b981; color:#fff; border-radius:8px; min-height:46px;" onclick="fillWizardAvailable()">🟢 Само готовите</button>
+              <button type="button" class="btn-micro" style="padding:10px 14px; font-size:0.95em; font-weight:bold; background:#3b82f6; color:#fff; border-radius:8px; min-height:46px;" onclick="fillWizardRemaining()">⚡ Цялото оставащо</button>
             </div>
           </div>
 

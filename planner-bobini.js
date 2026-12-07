@@ -350,16 +350,30 @@ async function loadData() {
                             planQty: 0,
                             totalDone: 0,
                             isBlocked: true,
-                            availableQty: 0
+                            hasLimit: false,
+                            availableQty: 0,
+                            blockingReasons: []
                         };
                     }
                     
-                    filteredTargetNodes[key].planQty += t.totalNeed;
-                    filteredTargetNodes[key].totalDone += t.totalDone;
+                    const need = Number(t.totalNeed) || 0;
+                    const tReady = t.hasLimit ? Math.min(need, Math.max(0, Number(t.realMaxAllowed) || 0)) : need;
+                    if (t.hasLimit) filteredTargetNodes[key].hasLimit = true;
+
+                    filteredTargetNodes[key].planQty += need;
+                    filteredTargetNodes[key].totalDone += (Number(t.totalDone) || 0);
+                    filteredTargetNodes[key].availableQty += tReady;
                     
-                    if (!t.isBlocked) {
+                    if (!t.isBlocked && tReady > 0) {
                         filteredTargetNodes[key].isBlocked = false;
-                        filteredTargetNodes[key].availableQty += t.totalNeed;
+                    }
+                    if (Array.isArray(t.blockingReasons)) {
+                        t.blockingReasons.forEach(reason => {
+                            const rStr = String(reason || '').trim();
+                            if (rStr && !filteredTargetNodes[key].blockingReasons.includes(rStr)) {
+                                filteredTargetNodes[key].blockingReasons.push(rStr);
+                            }
+                        });
                     }
                 }
             });
@@ -452,6 +466,30 @@ function renderCalendarUI() {
     }
 }
 
+function formatBlockingReason(item) {
+    if (!item || !Array.isArray(item.blockingReasons) || item.blockingReasons.length === 0) return '';
+    const specific = item.blockingReasons.filter(r => r !== 'Липсващи компоненти');
+    const list = specific.length > 0 ? specific : item.blockingReasons;
+    return list.slice(0, 2).join(', ');
+}
+
+function getReadinessBadgeHtml(item, isModal = false) {
+    const planQty = Number(item.planQty) || 0;
+    const readyQty = Math.min(planQty, Math.max(0, Number(item.availableQty) || 0));
+    const reasonText = formatBlockingReason(item);
+    const fontSize = isModal ? '0.84em' : '0.78em';
+
+    if (readyQty >= planQty && planQty > 0) {
+        return `<div style="margin-top:6px;"><span style="display:inline-block; background:rgba(16,185,129,0.14); color:#34d399; border:1px solid rgba(16,185,129,0.4); border-radius:6px; padding:2px 8px; font-size:${fontSize}; font-weight:700;">🟢 Готови: ${readyQty} / ${planQty} бр.</span></div>`;
+    }
+    if (readyQty > 0) {
+        const reasonLine = reasonText ? `<div style="font-size:0.75em; color:#94a3b8; margin-top:3px; line-height:1.25;">Чака още: ${escapeHtml(reasonText)}</div>` : '';
+        return `<div style="margin-top:6px;"><span style="display:inline-block; background:rgba(245,158,11,0.14); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); border-radius:6px; padding:2px 8px; font-size:${fontSize}; font-weight:700;">🟡 Готови: ${readyQty} / ${planQty} бр.</span>${reasonLine}</div>`;
+    }
+    const reasonLine = reasonText ? `<div style="font-size:0.75em; color:#fca5a5; opacity:0.85; margin-top:3px; line-height:1.25;">Липсва: ${escapeHtml(reasonText)}</div>` : '';
+    return `<div style="margin-top:6px;"><span style="display:inline-block; background:rgba(239,68,68,0.14); color:#f87171; border:1px solid rgba(239,68,68,0.45); border-radius:6px; padding:2px 8px; font-size:${fontSize}; font-weight:700;">🔴 Чака предходно звено (0 / ${planQty})</span>${reasonLine}</div>`;
+}
+
 // Render Task Pool (Compact, clear tracking, color-coded badges)
 function renderTaskPool() {
     try {
@@ -537,6 +575,7 @@ function renderTaskPool() {
         let btnPadding = isModal ? '10px 22px' : '6px 15px';
         let btnFontSize = isModal ? '1.08em' : '0.95em';
         let btnBg = isDone ? '#334155' : '#10b981';
+        let readinessHtml = getReadinessBadgeHtml(item, isModal);
 
         return `
             <div style="${borderStyle} ${cardBg} padding:${cardPadding}; border-radius:10px; border:1px solid #334155; margin-bottom:8px; box-shadow:0 3px 6px rgba(0,0,0,0.3);" draggable="true" data-detail="${escapeHtml(detailNameStr)}" data-op="${escapeHtml(opNameStr)}" data-remaining="${remaining}" data-assigned="${totalAssignedMonth}" ondragstart="dragStart(event, this.dataset.detail, this.dataset.op, Number(this.dataset.remaining), Number(this.dataset.assigned))">
@@ -544,6 +583,7 @@ function renderTaskPool() {
                     <div style="flex:1; min-width:0;">
                         <div style="font-weight:800; font-size:${titleSize}; color:#fff; line-height:1.25; word-wrap:break-word;">${escapeHtml(detailNameStr)}</div>
                         <div style="font-size:${opSize}; color:#94a3b8; margin-top:4px;">${escapeHtml(opNameStr)}</div>
+                        ${readinessHtml}
                     </div>
                     <div style="flex-shrink:0;">${badgeHtml}</div>
                 </div>
@@ -1633,7 +1673,11 @@ window.openWizardModal = function(preselectedDetail, preselectedOp) {
     globalState.targetItems.forEach(t => {
         let opt = document.createElement('option');
         opt.value = `${t.detailName}___${t.operationName}`;
-        opt.text = `${t.detailName} (${t.operationName}) — План: ${t.planQty} бр.`;
+        const readyQty = Math.min(t.planQty || 0, Math.max(0, Number(t.availableQty) || 0));
+        const readyTag = readyQty >= (t.planQty || 0)
+            ? `🟢 Готови: ${readyQty}/${t.planQty}`
+            : (readyQty > 0 ? `🟡 Готови: ${readyQty}/${t.planQty}` : `🔴 Чака: 0/${t.planQty}`);
+        opt.text = `${t.detailName} (${t.operationName}) — ${readyTag} | План: ${t.planQty} бр.`;
         if (preselectedDetail && t.detailName === preselectedDetail && (!preselectedOp || t.operationName === preselectedOp)) {
             opt.selected = true;
         }
@@ -1691,6 +1735,7 @@ window.onWizardDetailChange = function() {
     );
 
     let planQty = targetItem ? targetItem.planQty : 0;
+    let readyQty = targetItem ? Math.min(planQty, Math.max(0, Number(targetItem.availableQty) || 0)) : 0;
     let remaining = Math.max(0, planQty - totalAssigned);
 
     let latestScheduledDateStr = null;
@@ -1707,6 +1752,31 @@ window.onWizardDetailChange = function() {
             dateBadge = ` <span style="color:#94a3b8; font-weight:normal;">(заложени до ${ld}.${lm})</span>`;
         }
         info.innerHTML = `План: <strong>${planQty} бр.</strong> | Вече заложени: <strong>${totalAssigned} бр.</strong>${dateBadge} | Остава за залагане: <strong style="color:${remaining > 0 ? '#10b981' : '#38bdf8'};">${remaining} бр.</strong>`;
+    }
+
+    let readinessEl = document.getElementById('wz-detail-readiness');
+    if (readinessEl && targetItem) {
+        const reasonText = formatBlockingReason(targetItem);
+        if (readyQty >= planQty && planQty > 0) {
+            readinessEl.innerHTML = `<div style="background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.4); color:#34d399; padding:7px 10px; border-radius:8px; font-weight:700;">🟢 Готови пакети/заготовки: <strong>${readyQty} / ${planQty} бр.</strong></div>`;
+        } else if (readyQty > 0) {
+            readinessEl.innerHTML = `<div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); color:#fbbf24; padding:7px 10px; border-radius:8px; font-weight:700;">🟡 Готови: <strong>${readyQty} / ${planQty} бр.</strong> <span style="color:#cbd5e1; font-weight:600;">(още ${planQty - readyQty} бр. чакат${reasonText ? ': ' + escapeHtml(reasonText) : ' предходно звено'})</span></div>`;
+        } else {
+            readinessEl.innerHTML = `<div style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.45); color:#f87171; padding:7px 10px; border-radius:8px; font-weight:700;">🔴 Чака предходно звено (0 / ${planQty} бр. готови)${reasonText ? ` <span style="color:#fecaca; font-weight:600;">— ${escapeHtml(reasonText)}</span>` : ''}</div>`;
+        }
+    } else if (readinessEl) {
+        readinessEl.innerHTML = '';
+    }
+
+    let availBtn = document.getElementById('btn-wizard-fill-avail');
+    let availToAssign = Math.max(0, readyQty - totalAssigned);
+    if (availBtn) {
+        if (availToAssign > 0 && availToAssign < remaining) {
+            availBtn.style.display = 'inline-block';
+            availBtn.innerText = `🟢 Само готовите (${availToAssign} бр.)`;
+        } else {
+            availBtn.style.display = 'none';
+        }
     }
 
     let qtyInput = document.getElementById('wz-qty-input');
@@ -1736,6 +1806,23 @@ window.onWizardDetailChange = function() {
     }
 
     updateWizardCalc();
+};
+
+window.fillWizardAvailable = function() {
+    let select = document.getElementById('wz-detail-select');
+    if (!select || !select.value) return;
+    let parts = select.value.split('___');
+    let detail = parts[0];
+    let op = parts[1];
+
+    let targetItem = globalState.targetItems.find(t => t.detailName === detail && t.operationName === op);
+    let totalAssigned = getPendingAssignedQty(detail, op);
+    let readyQty = targetItem ? Math.min(targetItem.planQty || 0, Math.max(0, Number(targetItem.availableQty) || 0)) : 0;
+    let availToAssign = Math.max(0, readyQty - totalAssigned);
+    if (availToAssign > 0) {
+        document.getElementById('wz-qty-input').value = availToAssign;
+        updateWizardCalc();
+    }
 };
 
 window.fillWizardRemaining = function() {
