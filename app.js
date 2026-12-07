@@ -8,6 +8,10 @@ let domIdMap = {};
 let domIdCounter = 0;
 let renderedHtmlCache = {};
 const expandedHarmonyIds = new Set();
+let liveAdjDown = {};
+let liveAdjUp = {};
+let hoveredLiveNodeId = null;
+let lockedLiveNodeId = null;
 
 let staticCache = {
     isLoaded: false,
@@ -25,6 +29,7 @@ window.onload = async function() {
     }
     
     initTvControls();
+    bindLiveFocusEvents();
     await initialFetch();
     loadData();
     setInterval(loadData, 15000); 
@@ -1028,10 +1033,16 @@ function drawDashboard(jsonString) {
     
     const childMap = {}; 
     const parentMap = {};
+    liveAdjDown = {};
+    liveAdjUp = {};
     globalConnections.forEach(c => {
         if (!childMap[c.to]) childMap[c.to] = [];
         childMap[c.to].push(c.from);
         parentMap[c.from] = c.to;
+        if (!liveAdjDown[c.to]) liveAdjDown[c.to] = new Set();
+        liveAdjDown[c.to].add(c.from);
+        if (!liveAdjUp[c.from]) liveAdjUp[c.from] = new Set();
+        liveAdjUp[c.from].add(c.to);
     });
 
     const renderFamilyBOMBucket = (nodeArray, containerId) => {
@@ -1280,13 +1291,167 @@ function drawDashboard(jsonString) {
         }
     }
 
+    bindLiveFocusEvents();
+    if (lockedLiveNodeId && !domIdMap[lockedLiveNodeId]) {
+        lockedLiveNodeId = null;
+    }
+    if (hoveredLiveNodeId && !domIdMap[hoveredLiveNodeId]) {
+        hoveredLiveNodeId = null;
+    }
+    applyLiveFocus(lockedLiveNodeId || hoveredLiveNodeId);
+
     setTimeout(() => {
         if (typeof window.applyMonitorLayoutAndZoom === 'function') {
             window.applyMonitorLayoutAndZoom();
         } else {
             drawArrows();
         }
+        applyLiveFocus(lockedLiveNodeId || hoveredLiveNodeId);
     }, 50);
+}
+
+function getLiveFocusChain(startNodeId) {
+    const chain = new Set([startNodeId]);
+    const walkDown = (id) => {
+        const kids = liveAdjDown[id];
+        if (!kids) return;
+        kids.forEach(k => {
+            if (!chain.has(k)) {
+                chain.add(k);
+                walkDown(k);
+            }
+        });
+    };
+    const walkUp = (id) => {
+        const pars = liveAdjUp[id];
+        if (!pars) return;
+        pars.forEach(p => {
+            if (!chain.has(p)) {
+                chain.add(p);
+                walkUp(p);
+            }
+        });
+    };
+    walkDown(startNodeId);
+    walkUp(startNodeId);
+    return chain;
+}
+
+function applyLiveFocus(focusNodeId) {
+    const wrapper = document.getElementById('dashboard-wrapper');
+    const svg = document.getElementById('svg-overlay');
+    if (!wrapper) return;
+
+    if (!focusNodeId) {
+        wrapper.classList.remove('live-focus-active');
+        if (svg) svg.classList.remove('live-focus-active');
+        wrapper.querySelectorAll('.vsm-node.is-chain-highlighted, .vsm-node.is-chain-selected').forEach(el => {
+            el.classList.remove('is-chain-highlighted', 'is-chain-selected');
+        });
+        if (svg) {
+            svg.querySelectorAll('.live-arrow-item.is-chain-highlighted').forEach(el => {
+                el.classList.remove('is-chain-highlighted');
+                if (el.tagName && el.tagName.toLowerCase() === 'path' && el.hasAttribute('marker-end')) {
+                    el.setAttribute('marker-end', 'url(#arrow)');
+                }
+            });
+        }
+        return;
+    }
+
+    const chain = getLiveFocusChain(focusNodeId);
+    wrapper.classList.add('live-focus-active');
+    if (svg) svg.classList.add('live-focus-active');
+
+    wrapper.querySelectorAll('.vsm-node').forEach(card => {
+        const nId = card.getAttribute('data-node-id');
+        if (nId && chain.has(nId)) {
+            card.classList.add('is-chain-highlighted');
+            if (nId === focusNodeId) {
+                card.classList.add('is-chain-selected');
+            } else {
+                card.classList.remove('is-chain-selected');
+            }
+        } else {
+            card.classList.remove('is-chain-highlighted', 'is-chain-selected');
+        }
+    });
+
+    if (svg) {
+        svg.querySelectorAll('.live-arrow-item').forEach(el => {
+            const fromId = el.getAttribute('data-arrow-from');
+            const toId = el.getAttribute('data-arrow-to');
+            if (fromId && toId && chain.has(fromId) && chain.has(toId)) {
+                el.classList.add('is-chain-highlighted');
+                if (el.tagName && el.tagName.toLowerCase() === 'path' && el.hasAttribute('marker-end')) {
+                    el.setAttribute('marker-end', 'url(#arrow-focus)');
+                }
+            } else {
+                el.classList.remove('is-chain-highlighted');
+                if (el.tagName && el.tagName.toLowerCase() === 'path' && el.hasAttribute('marker-end')) {
+                    el.setAttribute('marker-end', 'url(#arrow)');
+                }
+            }
+        });
+    }
+}
+
+function bindLiveFocusEvents() {
+    const wrapper = document.getElementById('dashboard-wrapper');
+    if (!wrapper || wrapper.dataset.liveFocusBound === '1') return;
+    wrapper.dataset.liveFocusBound = '1';
+
+    wrapper.addEventListener('mouseover', (e) => {
+        const card = e.target.closest('.vsm-node');
+        if (!card) {
+            if (hoveredLiveNodeId !== null) {
+                hoveredLiveNodeId = null;
+                if (!lockedLiveNodeId) applyLiveFocus(null);
+            }
+            return;
+        }
+        const nId = card.getAttribute('data-node-id');
+        if (!nId || hoveredLiveNodeId === nId) return;
+        hoveredLiveNodeId = nId;
+        if (!lockedLiveNodeId) {
+            applyLiveFocus(nId);
+        }
+    });
+
+    wrapper.addEventListener('mouseleave', () => {
+        hoveredLiveNodeId = null;
+        if (!lockedLiveNodeId) {
+            applyLiveFocus(null);
+        }
+    });
+
+    wrapper.addEventListener('click', (e) => {
+        if (e.target.closest('.harmony-toggle, a, .material-warning-trigger, button, .tv-control-bar')) return;
+        const card = e.target.closest('.vsm-node');
+        if (!card) {
+            if (lockedLiveNodeId) {
+                lockedLiveNodeId = null;
+                applyLiveFocus(null);
+            }
+            return;
+        }
+        const nId = card.getAttribute('data-node-id');
+        if (!nId) return;
+        if (lockedLiveNodeId === nId) {
+            lockedLiveNodeId = null;
+            applyLiveFocus(hoveredLiveNodeId || null);
+        } else {
+            lockedLiveNodeId = nId;
+            applyLiveFocus(nId);
+        }
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && lockedLiveNodeId) {
+            lockedLiveNodeId = null;
+            applyLiveFocus(hoveredLiveNodeId || null);
+        }
+    });
 }
 
 function generateNodeHTML(node, parentMap, childMap, allNodesMap) {
@@ -1406,7 +1571,7 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap) {
     }
 
     return `
-        <div class="vsm-node" id="card_${dId}" data-part-type="${escapeHtml(node.partType || '')}">
+        <div class="vsm-node" id="card_${dId}" data-node-id="${escapeHtml(node.id)}" data-part-type="${escapeHtml(node.partType || '')}">
         <div class="vsm-header">
             <span class="vsm-title ${titleClass}">${rootMarker}${escapeHtml(node.displayName)}${drawingLinkHTML}${componentScrapHTML}${packageMarker}</span>
             <span class="vsm-qty">| ${formatHeaderQty(headerQty, node.planQty, headerScrap)}</span>
@@ -1430,6 +1595,7 @@ function drawArrows() {
 
     let html = `<defs>
         <marker id="arrow" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#64748b" /></marker>
+        <marker id="arrow-focus" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#38bdf8" /></marker>
         <marker id="arrow-spool" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#f3f3f3" /></marker>
     </defs>`;
 
@@ -1512,33 +1678,38 @@ function drawArrows() {
                 };
 
                 const clipAttr = winChild.dataset.clipId ? `clip-path="url(#${winChild.dataset.clipId})"` : '';
+                const arrowDataAttr = `class="live-arrow-item" data-arrow-from="${escapeHtml(conn.from)}" data-arrow-to="${escapeHtml(conn.to)}"`;
 
                 if ((isFromSpool && !isToSpool) || (isFromRotorPacket && !isToRotorPacket) || (isFromPin && !isToPin)) {
                     let targetOffsetY = -10;
                     if (shape === 'triangle') targetOffsetY = -22; // По-нагоре
                     if (shape === 'diamond') targetOffsetY = 2;   // По-надолу
                     
-                    html += `<g ${clipAttr}>`;
+                    html += `<g ${arrowDataAttr} ${clipAttr}>`;
                     html += renderShape(startX + 8, startY);
                     html += renderShape(endX - 12, endY + targetOffsetY);
                     html += `</g>`;
                 } else if (endX < startX - 15) {
                     // Backwards connection (e.g. appended column on right consumed by part on left)
                     // Render clean matching indicator shapes instead of drawing a backwards line that cuts across other items
-                    html += `<g ${clipAttr}>`;
+                    html += `<g ${arrowDataAttr} ${clipAttr}>`;
                     html += renderShape(startX + 8, startY);
                     html += renderShape(endX - 12, endY - 10);
                     html += `</g>`;
                 } else {
                     let strokeColor = "#64748b";
                     let markerId = "url(#arrow)";
-                    html += `<path ${clipAttr} d="M ${startX} ${startY} C ${cpX} ${startY}, ${cpX} ${endY}, ${endX} ${endY}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-dasharray="4,4" marker-end="${markerId}" />`;
+                    html += `<path ${arrowDataAttr} ${clipAttr} d="M ${startX} ${startY} C ${cpX} ${startY}, ${cpX} ${endY}, ${endX} ${endY}" fill="none" stroke="${strokeColor}" stroke-width="2.5" stroke-dasharray="4,4" marker-end="${markerId}" />`;
                 }
             }
         }
     });
 
     svg.innerHTML = html;
+    const activeFocusId = lockedLiveNodeId || hoveredLiveNodeId;
+    if (activeFocusId) {
+        applyLiveFocus(activeFocusId);
+    }
 }
 
 let resizeFitTimer = null;

@@ -368,3 +368,52 @@ html, body {
 
 .arr { color: #64748b; font-weight: bold; font-size: 12px; margin: 0 2px;}
 .machine-view .hide-on-machine { display: none !important; }
+
+/* ИНТЕРАКТИВЕН ФОКУС ПО ВЕРИГАТА (ЖИВ МОНИТОР) */
+#dashboard-wrapper .vsm-node {
+  cursor: pointer;
+  padding: 2px 6px;
+  margin: -3px -7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  transition: opacity 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+#dashboard-wrapper .vsm-node:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+#dashboard-wrapper.live-focus-active .vsm-node {
+  opacity: 0.16;
+}
+
+#dashboard-wrapper.live-focus-active .vsm-node.is-chain-highlighted {
+  opacity: 1;
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+#dashboard-wrapper.live-focus-active .vsm-node.is-chain-selected {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: #38bdf8;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+}
+
+#svg-overlay .live-arrow-item {
+  transition: opacity 0.18s ease, stroke-width 0.18s ease;
+}
+
+#svg-overlay.live-focus-active .live-arrow-item {
+  opacity: 0.08 !important;
+}
+
+#svg-overlay.live-focus-active .live-arrow-item.is-chain-highlighted {
+  opacity: 1 !important;
+}
+
+#svg-overlay.live-focus-active path.live-arrow-item.is-chain-highlighted {
+  stroke: #38bdf8 !important;
+  stroke-width: 3 !important;
+  stroke-dasharray: none !important;
+}
