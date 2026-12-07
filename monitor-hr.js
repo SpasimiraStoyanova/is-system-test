@@ -26,6 +26,33 @@ function getTodayString() {
     return `${yyyy}-${mm}-${dd}`;
 }
 
+function calculateMergedDurationMs(intervals, minBound, maxBound) {
+    if (!Array.isArray(intervals) || intervals.length === 0 || maxBound <= minBound) return 0;
+    const clamped = [];
+    for (const iv of intervals) {
+        const s = Math.max(iv.start, minBound);
+        const e = Math.min(iv.end, maxBound);
+        if (e > s) clamped.push({ start: s, end: e });
+    }
+    if (clamped.length === 0) return 0;
+    clamped.sort((a, b) => a.start - b.start || a.end - b.end);
+
+    let totalMs = 0;
+    let curStart = clamped[0].start;
+    let curEnd = clamped[0].end;
+    for (let i = 1; i < clamped.length; i++) {
+        if (clamped[i].start <= curEnd) {
+            if (clamped[i].end > curEnd) curEnd = clamped[i].end;
+        } else {
+            totalMs += (curEnd - curStart);
+            curStart = clamped[i].start;
+            curEnd = clamped[i].end;
+        }
+    }
+    totalMs += (curEnd - curStart);
+    return totalMs;
+}
+
 function escapeHtml(str) {
     if (str === undefined || str === null) return '';
     return String(str)
@@ -153,6 +180,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     
     // Compute User Shifts
     let userShifts = {};
+    let userShiftsByLower = {};
     chekiraniyaData.forEach(row => {
         let email = String(row['Имейл'] || '').trim().toLowerCase();
         let mappedName = (email && emailToName && emailToName[email]) ? emailToName[email] : '';
@@ -164,6 +192,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         if (!userShifts[name]) {
             userShifts[name] = { firstIn: Infinity, lastOut: -Infinity };
         }
+        userShiftsByLower[name.toLowerCase()] = userShifts[name];
         const action = String(row['Действие'] || '').trim();
         if (action === 'Влизане') {
             if (t < userShifts[name].firstIn) userShifts[name].firstIn = t;
@@ -263,6 +292,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
 
     // 3. ИЗВЪРШЕНА РАБОТА (ЗА ДЕНЯ)
     let userProduction = {};
+    let userWorkIntervals = {};
     otchetiData.forEach(row => {
         if (row['Статус'] === 'Отчетено' && !isSystemReportRow(row)) {
             let name = String(row['Оператор'] || '').trim();
@@ -272,6 +302,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
             
             if (name && qty > 0) {
                 if (!userProduction[name]) userProduction[name] = {};
+                if (!userWorkIntervals[name]) userWorkIntervals[name] = [];
                 let key = `${detail} (${op})`;
                 if (!userProduction[name][key]) {
                     userProduction[name][key] = { qty: 0, durationMs: 0 };
@@ -284,6 +315,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
                     
                     if (!isNaN(start) && !isNaN(end) && end > start) {
                         userProduction[name][key].durationMs += (end - start);
+                        userWorkIntervals[name].push({ start, end });
                     }
                 }
             }
@@ -295,11 +327,9 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     let operators = Object.keys(userProduction).sort((a,b) => a.localeCompare(b));
     
     operators.forEach(name => {
-        let totalWorkedMs = 0;
         let itemsHtml = '';
         for (let taskKey in userProduction[name]) {
             let data = userProduction[name][taskKey];
-            totalWorkedMs += data.durationMs;
             
             let timeStr = '';
             if (data.durationMs > 0) {
@@ -321,18 +351,19 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         }
         
         let efficiencyHtml = '';
-        if (userShifts[name] && userShifts[name].firstIn !== Infinity && totalWorkedMs > 0) {
-            let shift = userShifts[name];
+        let shift = userShifts[name] || userShiftsByLower[name.toLowerCase()];
+        if (shift && shift.firstIn !== Infinity) {
             let endT = shift.lastOut !== -Infinity && shift.lastOut > shift.firstIn ? shift.lastOut : Date.now();
             let d = new Date(shift.firstIn);
             d.setHours(16, 30, 0, 0); // Cap shift end at 16:30
             if (endT > d.getTime()) endT = d.getTime();
             
             let shiftMs = Math.max(0, endT - shift.firstIn);
-            if (shiftMs > 0) {
-                let perc = (totalWorkedMs / shiftMs) * 100;
+            let occupiedMs = calculateMergedDurationMs(userWorkIntervals[name] || [], shift.firstIn, endT);
+            if (shiftMs > 0 && occupiedMs > 0) {
+                let perc = Math.min(100, (occupiedMs / shiftMs) * 100);
                 let color = perc >= 75 ? '#10b981' : perc >= 40 ? '#f59e0b' : '#ef4444';
-                efficiencyHtml = `<div style="font-size: 0.85em; color: #94a3b8; margin-top: 4px;">Ефективност: <strong style="color:${color};">${perc.toFixed(1)}%</strong></div>`;
+                efficiencyHtml = `<div style="font-size: 0.85em; color: #94a3b8; margin-top: 4px;" title="Заетост на смяната (без двойно броене при паралелни задачи, макс. 100%)">Заетост: <strong style="color:${color};">${perc.toFixed(1)}%</strong></div>`;
             }
         }
         
