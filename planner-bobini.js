@@ -19,6 +19,8 @@ let globalState = {
     otcheti: [],
     activeOperators: [],
     currentWeekMonday: null,
+    selectedMobileDayIndex: null,
+    mobileBoardMode: 'day', // 'day' | 'table' on <= 900px screens
     currentViewMode: 'weekly', // 'weekly' or 'monthly'
     overviewPeriod: 'all', // 'all', 'w1', 'w1_2', 'w1_3', 'w4'
     isFullMonthMatrixExpanded: false,
@@ -168,9 +170,19 @@ window.onload = async function() {
     setInterval(loadData, 20000); 
 };
 
+let lastPlannerIsMobile = window.innerWidth <= 900;
+window.addEventListener('resize', () => {
+    const isNowMobile = window.innerWidth <= 900;
+    if (isNowMobile !== lastPlannerIsMobile) {
+        lastPlannerIsMobile = isNowMobile;
+        if (globalState.currentViewMode === 'weekly') {
+            renderWeeklyBoard();
+        }
+    }
+});
+
 let offMode = false;
-function toggleOffMode() {
-    offMode = !offMode;
+function syncOffModeUI() {
     const btn = document.getElementById('off-mode-toggle');
     if (btn) {
         if (offMode) {
@@ -181,7 +193,34 @@ function toggleOffMode() {
             btn.innerText = '🛑 Почивки: ИЗКЛ';
         }
     }
+    const banner = document.getElementById('mobile-off-mode-banner');
+    if (banner) {
+        banner.classList.toggle('visible', offMode && window.innerWidth <= 900 && globalState.currentViewMode === 'weekly');
+    }
 }
+
+function toggleOffMode() {
+    offMode = !offMode;
+    syncOffModeUI();
+}
+
+window.toggleMobileToolsBar = function() {
+    const grp = document.getElementById('planner-tools-group');
+    const btn = document.getElementById('mobile-tools-toggle-btn');
+    if (!grp) return;
+    const isOpen = grp.classList.toggle('mobile-open');
+    if (btn) btn.innerText = isOpen ? '⚙️ Още ▴' : '⚙️ Още ▾';
+};
+
+window.toggleMobileBoardMode = function() {
+    globalState.mobileBoardMode = (globalState.mobileBoardMode === 'day') ? 'table' : 'day';
+    renderWeeklyBoard();
+};
+
+window.selectMobileDay = function(idx) {
+    globalState.selectedMobileDayIndex = Math.max(0, Math.min(4, Number(idx) || 0));
+    renderWeeklyBoard();
+};
 
 async function fetchAll(table, orderCol) {
     let allData = [];
@@ -377,6 +416,7 @@ window.switchViewMode = function(mode) {
         if (btnWeekly) btnWeekly.classList.remove('active');
         if (weeklyCont) weeklyCont.style.display = 'none';
         if (monthlyCont) monthlyCont.style.display = 'flex';
+        syncOffModeUI();
         renderMonthlyOverview();
     }
 };
@@ -385,10 +425,12 @@ window.switchViewMode = function(mode) {
 window.navWeek = function(direction) {
     if (direction === 0) {
         globalState.currentWeekMonday = getMonday(new Date());
+        globalState.selectedMobileDayIndex = null;
     } else {
         let m = new Date(globalState.currentWeekMonday || getMonday(new Date()));
         m.setDate(m.getDate() + (direction * 7));
         globalState.currentWeekMonday = m;
+        globalState.selectedMobileDayIndex = null;
     }
     
     let yyyyMm = `${globalState.currentWeekMonday.getFullYear()}-${String(globalState.currentWeekMonday.getMonth() + 1).padStart(2, '0')}`;
@@ -575,6 +617,78 @@ function renderTaskPool() {
     }
 }
 
+// Shared task card HTML builder for a single operator + date
+function buildOperatorDayData(fullDateStr, opName, actualsMap) {
+    let dayQuotas = globalState.quotas.filter(q => q.operator_name === opName && q.date === fullDateStr);
+    let isOffDay = dayQuotas.some(q => q.detail_name === 'OFF');
+    let dayActualKeys = Object.keys(actualsMap).filter(k => k.startsWith(`${fullDateStr}|${opName}|`));
+
+    let dayDone = 0;
+    let dayAssigned = 0;
+    let cardsHtml = '';
+    let taskCount = 0;
+
+    if (!isOffDay) {
+        dayQuotas.forEach(q => {
+            let aKey = `${fullDateStr}|${opName}|${normalizeStr(q.detail_name)}|${normalizeStr(q.operation_name)}`;
+            let actualQty = actualsMap[aKey] || 0;
+
+            let displayQty = "";
+            let bgClass = "";
+
+            if (actualQty > 0) {
+                displayQty = `${actualQty} / ${q.qty} бр.`;
+                bgClass = "assigned-card-actual";
+                dayDone += actualQty;
+            } else {
+                displayQty = `${q.qty} бр.`;
+                bgClass = "assigned-card-forecast";
+            }
+            dayAssigned += q.qty;
+            taskCount++;
+
+            actualsMap[aKey] = -1; // Flag as handled
+
+            cardsHtml += `
+                <div class="assigned-card ${bgClass}" data-qid="${escapeHtml(q.id)}" data-detail="${escapeHtml(q.detail_name)}" data-op="${escapeHtml(q.operation_name)}" data-qty="${Number(q.qty) || 0}" onclick="event.stopPropagation(); openTaskOptionsModal(this.dataset.qid, this.dataset.detail, this.dataset.op, Number(this.dataset.qty))" title="Натиснете за редакция или разпъване">
+                    <div class="assigned-card-title">${escapeHtml(q.detail_name)}</div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px;">
+                        <strong>${displayQty}</strong>
+                        <span style="font-size:0.75em; color:#94a3b8;">${escapeHtml(q.operation_name)}</span>
+                    </div>
+                </div>
+            `;
+        });
+
+        // Unplanned reports
+        dayActualKeys.forEach(k => {
+            if (actualsMap[k] > 0) {
+                let parts = k.split('|');
+                let detail = parts[2];
+                let actualQty = actualsMap[k];
+                dayDone += actualQty;
+                taskCount++;
+
+                let originalDetail = detail;
+                let report = globalState.otcheti.find(r => getLocalReportDateStr(r['Дата']) === fullDateStr && String(r['Оператор']).trim() === opName && normalizeStr(r['ID Детайл']) === detail);
+                if (report && report['ID Детайл']) originalDetail = report['ID Детайл'];
+
+                cardsHtml += `
+                    <div class="assigned-card assigned-card-unplanned" onclick="event.stopPropagation();" title="Отчетено извънредно през терминала">
+                        <div class="assigned-card-title">${escapeHtml(originalDetail)}</div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px;">
+                            <strong>${actualQty} бр.</strong>
+                            <span style="font-size:0.75em; color:#f59e0b;">(Извънр.)</span>
+                        </div>
+                    </div>
+                `;
+            }
+        });
+    }
+
+    return { isOffDay, dayDone, dayAssigned, cardsHtml, taskCount };
+}
+
 // Render Weekly Board (Work week Mon - Fri)
 function renderWeeklyBoard() {
     if (!globalState.currentWeekMonday) {
@@ -595,6 +709,15 @@ function renderWeeklyBoard() {
     if (weekLabel) {
         weekLabel.innerHTML = `Седмица ${getWeekNumber(mon)}: <strong>${formatDateDisplay(mon)} – ${formatDateDisplay(fri)}.${fri.getFullYear()}</strong>`;
     }
+
+    const isMobile = window.innerWidth <= 900;
+    const useMobileDayCards = isMobile && globalState.mobileBoardMode === 'day';
+
+    const switchBtn = document.getElementById('mobile-board-switch-btn');
+    if (switchBtn) {
+        switchBtn.innerText = globalState.mobileBoardMode === 'day' ? '📅 Таблица' : '📱 По дни';
+    }
+    syncOffModeUI();
     
     // Map actual reports from otcheti
     let actualsMap = {};
@@ -616,6 +739,103 @@ function renderWeeklyBoard() {
 
     let dayNames = ['Пон', 'Вт', 'Ср', 'Чт', 'Пт'];
     let todayStr = formatDateISO(new Date());
+
+    // Precompute cell data once for both desktop table & mobile day-card views
+    let operatorWeekData = [];
+    let dayTaskCounts = [0, 0, 0, 0, 0];
+
+    globalState.activeOperators.forEach(opName => {
+        let opTotalAssigned = 0;
+        let opTotalDone = 0;
+        let days = workDays.map((wd, idx) => {
+            let fullDateStr = formatDateISO(wd);
+            let res = buildOperatorDayData(fullDateStr, opName, actualsMap);
+            opTotalDone += res.dayDone;
+            opTotalAssigned += res.dayAssigned;
+            if (res.taskCount > 0) dayTaskCounts[idx] += res.taskCount;
+            return { fullDateStr, ...res };
+        });
+        operatorWeekData.push({ opName, opTotalDone, opTotalAssigned, days });
+    });
+
+    if (useMobileDayCards) {
+        let todayIdx = workDays.findIndex(wd => formatDateISO(wd) === todayStr);
+        let selIdx = globalState.selectedMobileDayIndex;
+        if (selIdx === null || selIdx === undefined || selIdx < 0 || selIdx > 4) {
+            selIdx = todayIdx >= 0 ? todayIdx : 0;
+            globalState.selectedMobileDayIndex = selIdx;
+        }
+
+        let pillsHtml = `<div class="mobile-day-pills">`;
+        workDays.forEach((wd, idx) => {
+            let dStr = formatDateISO(wd);
+            let isToday = (dStr === todayStr);
+            let isActive = (idx === selIdx);
+            let cls = `mobile-day-pill${isToday ? ' is-today' : ''}${isActive ? ' active' : ''}`;
+            let badgeText = dayTaskCounts[idx] > 0 ? `${dayTaskCounts[idx]} зад.` : '—';
+            pillsHtml += `
+                <button type="button" class="${cls}" onclick="selectMobileDay(${idx})">
+                    <span class="mobile-day-pill-name">${dayNames[idx]}</span>
+                    <span class="mobile-day-pill-date">${formatDateDisplay(wd)}</span>
+                    <span class="mobile-day-pill-badge">${badgeText}</span>
+                </button>
+            `;
+        });
+        pillsHtml += `</div>`;
+
+        let selectedDateStr = formatDateISO(workDays[selIdx]);
+        let cardsListHtml = `<div class="mobile-day-cards">`;
+
+        if (operatorWeekData.length === 0) {
+            cardsListHtml += `<div style="padding:25px; color:#94a3b8; text-align:center;">Няма намерени активни оператори в отдел Бобини.</div>`;
+        } else {
+            operatorWeekData.forEach(opRow => {
+                let dInfo = opRow.days[selIdx];
+                let cardCls = dInfo.isOffDay ? 'mobile-op-card off-day' : 'mobile-op-card';
+                cardsListHtml += `<div class="${cardCls}" data-date="${selectedDateStr}" data-op="${escapeHtml(opRow.opName)}" onclick="if(offMode) toggleOperatorOffDay(this.dataset.date, this.dataset.op)">`;
+                cardsListHtml += `
+                    <div class="mobile-op-card-header">
+                        <span class="mobile-op-name">👤 ${escapeHtml(opRow.opName)}</span>
+                        <div class="mobile-op-stats">
+                            <span class="mobile-op-stat-day" title="Отчетени / Заложени за деня">Днес: ${dInfo.dayDone}/${dInfo.dayAssigned}</span>
+                            <span class="mobile-op-stat-week" title="Седмичен сбор">Седм: ${opRow.opTotalDone}/${opRow.opTotalAssigned}</span>
+                        </div>
+                    </div>
+                `;
+
+                if (dInfo.isOffDay) {
+                    cardsListHtml += `
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                            <div class="off-day-badge" style="margin-top:0;">ПОЧИВКА (X)</div>
+                            <button type="button" class="mobile-op-off-btn" data-date="${selectedDateStr}" data-op="${escapeHtml(opRow.opName)}" onclick="event.stopPropagation(); toggleOperatorOffDay(this.dataset.date, this.dataset.op)">🔓 Върни работен ден</button>
+                        </div>
+                    `;
+                } else {
+                    if (dInfo.cardsHtml) {
+                        cardsListHtml += `<div class="mobile-op-tasks">${dInfo.cardsHtml}</div>`;
+                    } else {
+                        cardsListHtml += `<div class="mobile-op-empty">Няма заложени задачи за ${dayNames[selIdx]} (${formatDateDisplay(workDays[selIdx])})</div>`;
+                    }
+                    cardsListHtml += `
+                        <div class="mobile-op-actions">
+                            <button type="button" class="cell-add-btn" data-date="${selectedDateStr}" data-op="${escapeHtml(opRow.opName)}" onclick="event.stopPropagation(); openQuickCellModal(this.dataset.op, this.dataset.date)">
+                                ➕ Добави задача
+                            </button>
+                            <button type="button" class="mobile-op-off-btn" data-date="${selectedDateStr}" data-op="${escapeHtml(opRow.opName)}" onclick="event.stopPropagation(); toggleOperatorOffDay(this.dataset.date, this.dataset.op)" title="Маркирай като почивен ден">
+                                🛑 Почивка
+                            </button>
+                        </div>
+                    `;
+                }
+
+                cardsListHtml += `</div>`;
+            });
+        }
+        cardsListHtml += `</div>`;
+
+        document.getElementById('w-calendar-board').innerHTML = pillsHtml + cardsListHtml;
+        return;
+    }
 
     let boardHtml = `
       <table class="calendar-table" id="planner-table">
@@ -642,83 +862,21 @@ function renderWeeklyBoard() {
         <tbody>
     `;
 
-    if (globalState.activeOperators.length === 0) {
+    if (operatorWeekData.length === 0) {
         boardHtml += `<tr><td colspan="7" style="padding:25px; color:#94a3b8; text-align:center;">Няма намерени активни оператори в отдел Бобини.</td></tr>`;
     } else {
-        globalState.activeOperators.forEach(opName => {
-            let opTotalAssigned = 0;
-            let opTotalDone = 0;
+        operatorWeekData.forEach(opRow => {
+            boardHtml += `<tr><td class="op-name">👤 ${escapeHtml(opRow.opName)}</td>`;
 
-            boardHtml += `<tr><td class="op-name">👤 ${escapeHtml(opName)}</td>`;
+            opRow.days.forEach(dInfo => {
+                let cellClass = dInfo.isOffDay ? 'day-cell off-day' : 'day-cell';
 
-            workDays.forEach(wd => {
-                let fullDateStr = formatDateISO(wd);
-                let dayQuotas = globalState.quotas.filter(q => q.operator_name === opName && q.date === fullDateStr);
-                let isOffDay = dayQuotas.some(q => q.detail_name === 'OFF');
+                boardHtml += `<td class="${cellClass}" data-date="${dInfo.fullDateStr}" data-op="${escapeHtml(opRow.opName)}" onclick="cellClick(this.dataset.date, this.dataset.op)" ondragover="allowDrop(event)" ondrop="drop(event, this.dataset.op, this.dataset.date)" ondragenter="dragEnter(event)" ondragleave="dragLeave(event)">`;
 
-                let dayActualKeys = Object.keys(actualsMap).filter(k => k.startsWith(`${fullDateStr}|${opName}|`));
-                let cellClass = isOffDay ? 'day-cell off-day' : 'day-cell';
-
-                boardHtml += `<td class="${cellClass}" data-date="${fullDateStr}" data-op="${escapeHtml(opName)}" onclick="cellClick(this.dataset.date, this.dataset.op)" ondragover="allowDrop(event)" ondrop="drop(event, this.dataset.op, this.dataset.date)" ondragenter="dragEnter(event)" ondragleave="dragLeave(event)">`;
-
-                if (isOffDay) {
+                if (dInfo.isOffDay) {
                     boardHtml += `<div class="off-day-badge">ПОЧИВКА (X)</div>`;
                 } else {
-                    dayQuotas.forEach(q => {
-                        let aKey = `${fullDateStr}|${opName}|${normalizeStr(q.detail_name)}|${normalizeStr(q.operation_name)}`;
-                        let actualQty = actualsMap[aKey] || 0;
-                        
-                        let displayQty = "";
-                        let bgClass = "";
-                        
-                        if (actualQty > 0) {
-                            displayQty = `${actualQty} / ${q.qty} бр.`;
-                            bgClass = "assigned-card-actual";
-                            opTotalDone += actualQty;
-                        } else {
-                            displayQty = `${q.qty} бр.`;
-                            bgClass = "assigned-card-forecast";
-                        }
-                        opTotalAssigned += q.qty;
-                        
-                        actualsMap[aKey] = -1; // Flag as handled
-
-                        boardHtml += `
-                            <div class="assigned-card ${bgClass}" data-qid="${escapeHtml(q.id)}" data-detail="${escapeHtml(q.detail_name)}" data-op="${escapeHtml(q.operation_name)}" data-qty="${Number(q.qty) || 0}" onclick="event.stopPropagation(); openTaskOptionsModal(this.dataset.qid, this.dataset.detail, this.dataset.op, Number(this.dataset.qty))" title="Натиснете за редакция или разпъване">
-                                <div class="assigned-card-title">${escapeHtml(q.detail_name)}</div>
-                                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px;">
-                                    <strong>${displayQty}</strong>
-                                    <span style="font-size:0.75em; color:#94a3b8;">${escapeHtml(q.operation_name)}</span>
-                                </div>
-                            </div>
-                        `;
-                    });
-
-                    // Unplanned reports
-                    dayActualKeys.forEach(k => {
-                        if (actualsMap[k] > 0) {
-                            let parts = k.split('|');
-                            let detail = parts[2];
-                            let actualQty = actualsMap[k];
-                            opTotalDone += actualQty;
-
-                            let originalDetail = detail;
-                            let report = globalState.otcheti.find(r => getLocalReportDateStr(r['Дата']) === fullDateStr && String(r['Оператор']).trim() === opName && normalizeStr(r['ID Детайл']) === detail);
-                            if (report && report['ID Детайл']) originalDetail = report['ID Детайл'];
-
-                            boardHtml += `
-                                <div class="assigned-card assigned-card-unplanned" onclick="event.stopPropagation();" title="Отчетено извънредно през терминала">
-                                    <div class="assigned-card-title">${escapeHtml(originalDetail)}</div>
-                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px;">
-                                        <strong>${actualQty} бр.</strong>
-                                        <span style="font-size:0.75em; color:#f59e0b;">(Извънр.)</span>
-                                    </div>
-                                </div>
-                            `;
-                        }
-                    });
-
-                    // Fast touch "+ Добави" button
+                    boardHtml += dInfo.cardsHtml;
                     boardHtml += `
                         <button class="cell-add-btn" onclick="event.stopPropagation(); var td=this.closest('td'); openQuickCellModal(td.dataset.op, td.dataset.date)">
                           ➕ Добави
@@ -733,7 +891,7 @@ function renderWeeklyBoard() {
             boardHtml += `
               <td style="background:#1e293b; vertical-align:middle; text-align:center; padding:10px;">
                 <div style="font-size:1.15em; font-weight:800; color:#38bdf8;">
-                  ${opTotalDone} / ${opTotalAssigned}
+                  ${opRow.opTotalDone} / ${opRow.opTotalAssigned}
                 </div>
                 <div style="font-size:0.75em; color:#94a3b8; margin-top:2px;">бр. готови / заложени</div>
               </td>
@@ -1066,10 +1224,8 @@ function renderFullMonthMatrix() {
     document.getElementById('full-month-matrix-body').innerHTML = tableHtml;
 }
 
-// Cell click for OFF mode
-async function cellClick(dateStr, opName) {
-    if (!offMode) return;
-    
+// Cell click / button toggle for OFF mode
+async function toggleOperatorOffDay(dateStr, opName) {
     let existingOff = globalState.quotas.find(q => q.operator_name === opName && q.date === dateStr && q.detail_name === 'OFF');
     
     const loader = document.getElementById('loading');
@@ -1086,6 +1242,11 @@ async function cellClick(dateStr, opName) {
     }
     renderCalendarUI();
     loader.style.display = 'none';
+}
+
+async function cellClick(dateStr, opName) {
+    if (!offMode) return;
+    await toggleOperatorOffDay(dateStr, opName);
 }
 
 // Copy forward logic
