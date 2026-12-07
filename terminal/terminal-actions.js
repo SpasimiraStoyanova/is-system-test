@@ -1364,8 +1364,6 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
             reasonsText = `Разминаване в материали: отчетени ${val} бр., в склада са заприходени само ${taskData.maxAllowed || 0} бр. (липсват ${missingQty} бр.)`;
         }
 
-        const myMachine = (currentMachine && currentMachine !== 'ВСИЧКИ') ? currentMachine : (taskData.machine || 'Обща');
-
         // 1. Запис в material_requests за цеховия Andon банер и известие в Админ панела
         const reqData = {
             task_id: taskData.id,
