@@ -696,6 +696,34 @@ async function claimCurrentTaskDOM(taskId) {
     }
 }
 
+function keepTaskActiveAfterScrap(taskData, val, startedAt) {
+    if (!taskData) return;
+    const taskId = taskData.id;
+    if (window._submittingTaskIds) window._submittingTaskIds.delete(taskId);
+    if (window._draftQtyValues) delete window._draftQtyValues[taskId];
+    const qtyEl = document.getElementById('qty_' + taskId);
+    if (qtyEl) qtyEl.value = '';
+    taskData.isTaken = true;
+    taskData.startedAt = startedAt;
+    if (taskData.hasLimit) {
+        taskData.maxAllowed = Math.max(0, (parseFloat(taskData.maxAllowed) || 0) - (parseFloat(val) || 0));
+        if (taskData.realMaxAllowed !== undefined) {
+            taskData.realMaxAllowed = Math.max(0, (parseFloat(taskData.realMaxAllowed) || 0) - (parseFloat(val) || 0));
+        }
+    }
+    window['startTime_' + taskId] = startedAt;
+    activeTaskId = taskId;
+    window._lastTaskClaimAt = Date.now();
+    try {
+        const opKey = `${String(taskData.plan_id || '').trim()}|${_norm(taskData.name)}|${_norm(taskData.op)}`;
+        window._claimedCardIdByOp = window._claimedCardIdByOp || {};
+        window._claimedCardIdByOp[opKey] = taskId;
+        const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
+        storedMap[opKey] = taskId;
+        sessionStorage.setItem('mes_claimed_card_by_op', JSON.stringify(storedMap));
+    } catch (e) {}
+}
+
 function clearTaskActiveState(taskId) {
     if (window._submittingTaskIds) window._submittingTaskIds.delete(taskId);
     if (window._draftQtyValues) delete window._draftQtyValues[taskId];
@@ -1673,7 +1701,10 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         }
 
         let startedAt = window['startTime_' + taskData.id] || (taskData && taskData.startedAt) || new Date().toISOString();
-        let inserts = [{ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt }];
+        const scrapAtMs = Date.now();
+        const scrapAtIso = new Date(scrapAtMs).toISOString();
+        const resumeAtIso = new Date(scrapAtMs + 25).toISOString();
+        let inserts = [{ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Брак", "Дата": scrapAtIso, "Време Старт": startedAt }];
 
         let savedMaterials = [];
         allChildren.forEach(child => {
@@ -1685,10 +1716,22 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
                 if (isMat) {
                     savedMaterials.push({ name: cName, qty: qty });
                 }
-                inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
+                inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": scrapAtIso, "Време Старт": startedAt });
             } else {
-                inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt });
+                inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": scrapAtIso, "Време Старт": startedAt });
             }
+        });
+
+        // Запазваме задачата поета със същото Време Старт, за да продължи броенето на времето до отчитане на читавите бройки
+        inserts.push({
+            "ID План": taskData.plan_id,
+            "ID Детайл": taskData.name,
+            "Оператор": currentOperator,
+            "Количество": 0,
+            "Операция": taskData.op,
+            "Статус": "Започната",
+            "Дата": resumeAtIso,
+            "Време Старт": startedAt
         });
 
         let preScrapSnapshot = null;
@@ -1729,33 +1772,53 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
 
         addLogToHistory('БРАК', val, taskData.id);
         try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }
-        const remainingAfterScrap = clearTaskActiveState(taskData.id);
-        if (remainingAfterScrap.length === 0 && currentTaskFilter === 'taken') {
-            setTaskFilter('ready');
+        keepTaskActiveAfterScrap(taskData, val, startedAt);
+        if (typeof restoreScrapBtn === 'function') restoreScrapBtn();
+        if (currentTaskFilter !== 'taken') {
+            setTaskFilter('taken');
         } else if (typeof renderTasks === 'function') {
             renderTasks(globalTasks);
         }
-        Swal.close();
-        loadTasks(true, true);
+        const bgRefreshPromise = loadTasks(true, true);
+        Swal.fire({
+            icon: 'success',
+            title: '🗑️ Бракът е отчетен!',
+            text: `Отчетени ${val} бр. брак. Картата остава поета — отчетете здравите бройки или натиснете Връщане назад.`,
+            timer: 1800,
+            showConfirmButton: false
+        }).then(() => bgRefreshPromise);
     } catch (err) {
         if (!navigator.onLine || err.message.includes('Failed to fetch') || err.message.includes('NetworkError') || err.message.includes('fetch')) {
             let startedAt = window['startTime_' + taskData.id] || (taskData && taskData.startedAt) || new Date().toISOString();
-            let inserts = [{ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt }];
+            const scrapAtMs = Date.now();
+            const scrapAtIso = new Date(scrapAtMs).toISOString();
+            const resumeAtIso = new Date(scrapAtMs + 25).toISOString();
+            let inserts = [{ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Брак", "Дата": scrapAtIso, "Време Старт": startedAt }];
             allChildren.forEach(child => {
                 let cName = String(child['ID Компонент']).trim();
                 let multiplier = parseFloat(child['Количество']) || 1;
                 let qty = val * multiplier;
                 if (!scrappedChildrenNames.includes(cName)) {
                     const { opToLog } = resolveSavedChildTarget(cName, child);
-                    inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": new Date().toISOString(), "Време Старт": startedAt });
+                    inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": scrapAtIso, "Време Старт": startedAt });
                 } else {
-                    inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": new Date().toISOString(), "Време Старт": startedAt });
+                    inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": scrapAtIso, "Време Старт": startedAt });
                 }
             });
+            inserts.push({
+                "ID План": taskData.plan_id,
+                "ID Детайл": taskData.name,
+                "Оператор": currentOperator,
+                "Количество": 0,
+                "Операция": taskData.op,
+                "Статус": "Започната",
+                "Дата": resumeAtIso,
+                "Време Старт": startedAt
+            });
 
-            if (taskData.hasLimit) { taskData.maxAllowed -= val; if (taskData.maxAllowed < 0) taskData.maxAllowed = 0; }
+            keepTaskActiveAfterScrap(taskData, val, startedAt);
             if (typeof restoreScrapBtn === 'function') restoreScrapBtn();
-            saveToOfflineQueue(inserts, taskData.id, 'БРАК: ' + val + ' бр.');
+            saveToOfflineQueue(inserts, taskData.id, 'БРАК: ' + val + ' бр.', true);
         } else {
             Swal.fire('❌ Грешка при запис', err.message, 'error');
             if (typeof restoreScrapBtn === 'function') restoreScrapBtn();
@@ -1793,7 +1856,7 @@ function getOfflineQueue() {
     return JSON.parse(localStorage.getItem('offlineReportsQueue') || '[]');
 }
 
-function saveToOfflineQueue(insertsArray, taskId, successMsg) {
+function saveToOfflineQueue(insertsArray, taskId, successMsg, keepTaken = false) {
     let queue = getOfflineQueue();
     queue.push({
         timestamp: Date.now(),
@@ -1806,11 +1869,19 @@ function saveToOfflineQueue(insertsArray, taskId, successMsg) {
         let val = parseFloat(insertsArray[0]['Количество']) || 0;
         let isScrap = insertsArray[0]['Статус'] === 'Брак';
         addLogToHistory(isScrap ? 'БРАК(Офлайн)' : 'ОФЛАЙН', val, taskId);
-        const remainingOffline = clearTaskActiveState(taskId);
-        if (remainingOffline.length === 0 && currentTaskFilter === 'taken') {
-            setTaskFilter('ready');
-        } else if (typeof renderTasks === 'function') {
-            renderTasks(globalTasks);
+        if (keepTaken) {
+            if (currentTaskFilter !== 'taken') {
+                setTaskFilter('taken');
+            } else if (typeof renderTasks === 'function') {
+                renderTasks(globalTasks);
+            }
+        } else {
+            const remainingOffline = clearTaskActiveState(taskId);
+            if (remainingOffline.length === 0 && currentTaskFilter === 'taken') {
+                setTaskFilter('ready');
+            } else if (typeof renderTasks === 'function') {
+                renderTasks(globalTasks);
+            }
         }
     } else {
         activeTaskId = null;

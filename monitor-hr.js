@@ -290,11 +290,12 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     document.getElementById('w-active-tasks').innerHTML = htmlActiveTasks || '<div style="color:#94a3b8; padding:10px;">Няма започнати задачи в момента</div>';
 
 
-    // 3. ИЗВЪРШЕНА РАБОТА (ЗА ДЕНЯ)
+    // 3. ИЗВЪРШЕНА РАБОТА (ЗА ДЕНЯ) — обединяваме сесийни интервали (без двойно броене при Брак -> Отчетено)
     let userProduction = {};
     let userWorkIntervals = {};
     otchetiData.forEach(row => {
-        if (row['Статус'] === 'Отчетено' && !isSystemReportRow(row)) {
+        const st = String(row['Статус'] || '').trim();
+        if ((st === 'Отчетено' || st === 'Брак') && !isSystemReportRow(row)) {
             let name = String(row['Оператор'] || '').trim();
             let detail = row['ID Детайл'] || 'Неизвестен детайл';
             let op = row['Операция'] || 'Неизвестна операция';
@@ -305,16 +306,17 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
                 if (!userWorkIntervals[name]) userWorkIntervals[name] = [];
                 let key = `${detail} (${op})`;
                 if (!userProduction[name][key]) {
-                    userProduction[name][key] = { qty: 0, durationMs: 0 };
+                    userProduction[name][key] = { goodQty: 0, scrapQty: 0, intervals: [] };
                 }
-                userProduction[name][key].qty += qty;
+                if (st === 'Брак') userProduction[name][key].scrapQty += qty;
+                else userProduction[name][key].goodQty += qty;
                 
                 if (row['Време Старт'] && row['Дата']) {
                     let start = new Date(normalizeIso(row['Време Старт'])).getTime();
                     let end = new Date(normalizeIso(row['Дата'])).getTime();
                     
                     if (!isNaN(start) && !isNaN(end) && end > start) {
-                        userProduction[name][key].durationMs += (end - start);
+                        userProduction[name][key].intervals.push({ start, end });
                         userWorkIntervals[name].push({ start, end });
                     }
                 }
@@ -330,23 +332,29 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         let itemsHtml = '';
         for (let taskKey in userProduction[name]) {
             let data = userProduction[name][taskKey];
-            
+            const mergedDurMs = calculateMergedDurationMs(data.intervals, -Infinity, Infinity);
+            const totalProcessed = data.goodQty + data.scrapQty;
+
             let timeStr = '';
-            if (data.durationMs > 0) {
-                let totalMin = Math.floor(data.durationMs / 60000);
-                if (totalMin < 60) {
-                    timeStr = ` <span style="color:#94a3b8; font-size:0.85em; margin-left:5px;">(⏱️ ${totalMin} мин)</span>`;
-                } else {
-                    let h = Math.floor(totalMin / 60);
-                    let m = totalMin % 60;
-                    timeStr = ` <span style="color:#94a3b8; font-size:0.85em; margin-left:5px;">(⏱️ ${h}ч ${m}м)</span>`;
-                }
+            if (mergedDurMs > 0) {
+                let totalMin = Math.floor(mergedDurMs / 60000);
+                let durLabel = (totalMin < 60)
+                    ? `${totalMin} мин`
+                    : `${Math.floor(totalMin / 60)}ч ${totalMin % 60}м`;
+                let avgStr = totalProcessed > 0 ? ` • ${((mergedDurMs / 60000) / totalProcessed).toFixed(1)} м/бр` : '';
+                timeStr = ` <span style="color:#94a3b8; font-size:0.85em; margin-left:5px;">(⏱️ ${durLabel}${avgStr})</span>`;
             }
+
+            let qtyHtml = data.scrapQty > 0
+                ? (data.goodQty > 0
+                    ? `<span><strong style="color: #10b981;">${data.goodQty} бр.</strong> <span style="color:#fca5a5; font-size:0.85em;">(+${data.scrapQty} брак)</span></span>`
+                    : `<strong style="color: #ef4444;">${data.scrapQty} брак</strong>`)
+                : `<strong style="color: #10b981;">${data.goodQty} бр.</strong>`;
 
             itemsHtml += `
                 <div style="display: flex; justify-content: space-between; font-size: 0.95em; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
                     <span style="color: #cbd5e1;">✓ ${escapeHtml(taskKey)}${timeStr}</span>
-                    <strong style="color: #10b981;">${data.qty} бр.</strong>
+                    ${qtyHtml}
                 </div>`;
         }
         

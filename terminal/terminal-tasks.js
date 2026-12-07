@@ -1581,7 +1581,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                       opInProgressAny[opNorm] = (opInProgressAny[opNorm] || 0) + qty;
                                       if (isMyRow && opTakenByMe[opNorm] === undefined) {
                                           opTakenByMe[opNorm] = true;
-                                          opTakenStartByMe[opNorm] = rep['Дата'] || rep['Време Старт'] || new Date().toISOString();
+                                          opTakenStartByMe[opNorm] = rep['Време Старт'] || rep['Дата'] || new Date().toISOString();
                                       }
                                   }
                               }

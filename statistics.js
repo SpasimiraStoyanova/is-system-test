@@ -154,7 +154,7 @@ async function fetchAndRenderData() {
         const [otchetiData, routesData] = await Promise.all([
             fetchAllRows(() => client.from('otcheti')
                 .select('*')
-                .eq('Статус', 'Отчетено')
+                .in('Статус', ['Отчетено', 'Брак'])
                 .gte('Дата', startIso)
                 .lte('Дата', endIso)
                 .order('Дата', { ascending: true })
@@ -294,7 +294,7 @@ async function fetchPartAllHistory(query) {
         const [otchetiData, routesData] = await Promise.all([
             fetchAllRows(() => client.from('otcheti')
                 .select('*')
-                .eq('Статус', 'Отчетено')
+                .in('Статус', ['Отчетено', 'Брак'])
                 .ilike('ID Детайл', `%${query}%`)
                 .order('Дата', { ascending: true })
                 .order('id', { ascending: true })),
@@ -433,34 +433,65 @@ function renderCurrentView() {
     let aggregatedStats = {};
     let timelineData = [];
 
-    data.forEach(row => {
+    // Групираме отчетите по работна сесия (Оператор + Детайл + Операция + Време Старт),
+    // за да не се удвоява времето при Брак -> Отчетено и скоростта да се смята като: общо време ÷ (годни + брак).
+    const sessionsMap = new Map();
+    data.forEach((row, idx) => {
         let opName = String(row['Оператор'] || 'Неизвестен').trim();
         let detail = row['ID Детайл'] || '-';
         let operation = row['Операция'] || '-';
         let qty = parseFloat(row['Количество']) || 0;
-        
+        if (qty <= 0) return;
+
+        let isScrap = String(row['Статус'] || '').trim() === 'Брак';
         let endTime = parseSafeTimestamp(row['Дата']);
         let startTime = parseSafeTimestamp(row['Време Старт']);
-        
+        let hasValidSpan = Boolean(startTime && endTime && endTime > startTime);
+
+        let sessionKey = hasValidSpan
+            ? `${opName}|||${detail}|||${operation}|||${startTime.getTime()}`
+            : `UNTIMED|||${opName}|||${detail}|||${operation}|||${row.id || idx}`;
+
+        if (!sessionsMap.has(sessionKey)) {
+            sessionsMap.set(sessionKey, {
+                operator: opName,
+                detail: detail,
+                operation: operation,
+                goodQty: 0,
+                scrapQty: 0,
+                startTime: hasValidSpan ? startTime : null,
+                endTime: hasValidSpan ? endTime : null
+            });
+        }
+        const sess = sessionsMap.get(sessionKey);
+        if (isScrap) sess.scrapQty += qty;
+        else sess.goodQty += qty;
+
+        if (hasValidSpan) {
+            if (!sess.endTime || endTime > sess.endTime) sess.endTime = endTime;
+        }
+    });
+
+    sessionsMap.forEach(sess => {
+        const workQty = sess.goodQty + sess.scrapQty;
         let durationMs = 0;
-        let durationMin = 0;
-        let durationText = '-';
-        
-        if(startTime && endTime && endTime > startTime) {
-            durationMs = endTime.getTime() - startTime.getTime();
-            durationMin = Math.floor(durationMs / 60000);
-            
-            let hLabel = Math.floor(durationMin / 60);
-            let mLabel = durationMin % 60;
-            if(hLabel > 0) durationText = `${hLabel}ч. ${mLabel}м.`;
-            else durationText = `${mLabel} мин.`;
-            
-            let taskLabel = `${detail} (${operation})`;
-            let dateFormatted = `${endTime.getDate().toString().padStart(2, '0')}.${(endTime.getMonth()+1).toString().padStart(2, '0')}.${endTime.getFullYear()}`;
-            
-            let itemNormKey = normRouteKey(detail, operation);
-            let itemNormVal = currentNormsMap[`${detail}|${operation}`] || currentNormsMap[itemNormKey] || null;
-            let itemAvgNumber = (qty > 0 && durationMs > 0) ? (durationMs / 60000) / qty : null;
+
+        if (sess.startTime && sess.endTime && sess.endTime > sess.startTime) {
+            durationMs = sess.endTime.getTime() - sess.startTime.getTime();
+            const durationMin = Math.floor(durationMs / 60000);
+            const hLabel = Math.floor(durationMin / 60);
+            const mLabel = durationMin % 60;
+            const durationText = (hLabel > 0) ? `${hLabel}ч. ${mLabel}м.` : `${mLabel} мин.`;
+
+            const taskLabel = `${sess.detail} (${sess.operation})`;
+            const dateFormatted = `${sess.endTime.getDate().toString().padStart(2, '0')}.${(sess.endTime.getMonth()+1).toString().padStart(2, '0')}.${sess.endTime.getFullYear()}`;
+            const qtyDisplay = sess.scrapQty > 0
+                ? `<strong style="color:#10b981;">${sess.goodQty} бр. годни</strong> + <strong style="color:#fca5a5;">${sess.scrapQty} бр. брак</strong> <span style="color:#cbd5e1;">(общо ${workQty} бр.)</span>`
+                : `<strong style="color:#10b981;">${sess.goodQty} бр.</strong>`;
+
+            const itemNormKey = normRouteKey(sess.detail, sess.operation);
+            const itemNormVal = currentNormsMap[`${sess.detail}|${sess.operation}`] || currentNormsMap[itemNormKey] || null;
+            const itemAvgNumber = (workQty > 0 && durationMs > 0) ? (durationMs / 60000) / workQty : null;
             let normInfoHtml = '';
             if (itemNormVal && itemAvgNumber !== null) {
                 if (itemAvgNumber < itemNormVal * TOLERANCE_FAST_RATIO) {
@@ -474,48 +505,51 @@ function renderCurrentView() {
                 normInfoHtml = `<br><span style="color:#94a3b8;">Норма: ${itemNormVal} мин/бр</span>`;
             }
 
-            // Custom HTML Tooltip for Timeline
-            let tooltip = `
+            const tooltip = `
                 <div style="padding:10px; font-family:'Sofia Sans',sans-serif; background:#334155; color:#f8fafc; border:1px solid #475569; border-radius:4px;">
                     <strong style="color:#38bdf8;">${escapeHtml(taskLabel)}</strong><br>
                     <span style="color:#94a3b8;">Дата:</span> ${escapeHtml(dateFormatted)}<br>
-                    <span style="color:#94a3b8;">Оператор:</span> ${escapeHtml(opName)}<br>
-                    <span style="color:#94a3b8;">Количество:</span> <strong style="color:#10b981;">${qty} бр.</strong><br>
-                    <span style="color:#94a3b8;">Начало:</span> ${escapeHtml(startTime.toLocaleTimeString())}<br>
-                    <span style="color:#94a3b8;">Край:</span> ${escapeHtml(endTime.toLocaleTimeString())}<br>
+                    <span style="color:#94a3b8;">Оператор:</span> ${escapeHtml(sess.operator)}<br>
+                    <span style="color:#94a3b8;">Количество:</span> ${qtyDisplay}<br>
+                    <span style="color:#94a3b8;">Начало:</span> ${escapeHtml(sess.startTime.toLocaleTimeString())}<br>
+                    <span style="color:#94a3b8;">Край:</span> ${escapeHtml(sess.endTime.toLocaleTimeString())}<br>
                     <span style="color:#94a3b8;">Продължителност:</span> <strong style="color:#f59e0b;">${escapeHtml(durationText)}</strong>${normInfoHtml}
                 </div>
             `;
-            
+
             timelineData.push([
-                opName, 
-                taskLabel, 
-                tooltip, 
-                startTime, 
-                endTime
+                sess.operator,
+                taskLabel,
+                tooltip,
+                sess.startTime,
+                sess.endTime
             ]);
         }
-        
-        totalQty += qty;
-        totalDurationMs += durationMs;
-        
-        let statKey = (currentViewMode === 'operator') 
-            ? `${opName}|||${detail}|||${operation}`
-            : `${detail}|||${operation}`;
 
-        if(!aggregatedStats[statKey]) {
+        totalQty += workQty;
+        totalDurationMs += durationMs;
+
+        const statKey = (currentViewMode === 'operator')
+            ? `${sess.operator}|||${sess.detail}|||${sess.operation}`
+            : `${sess.detail}|||${sess.operation}`;
+
+        if (!aggregatedStats[statKey]) {
             aggregatedStats[statKey] = {
-                operator: opName,
-                detail: detail,
-                operation: operation,
+                operator: sess.operator,
+                detail: sess.detail,
+                operation: sess.operation,
+                goodQty: 0,
+                scrapQty: 0,
                 qty: 0,
                 timedQty: 0,
                 durationMs: 0
             };
         }
-        aggregatedStats[statKey].qty += qty;
+        aggregatedStats[statKey].goodQty += sess.goodQty;
+        aggregatedStats[statKey].scrapQty += sess.scrapQty;
+        aggregatedStats[statKey].qty += workQty;
         if (durationMs > 0) {
-            aggregatedStats[statKey].timedQty += qty;
+            aggregatedStats[statKey].timedQty += workQty;
             aggregatedStats[statKey].durationMs += durationMs;
         }
     });
@@ -607,7 +641,9 @@ function renderCurrentView() {
         }
         exportRow['Детайл'] = stat.detail;
         exportRow['Операция'] = stat.operation;
-        exportRow['Количество (бр.)'] = stat.qty;
+        exportRow['Количество (бр.)'] = stat.goodQty;
+        exportRow['Брак (бр.)'] = stat.scrapQty;
+        exportRow['Общо обработени (бр.)'] = stat.qty;
         exportRow['Общо време'] = timeStr;
         exportRow['Средно време (мин/бр)'] = avgNumber ? parseFloat(avgNumber.toFixed(2)) : '';
         exportRow['Норма (мин/бр)'] = normVal || '';
@@ -628,13 +664,16 @@ function renderCurrentView() {
         }
         let detailHtml = `<strong class="js-detail-filter" data-detail="${escapeHtml(stat.detail)}" style="cursor:pointer; color:#f8fafc; transition:color 0.15s;" onmouseover="this.style.color='#38bdf8'" onmouseout="this.style.color='#f8fafc'" title="Кликни за бързо филтриране по този детайл">${escapeHtml(stat.detail)}</strong>`;
         let cellHighlight = isTooFast ? 'background:rgba(234, 179, 8, 0.12); border-left:3px solid #eab308; padding-left:8px;' : '';
+        let qtyCellHtml = stat.scrapQty > 0
+            ? `<span title="Общо обработени: ${stat.qty} бр. (${stat.goodQty} годни + ${stat.scrapQty} брак)">${stat.goodQty} бр. <span style="background:#7f1d1d; color:#fca5a5; border:1px solid #ef4444; padding:1px 6px; border-radius:4px; font-size:0.8em; font-weight:800; margin-left:4px;">+${stat.scrapQty} брак</span></span>`
+            : `${stat.goodQty} бр.`;
 
         if (currentViewMode === 'operator') {
             tr.innerHTML = `
                 <td><strong style="color:#38bdf8;">${escapeHtml(stat.operator)}</strong></td>
                 <td>${detailHtml}</td>
                 <td>${escapeHtml(stat.operation)}</td>
-                <td style="color:#10b981; font-weight:900;">${stat.qty} бр.</td>
+                <td style="color:#10b981; font-weight:900;">${qtyCellHtml}</td>
                 <td style="color:#f59e0b; font-weight:600;">${timeStr}</td>
                 <td style="font-weight:700; ${cellHighlight}">${avgMinStr}</td>
             `;
@@ -642,7 +681,7 @@ function renderCurrentView() {
             tr.innerHTML = `
                 <td>${detailHtml}</td>
                 <td>${escapeHtml(stat.operation)}</td>
-                <td style="color:#10b981; font-weight:900;">${stat.qty} бр.</td>
+                <td style="color:#10b981; font-weight:900;">${qtyCellHtml}</td>
                 <td style="color:#f59e0b; font-weight:600;">${timeStr}</td>
                 <td style="font-weight:700; ${cellHighlight}">${avgMinStr}</td>
             `;
