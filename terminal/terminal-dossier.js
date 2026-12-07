@@ -556,7 +556,8 @@ function renderTermAttendanceList() {
 
     let html = '<div style="display:flex; flex-direction:column; gap:8px;">';
     currentTermAttendance.forEach(item => {
-        const timeStr = item['Време'] ? new Date(item['Време']).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+        const parsedTime = parseDossierUtcDate(item['Време']);
+        const timeStr = parsedTime ? parsedTime.toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
         const action = String(item['Действие'] || '');
         const note = String(item['Бележка'] || '');
         const loc = String(item['Локация'] || '').trim();
@@ -1050,7 +1051,13 @@ window.loadTermSalary = async function (email) {
         ]);
 
         if (salaryRes.error) throw salaryRes.error;
-        currentWorkerSalaryLogs = salaryRes.data || [];
+        currentWorkerSalaryLogs = (salaryRes.data || []).slice().sort((a, b) => {
+            const yDiff = (Number(b.year) || 0) - (Number(a.year) || 0);
+            if (yDiff !== 0) return yDiff;
+            const mIdxA = DOSSIER_MONTHS_BG.indexOf(String(a.month || '').trim());
+            const mIdxB = DOSSIER_MONTHS_BG.indexOf(String(b.month || '').trim());
+            return mIdxB - mIdxA;
+        });
 
         if (typeof markDossierTabSeen === 'function') {
             markDossierTabSeen(targetEmail, 'salary', currentWorkerSalaryLogs.map(l => `payslip:${l.year}_${l.month}`));

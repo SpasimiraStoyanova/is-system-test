@@ -301,6 +301,7 @@ function checkSystemMessage() {
 }
 
 function triggerPushPrompt() {
+    if (typeof Notification === 'undefined') { Swal.fire({ icon: 'info', title: 'Неподдържан браузър', text: 'Този браузър не поддържа Push известия (инсталирайте приложението на началния екран на iOS).', confirmButtonColor: '#2563eb' }); return; }
     if (Notification.permission === 'granted') { Swal.fire({ icon: 'info', title: 'Вече сте абонирани!', text: 'Този телефон вече има разрешение да получава известия.', confirmButtonColor: '#2563eb' }); return; }
     if (Notification.permission === 'denied') { Swal.fire({ icon: 'warning', title: 'Известията са блокирани', text: 'Браузърът е блокирал известията. За да ги пуснете, натиснете катинарчето (🔒) или иконата за настройки горе до адреса (is-systems...) и позволете известията ръчно.', confirmButtonColor: '#e74c3c' }); return; }
     OneSignalDeferred.push(async function(OneSignal) { try { Swal.close(); await OneSignal.Notifications.requestPermission(); } catch(e) { console.error("Грешка:", e); } });
@@ -321,6 +322,9 @@ async function setupProfile() {
     const unreadBadgeHtml = (typeof window.latestDossierUnreadCount === 'number' && window.latestDossierUnreadCount > 0)
         ? ' <span style="background:#ef4444; color:#fff; border-radius:9999px; min-width:18px; height:18px; padding:0 5px; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:900;">' + window.latestDossierUnreadCount + '</span>'
         : '';
+    const dossierBtnHtml = (typeof openTerminalDossier === 'function')
+        ? '<button type="button" onclick="openWorkerDossierFromProfile()" style="background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: inline-flex; align-items: center; gap: 5px;">📁 Досие' + unreadBadgeHtml + '</button>'
+        : '';
     const { value: formValues } = await Swal.fire({
         title: 'Профил Работник',
         html:
@@ -329,7 +333,7 @@ async function setupProfile() {
             '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-top:15px; margin-bottom:5px; color:#475569;">Личен Имейл</label><input id="swal-email" class="swal2-input" type="email" style="margin-top:0;" value="' + window.escapeTermHtml(currentEmail || '') + '">' +
             '<div style="margin-top: 25px; border-top: 1px solid #e2e8f0; padding-top: 15px; display: flex; justify-content: center; gap: 10px;">' +
             '<button type="button" onclick="window.location.href=\'admin.html\'" style="background: transparent; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">🔒 Админ</button>' +
-            '<button type="button" onclick="openWorkerDossierFromProfile()" style="background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: inline-flex; align-items: center; gap: 5px;">📁 Досие' + unreadBadgeHtml + '</button></div>',
+            dossierBtnHtml + '</div>',
         focusConfirm: false, allowOutsideClick: !!currentOperator, confirmButtonText: 'Запази профила', confirmButtonColor: '#2563eb',
         preConfirm: () => { return [ document.getElementById('swal-email').value.trim() ] }
     });
@@ -341,8 +345,8 @@ async function setupProfile() {
         let access = await verifyUserAccess(enteredEmail);
         
         if (!access.allowed) {
-            Swal.fire('ОТКАЗАН ДОСТЪП', access.msg, 'error').then(() => { setupProfile(); });
-            return;
+            await Swal.fire('ОТКАЗАН ДОСТЪП', access.msg, 'error');
+            return await setupProfile();
         }
 
         const prevEmail = String(currentEmail || '').trim().toLowerCase();

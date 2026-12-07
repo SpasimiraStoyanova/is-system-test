@@ -84,7 +84,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 openSpotAuditModal();
                 switchSpotAuditTab('history');
             }
-        } catch(e) {}
+        } catch (e) { }
     }, 1200);
 });
 
@@ -227,7 +227,7 @@ function populatePeriodSelectors() {
     const yearSelect = document.getElementById('selectYear');
     const monthSelect = document.getElementById('selectMonth');
 
-    const years = [...new Set(rawPlans.map(p => parseInt(p['Година'])).filter(y => y && !isNaN(y)))].sort((a,b) => b - a);
+    const years = [...new Set(rawPlans.map(p => parseInt(p['Година'])).filter(y => y && !isNaN(y)))].sort((a, b) => b - a);
     const months = [...new Set(rawPlans.map(p => String(p['Месец'] || '').trim()).filter(m => m !== '' && m !== '1'))];
 
     const monthOrder = ["Януари", "Февруари", "Март", "Април", "Май", "Юни", "Юли", "Август", "Септември", "Октомври", "Ноември", "Декември"];
@@ -342,8 +342,8 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
             }
         }
 
-        let defaultPlanMonth = (p['Месец'] && p['Година']) 
-            ? `${p['Месец']} ${p['Година']}`.trim() 
+        let defaultPlanMonth = (p['Месец'] && p['Година'])
+            ? `${p['Месец']} ${p['Година']}`.trim()
             : (p['Вътрешно име'] ? String(p['Вътрешно име']).trim() : `ПЛАН ${p.id}`);
 
         function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel, visited = new Set()) {
@@ -569,7 +569,7 @@ function calculateAllMachineTasks() {
     let monitorProgressMap = {};
     try {
         monitorProgressMap = computeMonitorMetrics(rawPlans, rawReports, rawSklad, rawInventory, rawNom, rawBom, rawRoutes) || {};
-    } catch(e) {
+    } catch (e) {
         console.error("Monitor metrics error in workplace-tasks:", e);
     }
 
@@ -708,7 +708,7 @@ function calculateAllMachineTasks() {
         routesByDetail[code].push(r);
     });
     Object.keys(routesByDetail).forEach(code => {
-        routesByDetail[code].sort((a,b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
+        routesByDetail[code].sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
     });
 
     // 6.5. Pre-aggregate inventory stock by Detail + Operation (normalizing 'готов продукт')
@@ -1074,14 +1074,14 @@ function renderAllMachines() {
                 if (t.is_first_op) {
                     wipText = `1-ва оп. (${t.available_prev}бр. в Склад)`;
                 } else {
-                    wipText = t.available_prev > 0 
+                    wipText = t.available_prev > 0
                         ? `✅ ${t.available_prev}бр. готови от Оп. ${t.prev_op_num}`
                         : `⏳ 0бр. от Оп. ${t.prev_op_num} (${escapeHtml(t.prev_op_name)})`;
                 }
 
                 let safeDrawingUrl = (t.drawing_link && /^https?:\/\//i.test(String(t.drawing_link).trim())) ? String(t.drawing_link).trim() : '';
                 let drawingBtn = safeDrawingUrl
-                    ? `<a href="${escapeHtml(safeDrawingUrl)}" target="_blank" rel="noopener noreferrer" class="btn-drawing" style="width:22px; height:22px; font-size:0.75em;" title="Чертеж"><i class="fas fa-drafting-compass"></i></a>` 
+                    ? `<a href="${escapeHtml(safeDrawingUrl)}" target="_blank" rel="noopener noreferrer" class="btn-drawing" style="width:22px; height:22px; font-size:0.75em;" title="Чертеж"><i class="fas fa-drafting-compass"></i></a>`
                     : '';
 
                 let transferBannerHtml = '';
@@ -1112,10 +1112,10 @@ function renderAllMachines() {
                         data-op-name="${escapeHtml(t.op_name)}">
                         
                         <div class="task-left">
-                            ${hasPrio 
-                                ? `<span class="prio-badge top-3" onclick="var el=this.closest('.task-item'); clearTaskPriority(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" title="Приоритет #${t.priority_order} (Кликнете за премахване)" style="cursor:pointer;">⭐ ${t.priority_order}</span>` 
-                                : `<span class="prio-badge" onclick="var el=this.closest('.task-item'); setTaskPriorityPrompt(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" title="Задай приоритет за тази задача" style="opacity:0.4; background:#94a3b8; cursor:pointer;">☆</span>`
-                            }
+                            ${hasPrio
+                        ? `<span class="prio-badge top-3" onclick="var el=this.closest('.task-item'); clearTaskPriority(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" title="Приоритет #${t.priority_order} (Кликнете за премахване)" style="cursor:pointer;">⭐ ${t.priority_order}</span>`
+                        : `<span class="prio-badge" onclick="var el=this.closest('.task-item'); setTaskPriorityPrompt(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))" title="Задай приоритет за тази задача" style="opacity:0.4; background:#94a3b8; cursor:pointer;">☆</span>`
+                    }
                             <span class="drag-handle" title="Хванете и преместете с мишката">⋮⋮</span>
                             ${quickTransferBtn}
                         </div>
@@ -1187,16 +1187,16 @@ function renderAllMachines() {
 // УПРАВЛЕНИЕ НА СГЪВАНЕТО И ФИЛТРИРАНЕТО НА МАШИНИТЕ (АКОРДЕОН / ПАДАЩО МЕНЮ)
 // ==============================================================================
 
-window.toggleMachineCard = function(machineName, targetFilter = null, ev = null) {
+window.toggleMachineCard = function (machineName, targetFilter = null, ev = null) {
     if (ev) ev.stopPropagation();
 
     let card = document.querySelector(`.machine-card[data-machine="${CSS.escape(machineName)}"]`);
     if (!card) return;
 
     if (!machineCardState[machineName]) {
-        machineCardState[machineName] = { 
-            expanded: !allMachinesDefaultCollapsed, 
-            filter: 'all' 
+        machineCardState[machineName] = {
+            expanded: !allMachinesDefaultCollapsed,
+            filter: 'all'
         };
     }
     let state = machineCardState[machineName];
@@ -1256,7 +1256,7 @@ function applyMachineCardState(card, machineName) {
     }
 }
 
-window.collapseAllMachines = function() {
+window.collapseAllMachines = function () {
     allMachinesDefaultCollapsed = true;
     Object.keys(machineTasksMap).forEach(m => {
         machineCardState[m] = { expanded: false, filter: 'all' };
@@ -1268,7 +1268,7 @@ window.collapseAllMachines = function() {
     updateGlobalCollapseButtons();
 };
 
-window.expandAllMachines = function() {
+window.expandAllMachines = function () {
     allMachinesDefaultCollapsed = false;
     Object.keys(machineTasksMap).forEach(m => {
         machineCardState[m] = { expanded: true, filter: 'all' };
@@ -1388,7 +1388,7 @@ function openTransferDialog(currentMachine, detailId, opNum) {
     });
 }
 
-window.confirmQuickTransfer = function(fromMachine, toMachine, detailId, opNum) {
+window.confirmQuickTransfer = function (fromMachine, toMachine, detailId, opNum) {
     Swal.close();
     handleTaskTransferred(detailId, opNum, fromMachine, toMachine);
 };
@@ -1426,7 +1426,7 @@ function reindexMachineTasks(machineName, listEl) {
     setSaveStatus(true);
 }
 
-window.setTaskPriorityPrompt = async function(machineName, detailId, opNum) {
+window.setTaskPriorityPrompt = async function (machineName, detailId, opNum) {
     let list = machineTasksMap[machineName] || [];
     let task = list.find(t => t.detail_id === detailId && t.op_num === opNum);
     if (!task) return;
@@ -1474,7 +1474,7 @@ window.setTaskPriorityPrompt = async function(machineName, detailId, opNum) {
     }
 };
 
-window.clearTaskPriority = async function(machineName, detailId, opNum) {
+window.clearTaskPriority = async function (machineName, detailId, opNum) {
     let list = machineTasksMap[machineName] || [];
     let task = list.find(t => t.detail_id === detailId && t.op_num === opNum);
     if (!task) return;
@@ -1675,7 +1675,7 @@ async function saveAllPriorities() {
 
             if (existingRows && existingRows.length > 0) {
                 let idsToDelete = existingRows.filter(er => {
-                    let stillKept = allTasksToSave.some(ts => 
+                    let stillKept = allTasksToSave.some(ts =>
                         normalize(ts.machine) === normalize(er.machine) &&
                         normalize(ts.detail_id) === normalize(er.detail_id) &&
                         ts.op_num === er.op_num
@@ -1702,9 +1702,9 @@ async function saveAllPriorities() {
             if (error) throw error;
         }
 
-        // Refresh local priorities cache
+        // Refresh local priorities cache (paginated to bypass 1000-row cap)
         try {
-            const { data: updatedPriorities } = await client.from('task_priorities').select('*');
+            const updatedPriorities = await fetchAllRows('task_priorities', '*');
             if (updatedPriorities) rawPriorities = updatedPriorities;
         } catch (eRef) {
             console.warn('Could not refresh rawPriorities:', eRef);
@@ -1715,7 +1715,7 @@ async function saveAllPriorities() {
         Swal.fire({
             icon: 'success',
             title: 'Успешно запазване!',
-            html: allTasksToSave.length > 0 
+            html: allTasksToSave.length > 0
                 ? `Приоритетите и прехвърлянията на <b>${allTasksToSave.length} задачи</b> бяха записани.<br><small class="text-muted">Терминалите в цеха веднага отразяват промените за този месец.</small>`
                 : `Всички промени са записани.<br><small class="text-muted">Няма активни специфични приоритети.</small>`,
             confirmButtonColor: '#2563eb',
@@ -1781,7 +1781,7 @@ function getReadAuditInfo() {
         if (lastStr) lastTime = new Date(lastStr).getTime();
         let parsedIds = JSON.parse(localStorage.getItem('read_spot_audit_ids') || '[]');
         readIds = new Set(parsedIds);
-    } catch(e) {}
+    } catch (e) { }
     return { lastTime, readIds };
 }
 
@@ -1799,10 +1799,10 @@ function markAllSpotAuditsAsRead(showFeedback = false) {
         localStorage.setItem('last_read_spot_audit_time', new Date().toISOString());
         let allIds = (rawSpotAudits || []).map(a => a.id).filter(Boolean);
         let currentRead = [];
-        try { currentRead = JSON.parse(localStorage.getItem('read_spot_audit_ids') || '[]'); } catch(e) {}
+        try { currentRead = JSON.parse(localStorage.getItem('read_spot_audit_ids') || '[]'); } catch (e) { }
         let merged = Array.from(new Set([...currentRead, ...allIds]));
         localStorage.setItem('read_spot_audit_ids', JSON.stringify(merged));
-    } catch(e) {}
+    } catch (e) { }
 
     updateSpotAuditBadges();
 
@@ -1822,7 +1822,7 @@ function markAllSpotAuditsAsRead(showFeedback = false) {
 
     try {
         window.dispatchEvent(new Event('storage'));
-    } catch(e) {}
+    } catch (e) { }
 }
 
 function openSpotAuditModal(prefillMachine = '', prefillPart = '', prefillOp = '', prefillQty = '') {
@@ -1832,13 +1832,20 @@ function openSpotAuditModal(prefillMachine = '', prefillPart = '', prefillOp = '
 
     populateAuditMachineSelect();
     loadCheckedInWorkers();
-    
+
     if (prefillMachine) {
         document.getElementById('auditMachineSelect').value = prefillMachine;
         onAuditMachineChange();
     }
     if (prefillPart) {
-        document.getElementById('auditPartSelect').value = prefillPart;
+        const pSelectEl = document.getElementById('auditPartSelect');
+        if (pSelectEl) {
+            const matchedOpt = Array.from(pSelectEl.options).find(o =>
+                o.value === prefillPart && (!prefillOp || o.getAttribute('data-op') === prefillOp)
+            ) || Array.from(pSelectEl.options).find(o => o.value === prefillPart);
+            if (matchedOpt) matchedOpt.selected = true;
+            else pSelectEl.value = prefillPart;
+        }
         onAuditPartChange();
     }
     if (prefillOp) {
@@ -1912,7 +1919,7 @@ function getRealInventoryStock(detailId, opName, machineName = '') {
 
     // 1. Маршрутна карта за детайла
     let detailRoutes = (rawRoutes || []).filter(r => normalize(r['Код на детайла']) === normCode);
-    detailRoutes.sort((a,b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
+    detailRoutes.sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
 
     // Намираме индекса на операцията за тази машина
     let opIndex = -1;
@@ -2080,7 +2087,7 @@ async function loadCheckedInWorkers() {
                 try {
                     let d = new Date(row['Време']);
                     time = d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
-                } catch(e) {}
+                } catch (e) { }
                 let email = String(row['Имейл'] || '').trim().toLowerCase();
                 checkedInList.push({ name, email, time });
             }
@@ -2098,7 +2105,7 @@ async function loadCheckedInWorkers() {
         }
 
         wSelect.innerHTML = html;
-    } catch(err) {
+    } catch (err) {
         console.warn('Грешка при зареждане на чекирани работници:', err);
     }
 }
@@ -2128,7 +2135,7 @@ async function sendSpotAuditPushNotification({ machine, targetWorker, targetEmai
     const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
 
     let title = `🎯 Експресна Ревизия (${machine})`;
-    let body = targetWorker 
+    let body = targetWorker
         ? `👷 ${targetWorker}, моля проверете бройките за ${partCode} (${op})! Очаквани: ${expectedQty} бр.`
         : `⚠️ Моля, проверете бройките за ${partCode} (${op}) на ${machine}! Очаквани: ${expectedQty} бр.`;
 
@@ -2146,9 +2153,9 @@ async function sendSpotAuditPushNotification({ machine, targetWorker, targetEmai
     try {
         const response = await fetch("https://onesignal.com/api/v1/notifications", {
             method: "POST",
-            headers: { 
-                "Content-Type": "application/json; charset=utf-8", 
-                "Authorization": "Key " + ONESIGNAL_API_KEY 
+            headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Authorization": "Key " + ONESIGNAL_API_KEY
             },
             body: JSON.stringify(payload)
         });
@@ -2197,7 +2204,7 @@ async function submitNewSpotAudit() {
         return;
     }
 
-    const workerTargetDesc = targetWorker 
+    const workerTargetDesc = targetWorker
         ? `<div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:6px; padding:6px 10px; color:#166534; font-weight:700; margin-top:8px;">🎯 Насочена персонално към: <b>${escapeHtml(targetWorker)}</b> (ще изпрати и Push съобщение към неговия телефон)</div>`
         : `<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:6px 10px; color:#64748b; font-weight:600; margin-top:8px;">👥 Насочена към: <b>Всеки на това работно място</b></div>`;
 
@@ -2243,7 +2250,7 @@ async function submitNewSpotAudit() {
                 op,
                 expectedQty: expQty
             });
-        } catch(pErr) {
+        } catch (pErr) {
             console.warn('OneSignal Push грешка:', pErr);
         }
 
@@ -2255,8 +2262,8 @@ async function submitNewSpotAudit() {
             icon: 'success',
             title: 'Проверката е изпратена!',
             html: `
-                <div>${targetWorker 
-                    ? `Сигналът е изпратен персонално към работник: <b>${escapeHtml(targetWorker)}</b>.` 
+                <div>${targetWorker
+                    ? `Сигналът е изпратен персонално към работник: <b>${escapeHtml(targetWorker)}</b>.`
                     : `Сигналът е изпратен към терминала на работно място "<b>${escapeHtml(machine)}</b>".`}
                 </div>
                 ${pushText}
@@ -2435,9 +2442,9 @@ function renderSpotAuditHistoryTable() {
                 <td style="font-size:0.85em; color:#64748b; white-space:nowrap;">${timeStr}</td>
                 <td>
                     <b style="color:#1e293b;">${escapeHtml(a.target_machine)}</b>
-                    ${a.target_worker 
-                        ? `<div style="font-size:0.8em; color:#6b21a8; font-weight:800; margin-top:2px;" title="Насочена лично към този работник">🎯 ${escapeHtml(a.target_worker)}</div>` 
-                        : '<div style="font-size:0.78em; color:#94a3b8; margin-top:2px;">👥 Всеки на машината</div>'}
+                    ${a.target_worker
+                ? `<div style="font-size:0.8em; color:#6b21a8; font-weight:800; margin-top:2px;" title="Насочена лично към този работник">🎯 ${escapeHtml(a.target_worker)}</div>`
+                : '<div style="font-size:0.78em; color:#94a3b8; margin-top:2px;">👥 Всеки на машината</div>'}
                 </td>
                 <td>
                     <div style="font-weight:800; color:#4338ca;">${escapeHtml(a.part_code)}</div>
@@ -2490,7 +2497,7 @@ async function cancelSpotAudit(id) {
     try {
         await client.from('spot_audits').update({ status: 'CANCELLED' }).eq('id', id);
         loadSpotAuditHistory();
-    } catch(err) {
+    } catch (err) {
         Swal.fire('Грешка', err.message, 'error');
     }
 }
@@ -2503,7 +2510,7 @@ function playAuditAlertSound(isDiscrepancy) {
         const ctx = new AudioCtx();
         if (ctx.state === 'suspended') ctx.resume();
         const now = ctx.currentTime;
-        
+
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.connect(gain);
@@ -2528,7 +2535,7 @@ function playAuditAlertSound(isDiscrepancy) {
             osc.start(now);
             osc.stop(now + 0.35);
         }
-    } catch(e) {
+    } catch (e) {
         console.warn('Audio play error:', e);
     }
 }
@@ -2632,7 +2639,7 @@ function initSpotAuditsAdminRealtime() {
                 loadSpotAuditHistory();
             })
             .subscribe();
-    } catch(e) {
+    } catch (e) {
         console.warn('Realtime error in admin spot_audits:', e);
     }
 }
@@ -2859,7 +2866,7 @@ function initIdleRemindersAdminRealtime() {
                 loadIdleRemindersHistory();
             })
             .subscribe();
-    } catch(e) {
+    } catch (e) {
         console.warn('Realtime error in task_reminders:', e);
     }
 }
@@ -3146,7 +3153,7 @@ async function sendIdlePushFromAdmin({ workerName, workerEmail, machine, availab
     const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
     const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
 
-    let title = isMorning 
+    let title = isMorning
         ? `⚠️ Напомняне: Непоета задача (${machine})`
         : `⚠️ Напомняне: Престой над 10 мин. (${machine})`;
     let body = isMorning
@@ -3173,14 +3180,14 @@ async function sendIdlePushFromAdmin({ workerName, workerEmail, machine, availab
             body: JSON.stringify(payload)
         });
         return response.ok;
-    } catch(e) {
+    } catch (e) {
         console.warn('OneSignal push error from admin:', e);
         return false;
     }
 }
 
 // Показване на зачислените уреди (шублери, винтоверти) за машина
-window.showMachineAssignedToolsModal = function(machineName) {
+window.showMachineAssignedToolsModal = function (machineName) {
     let meta = machineMetaMap[normalize(machineName)] || { tools: [] };
     let tools = meta.tools || [];
     let roomInfo = meta.room_number ? ` (Стая ${meta.room_number})` : '';
@@ -3197,8 +3204,8 @@ window.showMachineAssignedToolsModal = function(machineName) {
     let rows = tools.map(t => {
         let calStatusHtml = '<span style="color:#64748b; font-size:0.85em;">Без срок</span>';
         if (t.calibration_due) {
-            let today = new Date(); today.setHours(0,0,0,0);
-            let due = new Date(t.calibration_due); due.setHours(0,0,0,0);
+            let today = new Date(); today.setHours(0, 0, 0, 0);
+            let due = new Date(t.calibration_due); due.setHours(0, 0, 0, 0);
             let diffDays = Math.ceil((due - today) / (1000 * 60 * 60 * 24));
             if (diffDays < 0) {
                 calStatusHtml = `<span style="color:#dc2626; font-weight:800; background:#fef2f2; border:1px solid #fecaca; padding:2px 6px; border-radius:4px; font-size:0.82em;">🚨 ИЗТЕКЛА (${t.calibration_due})</span>`;
@@ -3246,7 +3253,7 @@ window.showMachineAssignedToolsModal = function(machineName) {
 };
 
 // Изскачащо предупреждение за чакащи заявки за пластини
-window.showMachineToolingReqAlert = function(machineName) {
+window.showMachineToolingReqAlert = function (machineName) {
     let meta = machineMetaMap[normalize(machineName)] || {};
     let reqs = meta.pendingReqItems || [];
     let itemsHtml = reqs.map(r => `

@@ -35,6 +35,7 @@ function setTaskQtyMax(taskId, maxVal) {
     let inp = document.getElementById('qty_' + taskId);
     if (inp) {
         inp.value = maxVal;
+        inp.dataset.dirty = '1';
         updateTaskBtn(taskId);
     }
 }
@@ -137,6 +138,7 @@ async function handlePackingSubmit(taskId, btn) {
             cancelButtonText: 'Отказ'
         }).then(async (result) => {
             if (result.isConfirmed) {
+                window._isPackingSubmitting = true;
                 if (btn) { btn.disabled = true; btn.innerHTML = "ЗАПИС..."; }
                 Swal.fire({ title: 'Запис на отчета...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
                 
@@ -179,6 +181,8 @@ async function handlePackingSubmit(taskId, btn) {
                     Swal.fire('❌ Грешка при запис', err.message, 'error'); 
                     if (btn) btn.disabled = false; 
                     updateTaskBtn(taskId);
+                } finally {
+                    window._isPackingSubmitting = false;
                 }
             }
         });
@@ -194,6 +198,7 @@ async function handlePackingSubmit(taskId, btn) {
             cancelButtonText: 'Отказ'
         }).then(async (result) => {
             if (result.isConfirmed) {
+                window._isPackingSubmitting = true;
                 if (btn) { btn.disabled = true; btn.innerHTML = "ЗАПИС..."; }
                 Swal.fire({ title: 'Запис на отчета...', allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
                 
@@ -231,6 +236,8 @@ async function handlePackingSubmit(taskId, btn) {
                     Swal.fire('❌ Грешка при запис', err.message, 'error'); 
                     if (btn) btn.disabled = false; 
                     updateTaskBtn(taskId);
+                } finally {
+                    window._isPackingSubmitting = false;
                 }
             }
         });
@@ -284,6 +291,7 @@ async function executeBoxAssignment(btn) {
         cancelButtonText: 'Отказ'
     }).then(async (res) => {
         if (res.isConfirmed) {
+            window._isPackingSubmitting = true;
             if (btn) {
                 btn.disabled = true;
                 btn.innerHTML = "ОБРАБОТВАНЕ...";
@@ -378,6 +386,8 @@ async function executeBoxAssignment(btn) {
                 Swal.fire('❌ Грешка при запис', err.message, 'error');
                 if (btn) btn.disabled = false;
                 updateBoxAssignmentSummary();
+            } finally {
+                window._isPackingSubmitting = false;
             }
         }
     });
@@ -549,10 +559,10 @@ function updateHistoryUI() {
         else if (h.type.includes('КАШОН')) { color = '#0369a1'; bg = '#e0f2fe'; }
 
         html += `<li class="history-item">
-            <span class="h-time">${h.time}</span>
+            <span class="h-time">${escapeHtml(h.time)}</span>
             <span class="h-type" style="background:${bg}; color:${color};">${escapeHtml(h.type)}</span>
             <span class="h-name">${escapeHtml(h.name)}</span>
-            <span class="h-qty">${h.qty} бр.</span>
+            <span class="h-qty">${escapeHtml(h.qty)} бр.</span>
         </li>`;
     });
     list.innerHTML = html;

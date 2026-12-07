@@ -18,10 +18,11 @@ function normalizeAuditStr(str) {
 
 function matchTerminalMachine(targetMachine) {
     if (!targetMachine) return false;
-    let tNorm = normalizeAuditStr(targetMachine);
-    if (!currentMachine || currentMachine === 'ВСИЧКИ') return true;
-    let selected = currentMachine.split(',').map(m => normalizeAuditStr(m)).filter(Boolean);
-    return selected.some(m => m === tNorm || tNorm.includes(m) || m.includes(tNorm));
+    if (!currentMachine || currentMachine.trim() === '' || currentMachine === 'ВСИЧКИ') return true;
+    const selected = currentMachine.split(',').map(m => normalizeAuditStr(m)).filter(Boolean);
+    if (selected.includes('всички')) return true;
+    const targets = String(targetMachine).split(',').map(t => normalizeAuditStr(t)).filter(Boolean);
+    return selected.some(m => targets.includes(m));
 }
 
 /**
@@ -271,7 +272,7 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
                         color: #1e293b;
                         background: white;
                     ">
-                    <button type="button" id="spot_btn_${audit.id}" onclick="submitSpotAuditCustom(${audit.id}, ${expQty})" style="
+                    <button type="button" id="spot_btn_${audit.id}" ${_submittingSpotAuditIds.has(audit.id) ? 'disabled' : ''} onclick="submitSpotAuditCustom(${audit.id}, ${expQty})" style="
                         flex: 0 0 auto;
                         background: #7c3aed;
                         color: white;
@@ -284,7 +285,7 @@ function renderSpotAuditBanners(audits, isBusyWithTask = false) {
                         white-space: nowrap;
                         box-shadow: 0 4px 10px rgba(124, 58, 237, 0.3);
                     ">
-                        🚀 ИЗПРАТИ РЕВИЗИЯ
+                        ${_submittingSpotAuditIds.has(audit.id) ? '⏳ ЗАПИС...' : '🚀 ИЗПРАТИ РЕВИЗИЯ'}
                     </button>
                 </div>
             </div>
@@ -625,6 +626,11 @@ async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
         Swal.fire('Грешка при запис', err.message, 'error');
     } finally {
         _submittingSpotAuditIds.delete(auditId);
+        const liveCardBtn = document.getElementById('spot_btn_' + auditId) || document.querySelector('#spot_card_' + auditId + ' button');
+        if (liveCardBtn && !btns.includes(liveCardBtn)) {
+            liveCardBtn.disabled = false;
+            liveCardBtn.innerHTML = '🚀 ИЗПРАТИ РЕВИЗИЯ';
+        }
         prevBtnStates.forEach(s => {
             if (document.body.contains(s.el)) {
                 s.el.disabled = s.disabled;

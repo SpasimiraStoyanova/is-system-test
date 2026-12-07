@@ -26,7 +26,9 @@ function encodeValidatorUriArg(str) {
 
 async function fetchAllValidatorRows(tableName, selectCols = '*', extraFilter = null) {
     if (!extraFilter && selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
-        return await window.fetchAllAdminRows(tableName);
+        const { data, error } = await window.fetchAllAdminRows(tableName);
+        if (error) throw error;
+        return data || [];
     }
     const all = [];
     let from = 0;
@@ -317,7 +319,11 @@ window.runPlanValidation = async function() {
                     const hasRoutes = compRoutes.length > 0;
                     const subBoms = findBomsFor(compUpper, compUpper);
                     const hasSubBom = subBoms.length > 0;
-                    const isTrackedInSklad = skladMap[compUpper] !== undefined || (nomMap[compUpper] && skladMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] !== undefined);
+                    const compCleanUpper = compUpper.replace(/\s+/g, ' ');
+                    const isTrackedInSklad = skladMap[compUpper] !== undefined
+                        || Object.keys(skladMap).some(k => k.replace(/\s+/g, ' ') === compCleanUpper)
+                        || (nomMap[compUpper] && getSkladStock(nomMap[compUpper]['ID Детайл']) > 0)
+                        || (nomMap[compUpper] && skladMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] !== undefined);
 
                     const shopBuffer = invMap[compUpper] !== undefined ? invMap[compUpper] : 
                                       (nomMap[compUpper] && invMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] !== undefined ? invMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] : 0);
@@ -344,6 +350,42 @@ window.runPlanValidation = async function() {
                             routesCount: compRoutes.length,
                             opsSummary: compRoutes.map(o => o['Име на операция'] || o['Операция']).filter(Boolean).slice(0, 3).join(' → ')
                         });
+                        // Recurse into sub-assembly BOM to catch nested material deficits
+                        const explodeSubBom = (subCode, subNeeded, visitedSet) => {
+                            const subUpper = String(subCode || '').trim().toUpperCase();
+                            if (!subUpper || visitedSet.has(subUpper)) return;
+                            const nextVis = new Set(visitedSet);
+                            nextVis.add(subUpper);
+                            const nestedBoms = findBomsFor(subUpper, subUpper);
+                            nestedBoms.forEach(nb => {
+                                const nc = String(nb['ID Компонент'] || nb['ID Съставна част'] || nb['ID Материал'] || nb['Съставна част'] || nb['Материал'] || '').trim();
+                                if (!nc) return;
+                                const ncUpper = nc.toUpperCase();
+                                const ncRatio = parseFloat(nb['Количество']) || 1;
+                                const ncNeeded = Math.ceil(subNeeded * ncRatio);
+                                const ncHasRoutes = findRoutesFor(ncUpper, ncUpper).length > 0;
+                                const ncHasSubBom = findBomsFor(ncUpper, ncUpper).length > 0;
+                                const ncClean = ncUpper.replace(/\s+/g, ' ');
+                                const ncInSklad = skladMap[ncUpper] !== undefined || Object.keys(skladMap).some(k => k.replace(/\s+/g, ' ') === ncClean);
+                                if (ncHasRoutes || ncHasSubBom || !ncInSklad) {
+                                    explodeSubBom(ncUpper, ncNeeded, nextVis);
+                                } else {
+                                    const ncStock = getSkladStock(nc);
+                                    if (ncStock < ncNeeded) {
+                                        const def = ncNeeded - ncStock;
+                                        materialDeficits.push({ code: nc, needed: ncNeeded, available: ncStock, unit: 'бр.', deficit: def });
+                                        errors.push({
+                                            type: 'material_deficit',
+                                            title: `Дефицит в Склад Материали (под-възел ${subCode}): ${nc}`,
+                                            desc: `Нужни: ${ncNeeded} бр. | На склад: ${ncStock} бр. (Недостигат: ${def} бр.)`
+                                        });
+                                    }
+                                }
+                            });
+                        };
+                        if (hasSubBom) {
+                            explodeSubBom(compUpper, needed, new Set([upperCode, compUpper]));
+                        }
                     } else {
                         // Purchased material / standard component from warehouse
                         if (skladStock < needed) {

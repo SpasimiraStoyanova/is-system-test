@@ -410,11 +410,9 @@ async function loadWorker3sAudits() {
         }
 
         let query = client.from('audit_3s_logs').select('*');
-        if (workerName) {
-            query = query.or(`target_name.eq."${workerName}",target_name.eq."${currentFolderEmail}"`);
-        } else {
-            query = query.eq('target_name', currentFolderEmail);
-        }
+        const targets = [currentFolderEmail];
+        if (workerName) targets.push(workerName);
+        query = query.in('target_name', targets);
 
         const { data: audits, error } = await query.order('created_at', { ascending: false });
         if (error) throw error;
@@ -917,21 +915,33 @@ async function deleteWorkerDoc(encodedName, encodedCleanName) {
 async function runInvisibleAutoCheckout() {
     if (typeof isViewerMode === 'function' && isViewerMode()) return;
     try {
-        const { data, error } = await client.from('chekiraniya').select('*').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).order('Време', { ascending: false }).limit(2000); if (error) return;
-        let userState = {}; let userLastTime = {};
+        const { data, error } = await (typeof window.fetchAllAdminRows === 'function'
+            ? window.fetchAllAdminRows('chekiraniya', '*', q => q.in('Действие', ['Влизане', 'Излизане', 'Авто излизане']), { column: 'Време', ascending: false })
+            : client.from('chekiraniya').select('*').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).order('Време', { ascending: false }).limit(2000));
+        if (error) return;
+        let userState = {}; let userLastTime = {}; let userEmailRaw = {};
         data.forEach(r => {
-            if (!userState[r['Имейл']]) {
-                userState[r['Имейл']] = r['Действие'];
-                userLastTime[r['Имейл']] = r['Време'];
+            const normEmail = String(r['Имейл'] || '').trim().toLowerCase();
+            if (!normEmail) return;
+            if (!userState[normEmail]) {
+                userState[normEmail] = r['Действие'];
+                userLastTime[normEmail] = r['Време'];
+                userEmailRaw[normEmail] = String(r['Имейл'] || '').trim();
             }
         });
         let toCheckout = []; let now = new Date();
-        for (let email in userState) {
-            if (userState[email] === 'Влизане') {
-                let loginTime = new Date(normalizePersonnelUtcTs(userLastTime[email]));
+        for (let normEmail in userState) {
+            if (userState[normEmail] === 'Влизане') {
+                let loginTime = new Date(normalizePersonnelUtcTs(userLastTime[normEmail]));
                 if (loginTime.toDateString() !== now.toDateString() || (now.getHours() >= 17 && loginTime.getHours() < 17)) {
                     let checkoutTime = new Date(loginTime); checkoutTime.setHours(17, 0, 0, 0);
-                    toCheckout.push({ 'Имейл': email, 'Действие': 'Авто излизане', 'Време': checkoutTime.toISOString(), 'Локация': 'Системно', 'Бележка': 'Авто корекция (Липсва излизане)' });
+                    if (checkoutTime <= loginTime) {
+                        checkoutTime = new Date(loginTime.getTime() + 60000);
+                        const endOfLoginDay = new Date(loginTime);
+                        endOfLoginDay.setHours(23, 59, 59, 0);
+                        if (checkoutTime > endOfLoginDay) checkoutTime = endOfLoginDay;
+                    }
+                    toCheckout.push({ 'Имейл': userEmailRaw[normEmail] || normEmail, 'Действие': 'Авто излизане', 'Време': checkoutTime.toISOString(), 'Локация': 'Системно', 'Бележка': 'Авто корекция (Липсва излизане)' });
                 }
             }
         }

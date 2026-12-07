@@ -20,7 +20,9 @@ function escapeProbiHtml(str) {
 
 async function fetchAllProbiRows(tableName, selectCols = '*', extraFilter = null) {
     if (!extraFilter && selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
-        return await window.fetchAllAdminRows(tableName);
+        const { data, error } = await window.fetchAllAdminRows(tableName);
+        if (error) throw error;
+        return data || [];
     }
     const all = [];
     let from = 0;
@@ -140,6 +142,40 @@ function buildProbiUI() {
         return `<button type="button" onclick="setProbiFilter('${f.id}')" style="padding: 6px 14px; border-radius: 20px; font-weight: 700; font-size: 0.88rem; cursor: pointer; border: 1px solid; transition: all 0.2s; ${activeStyle}">${f.label}</button>`;
     }).join(' ');
 
+    const viewerMode = (typeof window.isViewerMode === 'function' && window.isViewerMode());
+    let bodyHtml = `
+        <div style="display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap;">
+            ${pillsHtml}
+        </div>
+    `;
+
+    if (filtered.length === 0) {
+        bodyHtml += `
+            <div style="background: white; border-radius: 12px; padding: 60px 20px; text-align: center; border: 2px dashed #cbd5e1; margin-top: 10px;">
+                <div style="font-size: 3rem; margin-bottom: 10px;">🧪</div>
+                <h3 style="color: #334155; margin: 0 0 8px 0;">Няма намерени проби</h3>
+                <p style="color: #64748b; margin: 0 0 20px 0; font-size: 0.95rem;">Създайте първата опитна серия с бутона „Нова Проба“ горе вдясно.</p>
+                ${viewerMode ? '' : '<button type="button" onclick="openCreateProbaModal()" style="padding: 10px 20px; background: #7c3aed; color: white; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 10px rgba(124,58,237,0.3);">➕ Създай Нова Проба</button>'}
+            </div>
+        `;
+    } else {
+        bodyHtml += `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 18px;">`;
+        filtered.forEach(proba => {
+            bodyHtml += renderProbaCard(proba);
+        });
+        bodyHtml += `</div>`;
+    }
+
+    const existingResultsEl = document.getElementById('probiResultsSection');
+    const existingSearchInput = document.getElementById('probiSearchInput');
+    if (existingResultsEl && existingSearchInput) {
+        if (existingSearchInput.value !== probiSearchQuery) {
+            existingSearchInput.value = probiSearchQuery;
+        }
+        existingResultsEl.innerHTML = bodyHtml;
+        return;
+    }
+
     let html = `
         <div style="background: white; border-radius: 12px; padding: 18px 22px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
             <div>
@@ -157,36 +193,16 @@ function buildProbiUI() {
                     <button type="button" onclick="openProbiInventoryModal()" style="padding: 8px 14px; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; border-radius: 8px; font-weight: 800; font-size: 0.88rem; cursor: pointer; display: flex; align-items: center; gap: 6px;">
                         📦 Склад Проби
                     </button>
-                    ${(typeof window.isViewerMode === 'function' && window.isViewerMode()) ? '' : `<button type="button" onclick="openAddProbiInventoryModal(null, 'inventory')" title="➕ Добави готов детайл в Склад Проби" style="padding: 8px 11px; background: #16a34a; color: white; border: none; border-radius: 8px; font-weight: 900; font-size: 0.95rem; line-height: 1; cursor: pointer; box-shadow: 0 2px 5px rgba(22,163,74,0.25);">+</button>`}
+                    ${viewerMode ? '' : `<button type="button" onclick="openAddProbiInventoryModal(null, 'inventory')" title="➕ Добави готов детайл в Склад Проби" style="padding: 8px 11px; background: #16a34a; color: white; border: none; border-radius: 8px; font-weight: 900; font-size: 0.95rem; line-height: 1; cursor: pointer; box-shadow: 0 2px 5px rgba(22,163,74,0.25);">+</button>`}
                 </div>
-                <button type="button" onclick="openCreateProbaModal()" style="padding: 8px 16px; background: #7c3aed; color: white; border: none; border-radius: 8px; font-weight: 800; font-size: 0.88rem; cursor: pointer; box-shadow: 0 2px 6px rgba(124,58,237,0.3);">
+                ${viewerMode ? '' : `<button type="button" onclick="openCreateProbaModal()" style="padding: 8px 16px; background: #7c3aed; color: white; border: none; border-radius: 8px; font-weight: 800; font-size: 0.88rem; cursor: pointer; box-shadow: 0 2px 6px rgba(124,58,237,0.3);">
                     ➕ Нова Проба
-                </button>
+                </button>`}
                 <button type="button" onclick="renderProbiTab(true)" style="padding: 8px 12px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; border-radius: 8px; font-weight: 700; cursor: pointer;" title="Опресни списъка">🔄</button>
             </div>
         </div>
-
-        <div style="display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap;">
-            ${pillsHtml}
-        </div>
+        <div id="probiResultsSection">${bodyHtml}</div>
     `;
-
-    if (filtered.length === 0) {
-        html += `
-            <div style="background: white; border-radius: 12px; padding: 60px 20px; text-align: center; border: 2px dashed #cbd5e1; margin-top: 10px;">
-                <div style="font-size: 3rem; margin-bottom: 10px;">🧪</div>
-                <h3 style="color: #334155; margin: 0 0 8px 0;">Няма намерени проби</h3>
-                <p style="color: #64748b; margin: 0 0 20px 0; font-size: 0.95rem;">Създайте първата опитна серия с бутона „Нова Проба“ горе вдясно.</p>
-                <button type="button" onclick="openCreateProbaModal()" style="padding: 10px 20px; background: #7c3aed; color: white; border: none; border-radius: 8px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 10px rgba(124,58,237,0.3);">➕ Създай Нова Проба</button>
-            </div>
-        `;
-    } else {
-        html += `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 18px;">`;
-        filtered.forEach(proba => {
-            html += renderProbaCard(proba);
-        });
-        html += `</div>`;
-    }
 
     container.innerHTML = html;
 }
@@ -227,8 +243,17 @@ function renderProbaCard(proba) {
         }).join('');
     }
 
+    const viewerMode = (typeof window.isViewerMode === 'function' && window.isViewerMode());
     let actionButtonsHtml = '';
-    if (proba.status === 'Чернова') {
+    if (viewerMode) {
+        if (proba.status === 'В производство' || proba.status === 'Одобрена') {
+            actionButtonsHtml = `
+                <button type="button" onclick="openProbiProgressModal(${proba.id})" style="width:100%; padding:7px 10px; background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe; border-radius:6px; font-weight:800; font-size:0.85rem; cursor:pointer;">📊 Напредък (Само преглед)</button>
+            `;
+        } else {
+            actionButtonsHtml = `<span style="color:#94a3b8; font-size:0.82rem; font-style:italic;">👁️ Режим само за преглед</span>`;
+        }
+    } else if (proba.status === 'Чернова') {
         actionButtonsHtml = `
             <button type="button" onclick="openProbiConstructorModal(${proba.id})" style="flex:1; padding:7px 10px; background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; border-radius:6px; font-weight:700; font-size:0.85rem; cursor:pointer;">🔧 Конструктор</button>
             <button type="button" onclick="launchProba(${proba.id})" style="flex:1.2; padding:7px 10px; background:#7c3aed; color:white; border:none; border-radius:6px; font-weight:800; font-size:0.85rem; cursor:pointer; box-shadow:0 2px 6px rgba(124,58,237,0.3);">🚀 Пусни в Цеха</button>
@@ -263,7 +288,7 @@ function renderProbaCard(proba) {
                         ${isUrgent ? `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:900; margin-left:8px; display:inline-block;">⚡ СПЕШНА (ТОП ПРИОРИТЕТ)</span>` : ''}
                     </div>
                     <div style="display:flex; align-items:center; gap:6px;">
-                        ${(proba.status === 'Чернова' || proba.status === 'В производство') ? `
+                        ${(!viewerMode && (proba.status === 'Чернова' || proba.status === 'В производство')) ? `
                             <button type="button" onclick="toggleProbaUrgent(${proba.id}, ${!isUrgent})" style="background:${isUrgent ? '#fee2e2' : '#f1f5f9'}; color:${isUrgent ? '#b91c1c' : '#475569'}; border:1px solid ${isUrgent ? '#fca5a5' : '#cbd5e1'}; padding:3px 8px; border-radius:14px; font-size:0.75rem; font-weight:800; cursor:pointer;" title="${isUrgent ? 'Премахни спешен приоритет' : 'Направи СПЕШНА (излиза начело в цеха)'}">
                                 ${isUrgent ? '⚡ Спешна' : '☆ Направи Спешна'}
                             </button>
@@ -488,13 +513,15 @@ window.toggleProbaUrgent = async function(probaId, makeUrgent) {
 
 // --- CONSTRUCTOR MODAL WITH HIERARCHICAL SUB-COMPONENTS ---
 async function openProbiConstructorModal(probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const proba = probiCache.find(p => p.id === probaId);
     if (!proba) return;
 
     let nomList = [];
     try {
-        const { data } = await client.from('Номенклатура').select('*').limit(3000);
-        nomList = data || [];
+        nomList = await fetchAllProbiRows('Номенклатура');
     } catch (e) {
         console.warn('Номенклатура fetch failed:', e);
     }
@@ -725,6 +752,9 @@ async function addExistingPartToProba(partCode, parentPartCode = null) {
 
 // --- ADD SUB-COMPONENT MODAL ---
 async function openAddSubComponentDialog(parentCompId, parentPartCode, probaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const safeParentDisplay = String(parentPartCode || '')
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1294,9 +1324,9 @@ function wireProbiCopyPreview(allRoutesCache) {
         const found = findMatchingRoutesForCode(allRoutesCache, val);
         if (found.length > 0) {
             previewEl.innerHTML = `<span style="color:#15803d; font-weight:700;">✅ Намерени ${found.length} операции:</span> ` +
-                found.map(r => `<b>${r['№ Операция'] || 10}</b> ${r['Име на операция'] || ''}`).join(' ➔ ');
+                found.map(r => `<b>${escapeHtml(r['№ Операция'] || 10)}</b> ${escapeHtml(r['Име на операция'] || '')}`).join(' ➔ ');
         } else {
-            previewEl.innerHTML = `<span style="color:#dc2626; font-weight:600;">⚠️ Няма намерени операции за „${val}“</span>`;
+            previewEl.innerHTML = `<span style="color:#dc2626; font-weight:600;">⚠️ Няма намерени операции за „${escapeHtml(val)}“</span>`;
         }
     };
     copyInp.addEventListener('input', updatePreview);
@@ -2504,13 +2534,32 @@ async function openExportModal(probaId) {
                 const { data: pStock, error: pStockErr } = await client.from('probi_inventory').select('*').eq('proba_id', probaId).gt('quantity', 0);
                 if (pStockErr) throw pStockErr;
                 if (pStock && pStock.length > 0) {
+                    const existingInv = await fetchAllProbiRows('inventory');
                     for (const s of pStock) {
-                        const { error: invInsErr } = await client.from('inventory').insert([{
-                            "ID Детайл": s.part_code,
-                            "Операция": s.operation,
-                            "Количество": s.quantity
-                        }]);
-                        if (invInsErr) throw invInsErr;
+                        const sCode = String(s.part_code || '').trim();
+                        const sOp = String(s.operation || '').trim();
+                        const addQty = parseFloat(s.quantity) || 0;
+                        const matchRow = existingInv.find(inv =>
+                            String(inv['ID Детайл'] || '').trim().toLowerCase() === sCode.toLowerCase() &&
+                            String(inv['Операция'] || '').trim().toLowerCase() === sOp.toLowerCase()
+                        );
+                        if (matchRow) {
+                            const newQty = (parseFloat(matchRow['Количество']) || 0) + addQty;
+                            const { error: invUpdErr } = await client.from('inventory')
+                                .update({ "Количество": newQty })
+                                .eq('ID Детайл', matchRow['ID Детайл'])
+                                .eq('Операция', matchRow['Операция']);
+                            if (invUpdErr) throw invUpdErr;
+                            matchRow['Количество'] = newQty;
+                        } else {
+                            const { error: invInsErr } = await client.from('inventory').insert([{
+                                "ID Детайл": sCode,
+                                "Операция": sOp,
+                                "Количество": addQty
+                            }]);
+                            if (invInsErr) throw invInsErr;
+                            existingInv.push({ "ID Детайл": sCode, "Операция": sOp, "Количество": addQty });
+                        }
                     }
                     const { error: pDelErr } = await client.from('probi_inventory').delete().eq('proba_id', probaId);
                     if (pDelErr) throw pDelErr;

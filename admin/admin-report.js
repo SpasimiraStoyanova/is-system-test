@@ -95,14 +95,22 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         const next7DaysDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
         const next7DaysIso = formatReportLocalYmd(next7DaysDate);
 
-        // Fetch data in parallel
+        // Fetch data in parallel (using paginated fetch to bypass 1000-row cap)
+        const fetchAll = typeof window.fetchAllAdminRows === 'function'
+            ? window.fetchAllAdminRows
+            : (t, sel, fn, ord) => {
+                let q = client.from(t).select(sel);
+                if (typeof fn === 'function') q = fn(q) || q;
+                if (ord && ord.column) q = q.order(ord.column, { ascending: ord.ascending !== false });
+                return q.limit(1000);
+            };
         const [otchetiRes, skladRes, invRes, eventsRes, persRes, reqsRes] = await Promise.all([
-            client.from('otcheti').select('*').gte('Дата', startIso).lte('Дата', endIso).order('Дата', { ascending: false }).limit(20000).then(res => res, () => ({ data: [] })),
-            client.from('sklad').select('*').limit(20000).then(res => res, () => ({ data: [] })),
-            client.from('inventory').select('*').limit(20000).then(res => res, () => ({ data: [] })),
-            client.from('factory_events').select('*').limit(20000).then(res => res, () => ({ data: [] })),
-            client.from('personal').select('Имейл, Име, Длъжност').limit(500).then(res => res, () => ({ data: [] })),
-            client.from('material_requests').select('*').limit(200).then(res => res, () => ({ data: [] }))
+            fetchAll('otcheti', '*', q => q.gte('Дата', startIso).lte('Дата', endIso), { column: 'Дата', ascending: false }).then(res => res, () => ({ data: [] })),
+            fetchAll('sklad', '*').then(res => res, () => ({ data: [] })),
+            fetchAll('inventory', '*').then(res => res, () => ({ data: [] })),
+            fetchAll('factory_events', '*').then(res => res, () => ({ data: [] })),
+            fetchAll('personal', 'Имейл, Име, Длъжност').then(res => res, () => ({ data: [] })),
+            fetchAll('material_requests', '*').then(res => res, () => ({ data: [] }))
         ]);
 
         const otcheti = otchetiRes.data || [];
@@ -571,6 +579,9 @@ function copyReportSummaryToClipboard() {
 }
 
 async function sendReportPushNotification() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     if (!reportCachedData) return;
     const d = reportCachedData;
     const title = `📊 Оперативна сводка (${d.startDate.toLocaleDateString('bg-BG')})`;

@@ -127,11 +127,14 @@
 
         // Динамичен часовник
         function updateTime() {
+            const clockEl = document.getElementById('clock');
+            const dateEl = document.getElementById('date');
+            if (!clockEl || !dateEl) return;
             const now = new Date();
-            document.getElementById('clock').innerText = now.toLocaleTimeString('bg-BG', {hour: '2-digit', minute:'2-digit'});
-            document.getElementById('date').innerText = now.toLocaleDateString('bg-BG', {weekday: 'long', day: '2-digit', month: '2-digit'});
+            clockEl.innerText = now.toLocaleTimeString('bg-BG', {hour: '2-digit', minute:'2-digit'});
+            dateEl.innerText = now.toLocaleDateString('bg-BG', {weekday: 'long', day: '2-digit', month: '2-digit'});
         }
-        setInterval(updateTime, 1000);
+        const clockIntervalId = setInterval(updateTime, 1000);
         updateTime();
 
         // Изчисляване на разстояние (Haversine формула)
@@ -307,27 +310,44 @@
             return currentGeo;
         }
 
+        let isCheckingInSubmit = false;
         async function handleSubmit(e) {
             e.preventDefault();
+            if (isCheckingInSubmit) return;
             const email = emailInput.value.trim().toLowerCase();
             if (!email) return;
+            isCheckingInSubmit = true;
+            if (submitBtn) submitBtn.disabled = true;
 
             try {
                 Swal.fire({ title: 'Проверка...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
                 
+                const escapeIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+                const parseUtcDate = (raw) => {
+                    let s = String(raw || '').trim();
+                    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T');
+                    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) s += 'Z';
+                    return new Date(s);
+                };
+
                 const { data: lastRecord, error: fetchErr } = await client
                     .from('chekiraniya')
                     .select('Действие, Време')
-                    .ilike('Имейл', email)
+                    .ilike('Имейл', escapeIlike(email))
                     .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
                     .order('Време', { ascending: false })
                     .limit(1);
 
                 if (fetchErr) throw fetchErr;
 
-                if (lastRecord && lastRecord.length > 0) {
+                if (!lastRecord || lastRecord.length === 0) {
+                    if (actionText === 'Излизане') {
+                        Swal.fire('Внимание!', 'Нямате регистрирано Влизане, за да маркирате Излизане.', 'warning');
+                        return;
+                    }
+                } else {
                     const lastAction = lastRecord[0]['Действие'];
-                    const lastTime = new Date(lastRecord[0]['Време']);
+                    const lastTime = parseUtcDate(lastRecord[0]['Време']);
                     const now = new Date();
 
                     if (lastAction === 'Влизане' && lastTime.toDateString() !== now.toDateString()) {
@@ -335,6 +355,9 @@
                         autoOutTime.setHours(17, 0, 0, 0);
                         if (autoOutTime <= lastTime) {
                             autoOutTime = new Date(lastTime.getTime() + 60000);
+                            const endOfLastDay = new Date(lastTime);
+                            endOfLastDay.setHours(23, 59, 59, 0);
+                            if (autoOutTime > endOfLastDay) autoOutTime = endOfLastDay;
                         }
                         const { error: autoErr } = await client.from('chekiraniya').insert([{
                             "Имейл": email,
@@ -396,6 +419,7 @@
                     timer: 2500,
                     showConfirmButton: false
                 }).then(() => {
+                    clearInterval(clockIntervalId);
                     // Красив завършек, за да знае човекът, че е готов
                     document.body.innerHTML = `
                         <div style="text-align:center; padding:30px; max-width:400px; background:white; border-radius:20px; box-shadow:0 10px 25px rgba(0,0,0,0.05);">
@@ -408,6 +432,9 @@
             } catch (err) {
                 console.error("Checkin error:", err);
                 Swal.fire('❌ Грешка при връзката', (err && err.message) ? err.message : 'Моля, проверете интернета си и опитайте отново.', 'error');
+            } finally {
+                isCheckingInSubmit = false;
+                if (submitBtn) submitBtn.disabled = false;
             }
         }
     </script>

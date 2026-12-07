@@ -409,7 +409,8 @@ function buildRoomCardHtml(room) {
 
     return `
         <div class="card room-summary-card" 
-             onclick="openRoomDetailsModal('${escapeHtml(rNum)}')" 
+             data-room="${escapeHtml(rNum)}"
+             onclick="openRoomDetailsModal(this.dataset.room)"
              style="border-radius: 14px; border: 1.5px solid ${borderColor}; padding: 16px; background: white; box-shadow: 0 2px 6px rgba(0,0,0,0.04); display: flex; flex-direction: column; justify-content: space-between; cursor: pointer; transition: all 0.2s ease; min-height: 175px;"
              onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 8px 18px rgba(0,0,0,0.08)';"
              onmouseout="this.style.transform='none'; this.style.boxShadow='0 2px 6px rgba(0,0,0,0.04)';">
@@ -428,13 +429,13 @@ function buildRoomCardHtml(room) {
                     </div>
 
                     <div style="display: flex; gap: 4px;" onclick="event.stopPropagation();">
-                        <button type="button" onclick="printRoomPassport('${escapeHtml(rNum)}')" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em; font-weight: 800;">
+                        <button type="button" data-room="${escapeHtml(rNum)}" onclick="printRoomPassport(this.dataset.room)" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em; font-weight: 800;">
                             🖨️
                         </button>
                         <button type="button" onclick="openEditRoomModal(${room.id})" title="Редактирай данни на стаята" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
                             ✏️
                         </button>
-                        <button type="button" onclick="deleteRoom(${room.id}, '${escapeHtml(rNum)}')" title="Изтрий стаята" style="background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
+                        <button type="button" data-room="${escapeHtml(rNum)}" onclick="deleteRoom(${room.id}, this.dataset.room)" title="Изтрий стаята" style="background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
                             🗑️
                         </button>
                     </div>
@@ -511,7 +512,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                         <span style="font-size: 0.78em; color: #7e22ce; font-weight: 800; background: #ede9fe; padding: 3px 8px; border-radius: 4px;">Пост ➔</span>
-                        <button type="button" onclick="event.stopPropagation(); unassignMachineFromRoom(${w.id}, '${escapeHtml(w.name)}', '${escapeHtml(rNum)}')" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
+                        <button type="button" data-name="${escapeHtml(w.name)}" data-room="${escapeHtml(rNum)}" onclick="event.stopPropagation(); unassignMachineFromRoom(${w.id}, this.dataset.name, this.dataset.room)" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
                             ✕
                         </button>
                     </div>
@@ -537,7 +538,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                         <span style="font-size: 0.78em; color: #0284c7; font-weight: 800; background: #e0f2fe; padding: 3px 8px; border-radius: 4px;">Паспорт ➔</span>
-                        <button type="button" onclick="event.stopPropagation(); unassignMachineFromRoom(${m.id}, '${escapeHtml(m.name)}', '${escapeHtml(rNum)}')" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
+                        <button type="button" data-name="${escapeHtml(m.name)}" data-room="${escapeHtml(rNum)}" onclick="event.stopPropagation(); unassignMachineFromRoom(${m.id}, this.dataset.name, this.dataset.room)" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
                             ✕
                         </button>
                     </div>
@@ -577,7 +578,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                         ${calibBadge}
                         <span style="font-size: 0.78em; color: #0284c7; font-weight: 800; background: #e0f2fe; padding: 3px 8px; border-radius: 4px;">Паспорт ➔</span>
-                        <button type="button" onclick="event.stopPropagation(); deleteTool(${t.id}, '${escapeHtml(t.tool_code)}', '${escapeHtml(rNum)}')" title="Изтрий от описа" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 2px 6px; font-size: 1.1em;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
+                        <button type="button" data-code="${escapeHtml(t.tool_code)}" data-room="${escapeHtml(rNum)}" onclick="event.stopPropagation(); deleteTool(${t.id}, this.dataset.code, this.dataset.room)" title="Изтрий от описа" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 2px 6px; font-size: 1.1em;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
                             ✕
                         </button>
                     </div>
@@ -603,7 +604,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     </div>
                 </div>
                 <div style="display: flex; gap: 6px;">
-                    <button type="button" onclick="printRoomPassport('${escapeHtml(rNum)}')" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 800; display: inline-flex; align-items: center; gap: 4px;">
+                    <button type="button" data-room="${escapeHtml(rNum)}" onclick="printRoomPassport(this.dataset.room)" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 800; display: inline-flex; align-items: center; gap: 4px;">
                         🖨️ Опис за врата
                     </button>
                     <button type="button" onclick="openEditRoomModal(${room.id})" title="Редактирай данни на стаята" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 700;">
@@ -634,7 +635,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     <span style="font-weight: 800; color: #581c87; font-size: 0.9em; text-transform: uppercase; letter-spacing: 0.3px;">
                         👥 Работни постове (${workstations.length})
                     </span>
-                    <button type="button" onclick="openAssignWorkstationModal('${escapeHtml(rNum)}', '${escapeHtml(room.room_name)}')" style="background: #f3e8ff; color: #7e22ce; border: 1px solid #d8b4fe; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
+                    <button type="button" data-rnum="${escapeHtml(rNum)}" data-rname="${escapeHtml(room.room_name)}" onclick="openAssignWorkstationModal(this.dataset.rnum, this.dataset.rname)" style="background: #f3e8ff; color: #7e22ce; border: 1px solid #d8b4fe; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
                         ➕ Зачисли пост
                     </button>
                 </div>
@@ -647,7 +648,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     <span style="font-weight: 800; color: #0f766e; font-size: 0.9em; text-transform: uppercase; letter-spacing: 0.3px;">
                         🏭 Стационарни Машини (${machines.length})
                     </span>
-                    <button type="button" onclick="openAssignMachineModal('${escapeHtml(rNum)}', '${escapeHtml(room.room_name)}')" style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
+                    <button type="button" data-rnum="${escapeHtml(rNum)}" data-rname="${escapeHtml(room.room_name)}" onclick="openAssignMachineModal(this.dataset.rnum, this.dataset.rname)" style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
                         ➕ Зачисли машина
                     </button>
                 </div>
@@ -665,7 +666,7 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                             <input type="text" id="swalModalToolSearch" placeholder="🔍 Филтрирай уредите..." oninput="window._filterModalTools(this.value)" style="margin: 0; padding: 5px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.82em; width: 200px; box-sizing: border-box;">
                         ` : ''}
                     </div>
-                    <button type="button" onclick="openAddToolToRoomModal('${escapeHtml(rNum)}', '${escapeHtml(room.room_name)}')" style="background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
+                    <button type="button" data-rnum="${escapeHtml(rNum)}" data-rname="${escapeHtml(room.room_name)}" onclick="openAddToolToRoomModal(this.dataset.rnum, this.dataset.rname)" style="background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
                         ➕ Добави уред
                     </button>
                 </div>
@@ -803,7 +804,8 @@ window.openMachinePassportModal = function (machineId) {
             </div>
         `,
         showCancelButton: true,
-        showDenyButton: true,
+        showConfirmButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
+        showDenyButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
         confirmButtonText: '✏️ Редактирай',
         denyButtonText: '🚪 Премести в друга стая',
         cancelButtonText: 'Затвори',
@@ -820,6 +822,7 @@ window.openMachinePassportModal = function (machineId) {
 };
 
 window.openEditMachineModal = async function (machineId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let m = globalMachinesCache.find(x => x.id === machineId);
     if (!m) return;
 
@@ -907,7 +910,11 @@ window.openEditMachineModal = async function (machineId) {
     if (formValues) {
         Swal.fire({ title: 'Обновяване...', didOpen: () => Swal.showLoading() });
         try {
-            const { error } = await client.from('factory_machines').update(formValues).eq('id', machineId);
+            let { error } = await client.from('factory_machines').update(formValues).eq('id', machineId);
+            if (error && (error.code === '42703' || error.code === 'PGRST204' || /serial_number|notes|schema cache/i.test(error.message || ''))) {
+                const { serial_number, notes, ...safePayload } = formValues;
+                ({ error } = await client.from('factory_machines').update(safePayload).eq('id', machineId));
+            }
             if (error) throw error;
             Swal.fire('Успех!', 'Данните на машината са обновени.', 'success');
             await loadRoomsData();
@@ -944,13 +951,15 @@ window.openMoveMachineModal = async function (machineId) {
     });
 
     if (newRoomNum) {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
         let rObj = globalRoomsCache.find(r => String(r.room_number) === String(newRoomNum));
         try {
-            await client.from('factory_machines').update({
+            const { error } = await client.from('factory_machines').update({
                 room_number: String(newRoomNum),
                 room_name: rObj ? rObj.room_name : null,
                 floor: rObj ? rObj.floor : null
             }).eq('id', machineId);
+            if (error) throw error;
             Swal.fire('Преместена!', `Машината беше преместена в Стая ${newRoomNum}.`, 'success');
             await loadRoomsData();
             renderRoomsLayout();
@@ -1021,17 +1030,18 @@ window.openToolPassportModal = function (toolId) {
                 </table>
 
                 <div style="display: flex; gap: 8px; margin-top: 14px; padding-top: 10px; border-top: 1px dashed #cbd5e1;">
-                    <button type="button" onclick="triggerToolCalibrationModal(${tool.id}, '${escapeHtml(tool.tool_code)}', '${escapeHtml(tool.tool_name)}')" style="flex:1; background:#fef3c7; border:1px solid #fde68a; color:#b45309; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
+                    <button type="button" data-tid="${tool.id}" data-code="${escapeHtml(tool.tool_code)}" data-name="${escapeHtml(tool.tool_name)}" onclick="triggerToolCalibrationModal(Number(this.dataset.tid), this.dataset.code, this.dataset.name)" style="flex:1; background:#fef3c7; border:1px solid #fde68a; color:#b45309; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
                         📏 Ново замерване
                     </button>
-                    <button type="button" onclick="triggerToolCalibHistoryModal('${escapeHtml(tool.tool_code)}', '${escapeHtml(tool.tool_name)}')" style="flex:1; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
+                    <button type="button" data-code="${escapeHtml(tool.tool_code)}" data-name="${escapeHtml(tool.tool_name)}" onclick="triggerToolCalibHistoryModal(this.dataset.code, this.dataset.name)" style="flex:1; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
                         📋 Дневник проверки
                     </button>
                 </div>
             </div>
         `,
         showCancelButton: true,
-        showDenyButton: true,
+        showConfirmButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
+        showDenyButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
         confirmButtonText: '✏️ Редактирай',
         denyButtonText: '🚪 Премести в друга стая',
         cancelButtonText: 'Затвори',
@@ -1086,8 +1096,10 @@ window.openEditToolModal = async function (toolId) {
                             <option value="Измервателен уред" ${t.category === 'Измервателен уред' ? 'selected' : ''}>Измервателен уред</option>
                             <option value="Електрически инструмент" ${t.category === 'Електрически инструмент' ? 'selected' : ''}>Електрически инструмент</option>
                             <option value="Ръчен инструмент" ${t.category === 'Ръчен инструмент' ? 'selected' : ''}>Ръчен инструмент</option>
+                            <option value="Калибър" ${t.category === 'Калибър' ? 'selected' : ''}>Калибър</option>
                             <option value="Машина / Работно място" ${t.category === 'Машина / Работно място' ? 'selected' : ''}>Машина / Работно място</option>
                             <option value="Оснастка & Приспособления" ${t.category === 'Оснастка & Приспособления' ? 'selected' : ''}>Оснастка & Приспособления</option>
+                            <option value="Други" ${t.category === 'Други' ? 'selected' : ''}>Други</option>
                         </select>
                     </div>
                 </div>
@@ -1211,12 +1223,14 @@ window.openMoveToolModal = async function (toolId) {
     });
 
     if (newRoomNum) {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
         let rObj = globalRoomsCache.find(r => String(r.room_number) === String(newRoomNum));
         try {
-            await client.from('factory_tools').update({
+            const { error } = await client.from('factory_tools').update({
                 room_number: String(newRoomNum),
                 room_name: rObj ? rObj.room_name : null
             }).eq('id', toolId);
+            if (error) throw error;
             Swal.fire('Преместен!', `Уредът беше преместен в Стая ${newRoomNum}.`, 'success');
             await loadRoomsData();
             renderRoomsLayout();
@@ -1230,6 +1244,7 @@ window.openMoveToolModal = async function (toolId) {
 // 6. ДОБАВЯНЕ НА НОВА МАШИНА (СЪС ЗАДЪЛЖИТЕЛНА СТАЯ)
 // --------------------------------------------------------------------------
 window.openAddMachineModal = async function (defaultRoomNum = '') {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     if (globalRoomsCache.length === 0) {
         Swal.fire('Внимание', 'Първо добавете поне една стая / локация (напр. Стая 11 или Склад)!', 'warning');
         return;
@@ -1350,7 +1365,11 @@ window.openAddMachineModal = async function (defaultRoomNum = '') {
     if (formValues) {
         Swal.fire({ title: 'Запис на машина...', didOpen: () => Swal.showLoading() });
         try {
-            const { error } = await client.from('factory_machines').insert([formValues]);
+            let { error } = await client.from('factory_machines').insert([formValues]);
+            if (error && (error.code === '42703' || error.code === 'PGRST204' || /serial_number|notes|schema cache/i.test(error.message || ''))) {
+                const { serial_number, notes, ...safePayload } = formValues;
+                ({ error } = await client.from('factory_machines').insert([safePayload]));
+            }
             if (error) throw error;
             await loadRoomsData();
             renderRoomsLayout();
@@ -1369,6 +1388,7 @@ window.openAddMachineModal = async function (defaultRoomNum = '') {
 // 7. ДОБАВЯНЕ НА НОВ УРЕД (ОБЩ БУТОН С ИЗБОР НА СТАЯ)
 // --------------------------------------------------------------------------
 window.openAddToolGlobalModal = async function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     if (globalRoomsCache.length === 0) {
         Swal.fire('Внимание', 'Първо добавете поне една стая / локация!', 'warning');
         return;
@@ -1520,6 +1540,7 @@ window.recalcGlobalToolCode = function () {
 // 8. Управление на стаи и печат на опис
 // --------------------------------------------------------------------------
 window.openCreateRoomModal = async function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const { value: formValues } = await Swal.fire({
         title: '➕ Добавяне на нова стая / локация',
         html: `
@@ -1614,8 +1635,11 @@ window.autoSelectFloorFromNum = function (val) {
 };
 
 window.openEditRoomModal = async function (roomId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let room = globalRoomsCache.find(r => r.id === roomId);
     if (!room) return;
+    const oldRoomNum = String(room.room_number || '').trim();
+    const oldRoomName = String(room.room_name || '').trim();
 
     const { value: formValues } = await Swal.fire({
         title: `✏️ Редакция на Стая № ${escapeHtml(room.room_number)}`,
@@ -1657,10 +1681,25 @@ window.openEditRoomModal = async function (roomId) {
     });
 
     if (formValues) {
+        if (!formValues.room_number || !formValues.room_name) {
+            Swal.fire('Внимание', 'Номерът и наименованието на стаята са задължителни.', 'warning');
+            return;
+        }
         Swal.fire({ title: 'Обновяване...', didOpen: () => Swal.showLoading() });
         try {
             const { error } = await client.from('factory_rooms').update(formValues).eq('id', roomId);
             if (error) throw error;
+            if (oldRoomNum && (formValues.room_number !== oldRoomNum || formValues.room_name !== oldRoomName)) {
+                const cascadeUpdate = {
+                    room_number: formValues.room_number,
+                    room_name: formValues.room_name,
+                    floor: formValues.floor
+                };
+                const { error: macUpdErr } = await client.from('factory_machines').update(cascadeUpdate).eq('room_number', oldRoomNum);
+                if (macUpdErr) console.warn('Cascade machines room update:', macUpdErr);
+                const { error: toolUpdErr } = await client.from('factory_tools').update(cascadeUpdate).eq('room_number', oldRoomNum);
+                if (toolUpdErr) console.warn('Cascade tools room update:', toolUpdErr);
+            }
             Swal.fire('Обновено!', 'Данните са записани.', 'success');
             await loadRoomsData();
             renderRoomsLayout();
@@ -1671,8 +1710,9 @@ window.openEditRoomModal = async function (roomId) {
 };
 
 window.deleteRoom = async function (roomId, roomNumber) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const res = await Swal.fire({
-        title: `Изтриване на Стая № ${roomNumber}?`,
+        title: `Изтриване на Стая № ${escapeHtml(roomNumber)}?`,
         html: `Сигурни ли сте? Машините и инструментите в тази стая няма да се изтрият, а ще останат <b>незачислени</b>.`,
         icon: 'warning',
         showCancelButton: true,
@@ -1682,9 +1722,12 @@ window.deleteRoom = async function (roomId, roomNumber) {
 
     if (res.isConfirmed) {
         try {
-            await client.from('factory_machines').update({ room_number: null, room_name: null }).eq('room_number', roomNumber);
-            await client.from('factory_tools').update({ room_number: null, room_name: null }).eq('room_number', roomNumber);
-            await client.from('factory_rooms').delete().eq('id', roomId);
+            const { error: e1 } = await client.from('factory_machines').update({ room_number: null, room_name: null }).eq('room_number', roomNumber);
+            if (e1) throw e1;
+            const { error: e2 } = await client.from('factory_tools').update({ room_number: null, room_name: null }).eq('room_number', roomNumber);
+            if (e2) throw e2;
+            const { error: e3 } = await client.from('factory_rooms').delete().eq('id', roomId);
+            if (e3) throw e3;
             await loadRoomsData();
             renderRoomsLayout();
         } catch (err) {
@@ -1694,6 +1737,7 @@ window.deleteRoom = async function (roomId, roomNumber) {
 };
 
 window.openAssignMachineModal = async function (roomNumber, roomName) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let optionsHtml = '<option value="">-- Изберете машина от списъка --</option>';
     let physicalMachines = globalMachinesCache.filter(m => !isWorkstationItem(m));
     physicalMachines.sort((a, b) => a.name.localeCompare(b.name, 'bg'));
@@ -1716,7 +1760,7 @@ window.openAssignMachineModal = async function (roomNumber, roomName) {
 
                 <div style="margin-top: 14px; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
                     <span style="font-size: 0.85em; color: #64748b;">Имате още една бройка от същия тип машина (напр. Бобинажна, Шлайф)?</span><br>
-                    <button type="button" class="btn" onclick="Swal.close(); openAddMachineModal('${escapeHtml(roomNumber)}');" style="margin-top: 6px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
+                    <button type="button" class="btn" data-room="${escapeHtml(roomNumber)}" onclick="Swal.close(); openAddMachineModal(this.dataset.room);" style="margin-top: 6px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
                         ➕ Регистрирай нова бройка машина за Стая ${escapeHtml(roomNumber)}
                     </button>
                 </div>
@@ -1735,9 +1779,10 @@ window.openAssignMachineModal = async function (roomNumber, roomName) {
 
     if (selectedMachineId) {
         try {
-            await client.from('factory_machines')
+            const { error } = await client.from('factory_machines')
                 .update({ room_number: String(roomNumber), room_name: roomName })
                 .eq('id', selectedMachineId);
+            if (error) throw error;
             await loadRoomsData();
             renderRoomsLayout();
             openRoomDetailsModal(roomNumber, 'machines');
@@ -1748,6 +1793,7 @@ window.openAssignMachineModal = async function (roomNumber, roomName) {
 };
 
 window.openAssignWorkstationModal = async function (roomNumber, roomName) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let optionsHtml = '<option value="">-- Изберете работен пост / участък --</option>';
     let workstationItems = globalMachinesCache.filter(m => isWorkstationItem(m));
     workstationItems.sort((a, b) => a.name.localeCompare(b.name, 'bg'));
@@ -1774,7 +1820,7 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
                 
                 <div style="margin-top: 14px; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
                     <span style="font-size: 0.85em; color: #64748b;">Няма търсения пост в списъка?</span><br>
-                    <button type="button" class="btn" onclick="Swal.close(); openAddWorkstationModal('${escapeHtml(roomNumber)}');" style="margin-top: 6px; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
+                    <button type="button" class="btn" data-room="${escapeHtml(roomNumber)}" onclick="Swal.close(); openAddWorkstationModal(this.dataset.room);" style="margin-top: 6px; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
                         ➕ Създай изцяло нов пост
                     </button>
                 </div>
@@ -1828,6 +1874,7 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
 };
 
 window.openAddWorkstationModal = async function (defaultRoomNum = '') {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let roomOptions = globalRoomsCache.map(r => `
         <option value="${r.room_number}" ${String(defaultRoomNum) === String(r.room_number) ? 'selected' : ''}>
             Стая ${r.room_number} - ${escapeHtml(r.room_name)}
@@ -1888,7 +1935,11 @@ window.openAddWorkstationModal = async function (defaultRoomNum = '') {
     if (formValues) {
         Swal.fire({ title: 'Запис на работен пост...', didOpen: () => Swal.showLoading() });
         try {
-            const { error } = await client.from('factory_machines').insert([formValues]);
+            let { error } = await client.from('factory_machines').insert([formValues]);
+            if (error && (error.code === '42703' || error.code === 'PGRST204' || /serial_number|notes|schema cache/i.test(error.message || ''))) {
+                const { notes, ...safePayload } = formValues;
+                ({ error } = await client.from('factory_machines').insert([safePayload]));
+            }
             if (error) throw error;
             await loadRoomsData();
             renderRoomsLayout();
@@ -1937,7 +1988,8 @@ window.openWorkstationDetailsModal = function (wsId) {
             </div>
         `,
         showCancelButton: true,
-        showDenyButton: true,
+        showDenyButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
+        showConfirmButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
         confirmButtonText: '✏️ Редактирай',
         denyButtonText: '🚪 Премести в друга стая',
         cancelButtonText: 'Затвори',
@@ -1954,6 +2006,7 @@ window.openWorkstationDetailsModal = function (wsId) {
 };
 
 window.openEditWorkstationModal = async function (wsId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let ws = globalMachinesCache.find(m => m.id === wsId);
     if (!ws) return;
 
@@ -2005,7 +2058,11 @@ window.openEditWorkstationModal = async function (wsId) {
     if (formValues) {
         Swal.fire({ title: 'Обновяване...', didOpen: () => Swal.showLoading() });
         try {
-            const { error } = await client.from('factory_machines').update(formValues).eq('id', wsId);
+            let { error } = await client.from('factory_machines').update(formValues).eq('id', wsId);
+            if (error && (error.code === '42703' || error.code === 'PGRST204' || /serial_number|notes|schema cache/i.test(error.message || ''))) {
+                const { notes, ...safePayload } = formValues;
+                ({ error } = await client.from('factory_machines').update(safePayload).eq('id', wsId));
+            }
             if (error) throw error;
             Swal.fire('Обновено!', 'Данните на поста са запазени.', 'success');
             await loadRoomsData();
@@ -2017,6 +2074,7 @@ window.openEditWorkstationModal = async function (wsId) {
 };
 
 window.unassignMachineFromRoom = async function (machineId, machineName, roomNumber = '') {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const res = await Swal.fire({
         title: 'Отчисляване от стаята?',
         text: `Искате ли да отчислите "${machineName}" от тази стая?`,
@@ -2028,7 +2086,8 @@ window.unassignMachineFromRoom = async function (machineId, machineName, roomNum
 
     if (res.isConfirmed) {
         try {
-            await client.from('factory_machines').update({ room_number: null, room_name: null }).eq('id', machineId);
+            const { error } = await client.from('factory_machines').update({ room_number: null, room_name: null }).eq('id', machineId);
+            if (error) throw error;
             await loadRoomsData();
             renderRoomsLayout();
             if (roomNumber) {
@@ -2045,6 +2104,7 @@ window.unassignMachineFromRoom = async function (machineId, machineName, roomNum
 };
 
 window.deleteTool = async function (toolId, toolCode, roomNumber = '') {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const res = await Swal.fire({
         title: `Изтриване на ${toolCode}?`,
         text: 'Сигурни ли сте, че искате да премахнете този уред от инвентарния опис?',
@@ -2057,7 +2117,8 @@ window.deleteTool = async function (toolId, toolCode, roomNumber = '') {
 
     if (res.isConfirmed) {
         try {
-            await client.from('factory_tools').delete().eq('id', toolId);
+            const { error } = await client.from('factory_tools').delete().eq('id', toolId);
+            if (error) throw error;
             await loadRoomsData();
             renderRoomsLayout();
             if (roomNumber) {

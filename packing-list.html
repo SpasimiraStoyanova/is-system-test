@@ -138,7 +138,7 @@
 
                 // Fetch reports (otcheti) for packing with pagination
                 const { data: allPackOtcheti } = await fetchAllRows('otcheti', '*', q =>
-                    q.ilike('Операция', '%Опаковане - Кашон №%').eq('Статус', 'Отчетено')
+                    q.ilike('Операция', '%Опаковане - Кашон №%').in('Статус', ['Отчетено', 'Изпратено'])
                 );
 
                 const otcheti = (allPackOtcheti || []).filter(r => {

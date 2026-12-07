@@ -265,10 +265,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
                 const lastCOp = normalizeStr(cRoutes[cRoutes.length - 1]['Име на операция'] || cRoutes[cRoutes.length - 1].op_name);
                 reports.forEach(rep => {
                     if (normalizeStr(rep['ID Детайл']) === cNorm && normalizeStr(rep['Операция']) === lastCOp && (rep['Статус'] === 'Отчетено' || rep['Статус'] === 'Изпратено')) {
-                        const isSavedSys = String(rep['Оператор'] || '').trim().toLowerCase().includes('система (спасен)');
-                        if (!isSavedSys) {
-                            probaChildDone += (parseFloat(rep['Количество']) || 0);
-                        }
+                        probaChildDone += (parseFloat(rep['Количество']) || 0);
                     }
                 });
             }
@@ -640,6 +637,14 @@ async function claimCurrentTaskDOM(taskId) {
         }
 
         activeTaskId = taskId;
+        try {
+            const opKey = `${String(taskData.plan_id || '').trim()}|${_norm(taskData.name)}|${_norm(taskData.op)}`;
+            window._claimedCardIdByOp = window._claimedCardIdByOp || {};
+            window._claimedCardIdByOp[opKey] = taskId;
+            const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
+            storedMap[opKey] = taskId;
+            sessionStorage.setItem('mes_claimed_card_by_op', JSON.stringify(storedMap));
+        } catch (e) {}
         try { localStorage.removeItem('mes_last_task_idle_start'); } catch (e) { }
         window['startTime_' + taskId] = existingStartTime || nowIso;
 
@@ -692,12 +697,24 @@ async function claimCurrentTaskDOM(taskId) {
 }
 
 function clearTaskActiveState(taskId) {
+    if (window._submittingTaskIds) window._submittingTaskIds.delete(taskId);
     if (window._draftQtyValues) delete window._draftQtyValues[taskId];
     const qtyEl = document.getElementById('qty_' + taskId);
     if (qtyEl) qtyEl.value = '';
     if (Array.isArray(globalTasks)) {
         globalTasks.forEach(t => {
-            if (t.id === taskId) t.isTaken = false;
+            if (t.id === taskId) {
+                t.isTaken = false;
+                try {
+                    const opKey = `${String(t.plan_id || '').trim()}|${_norm(t.name)}|${_norm(t.op)}`;
+                    if (window._claimedCardIdByOp) delete window._claimedCardIdByOp[opKey];
+                    const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
+                    if (storedMap[opKey]) {
+                        delete storedMap[opKey];
+                        sessionStorage.setItem('mes_claimed_card_by_op', JSON.stringify(storedMap));
+                    }
+                } catch (e) {}
+            }
         });
     }
     const remainingTaken = Array.isArray(globalTasks) ? globalTasks.filter(t => t.isTaken && t.id !== taskId) : [];
@@ -743,6 +760,8 @@ async function pauseTaskDOM(taskId) {
 
 
 async function finishTask(taskId, btn) {
+    window._submittingTaskIds = window._submittingTaskIds || new Set();
+    if (window._submittingTaskIds.has(taskId)) return;
     let taskData = globalTasks.find(t => t.id === taskId);
     let startTime = window['startTime_' + taskId] || (taskData && taskData.startedAt);
     if (startTime) {
@@ -759,18 +778,26 @@ async function finishTask(taskId, btn) {
     taskData = globalTasks.find(t => t.id === taskId);
     if (!taskData) return;
 
-    const origBtnHtml = btn ? btn.innerHTML : '✅ ОТЧЕТИ';
+    window._submittingTaskIds.add(taskId);
+    const submitBtn = btn || document.getElementById('btn_' + taskId);
+    const scrapBtn = document.getElementById('btn_scrap_' + taskId);
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : '✅ ОТЧЕТИ';
+    const origScrapDisabled = scrapBtn ? scrapBtn.disabled : false;
     const restoreSubmitBtn = () => {
+        window._submittingTaskIds.delete(taskId);
         const targets = [btn, document.getElementById('btn_' + taskId)].filter(Boolean);
         targets.forEach(b => {
             b.disabled = false;
             b.innerHTML = origBtnHtml;
         });
+        const sb = document.getElementById('btn_scrap_' + taskId);
+        if (sb) sb.disabled = origScrapDisabled;
     };
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '⏳ ПРОВЕРКА...';
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '⏳ ПРОВЕРКА...';
     }
+    if (scrapBtn) scrapBtn.disabled = true;
 
     try {
         taskData = await refreshTaskStockBeforeSubmit(taskId, taskData, inputElem);
@@ -858,6 +885,7 @@ async function finishTask(taskId, btn) {
             let validation = await validateRealTimeStock(taskData, val, 0, true);
             if (!validation.ok) {
                 if (validation.maxAllowed <= 0) {
+                    window._submittingTaskIds.delete(taskId);
                     await forceCancelTask(taskId, taskData, "Някой друг вече е отчел всички бройки. Задачата се приключва автоматично.");
                     return;
                 } else {
@@ -907,6 +935,7 @@ async function finishTask(taskId, btn) {
             }
         }
         addLogToHistory('ГОТОВО', val, taskId);
+        window._submittingTaskIds.delete(taskId);
         const remainingTaken = clearTaskActiveState(taskId);
         if (remainingTaken.length === 0) {
             setTaskFilter('ready');
@@ -1227,23 +1256,33 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
 }
 
 async function reportScrap(taskId, btn) {
+    window._submittingTaskIds = window._submittingTaskIds || new Set();
+    if (window._submittingTaskIds.has(taskId)) return;
     var inputElem = document.getElementById('qty_' + taskId); if (!inputElem) return; var val = parseFloat(inputElem.value);
     if (isNaN(val) || val <= 0) { Swal.fire('Грешка', 'Въведи валидна бройка!', 'error'); return; }
     let taskData = globalTasks.find(t => t.id === taskId);
     if (!taskData) return;
 
-    const origScrapHtml = btn ? btn.innerHTML : 'БРАК';
+    window._submittingTaskIds.add(taskId);
+    const scrapBtn = btn || document.getElementById('btn_scrap_' + taskId);
+    const finishBtn = document.getElementById('btn_' + taskId);
+    const origScrapHtml = scrapBtn ? scrapBtn.innerHTML : 'БРАК';
+    const origFinishDisabled = finishBtn ? finishBtn.disabled : false;
     const restoreScrapBtn = () => {
+        window._submittingTaskIds.delete(taskId);
         const targets = [btn, document.getElementById('btn_scrap_' + taskId)].filter(Boolean);
         targets.forEach(b => {
             b.disabled = false;
             b.innerHTML = origScrapHtml;
         });
+        const fb = document.getElementById('btn_' + taskId);
+        if (fb) fb.disabled = origFinishDisabled;
     };
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '⏳...';
+    if (scrapBtn) {
+        scrapBtn.disabled = true;
+        scrapBtn.innerHTML = '⏳...';
     }
+    if (finishBtn) finishBtn.disabled = true;
 
     try {
         taskData = await refreshTaskStockBeforeSubmit(taskId, taskData, inputElem);
@@ -1445,7 +1484,10 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         if (savedMaterials.length > 0) {
             for (let mat of savedMaterials) {
                 try {
-                    await client.from('inventory').delete().ilike('ID Детайл', _escapeActionIlike(mat.name));
+                    await client.from('inventory')
+                        .delete()
+                        .ilike('ID Детайл', _escapeActionIlike(mat.name))
+                        .in('Операция', ['готов продукт', 'готово', 'склад материали']);
                 } catch (invErr) {
                     console.warn('Грешка при изтриване на спасен материал от inventory:', invErr);
                 }

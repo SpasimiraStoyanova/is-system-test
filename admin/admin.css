@@ -1509,7 +1509,25 @@ body.admin-viewer-mode [onclick*="deleteSectorWorker"],
 body.admin-viewer-mode [onclick*="addSectorArea"],
 body.admin-viewer-mode [onclick*="deleteSectorArea"],
 body.admin-viewer-mode [onclick*="launchProba"],
-body.admin-viewer-mode [onclick*="openProbiConstructorModal"] {
+body.admin-viewer-mode [onclick*="openProbiConstructorModal"],
+body.admin-viewer-mode [onclick*="openNotificationDialog"],
+body.admin-viewer-mode [onclick*="testAmciPushNotification"],
+body.admin-viewer-mode [onclick*="sendReportPushNotification"],
+body.admin-viewer-mode [onclick*="forceReloadTerminals"],
+body.admin-viewer-mode [onclick*="openAddEventModal"],
+body.admin-viewer-mode [onclick*="openEditEventModal"],
+body.admin-viewer-mode [onclick*="openEditMachineModal"],
+body.admin-viewer-mode [onclick*="openEditWorkstationModal"],
+body.admin-viewer-mode [onclick*="openMoveMachineModal"],
+body.admin-viewer-mode [onclick*="openMoveToolModal"],
+body.admin-viewer-mode [onclick*="openAssignMachineModal"],
+body.admin-viewer-mode [onclick*="openAssignWorkstationModal"],
+body.admin-viewer-mode [onclick*="toggleProbaUrgent"],
+body.admin-viewer-mode [onclick*="approveProba"],
+body.admin-viewer-mode [onclick*="rejectProba"],
+body.admin-viewer-mode [onclick*="deleteProba"],
+body.admin-viewer-mode [onclick*="openExportModal"],
+body.admin-viewer-mode .viewer-hide {
   display: none !important;
 }
 

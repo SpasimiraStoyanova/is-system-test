@@ -838,8 +838,8 @@
       <div class="toc-group">
         <a href="#sec-admin-tabs" class="toc-group-label">3. Админ: Всички 20 таба</a>
         <ul class="toc-sub">
-          <li><a href="#sub-visible-tabs">Видими табове (16 бр.)</a></li>
-          <li><a href="#sub-hidden-tabs">Скрити табове (4 бр.)</a></li>
+          <li><a href="#sub-visible-tabs">Видими табове (12 бр.)</a></li>
+          <li><a href="#sub-hidden-tabs">Скрити табове (8 бр.)</a></li>
         </ul>
       </div>
 
@@ -897,7 +897,7 @@
         <p>Подробно описание на всеки таб, бутон, падащо меню, модал, цветови индикатор и автоматизирано правило в Админ
           панела, Терминала на операторите, Живите монитори и помощните екрани.</p>
         <div class="hero-stats">
-          <span class="hero-stat">📑 20 Админ таба (16 видими + 4 скрити)</span>
+          <span class="hero-stat">📑 20 Админ таба (12 видими + 8 скрити)</span>
           <span class="hero-stat">⚙️ 15+ специализирани админ модула</span>
           <span class="hero-stat">📱 Терминал + 5-табово Лично досие</span>
           <span class="hero-stat">📺 3 Живи монитора + 7 помощни екрана</span>
@@ -1012,11 +1012,16 @@
               </tr>
 
               <tr>
-                <td rowspan="8"><strong>🎯 Планиране</strong><br><small>(червен бадж при чакащи заявки/нужди)</small>
+                <td rowspan="9"><strong>🎯 Планиране</strong><br><small>(червен бадж при чакащи заявки/нужди)</small>
                 </td>
                 <td><span class="ui-btn orange">🔔 Заявки за Заготовки от Цеха</span></td>
                 <td>Отваря модала със заявки от операторите за липсващи заготовки, материали и каскадни сигнали за
                   разминаване.</td>
+              </tr>
+              <tr>
+                <td><span class="ui-btn purple">🔎 Експресни Ревизии (Spot Audits)</span></td>
+                <td>Отваря модула за изненадващи проверки на наличността пред машините, следене на разминавания и
+                  история на ревизиите.</td>
               </tr>
               <tr>
                 <td><span class="ui-btn blue">🛒 Поръчки на Материали &amp; Доставки</span></td>
@@ -1095,7 +1100,7 @@
               </tr>
 
               <tr>
-                <td rowspan="6"><strong>⚙️ Система</strong><br><small>(червен/оранжев бадж при сервизни задачи)</small>
+                <td rowspan="5"><strong>⚙️ Система</strong><br><small>(червен/оранжев бадж при сервизни задачи)</small>
                 </td>
                 <td><span class="ui-btn">📅 Календар &amp; Поддръжка</span></td>
                 <td>Отваря календара на завода, насрочените задачи по машини/ЗБУТ/инфраструктура, сервизния дневник с
@@ -1198,7 +1203,7 @@
           <span class="section-tag">Табове</span>
         </div>
 
-        <h3 id="sub-visible-tabs">3.1. Видими табове в горната лента (16 броя)</h3>
+        <h3 id="sub-visible-tabs">3.1. Видими табове в горната лента (12 броя) и табове от менютата</h3>
 
         <details class="item-card" open>
           <summary>
@@ -1587,6 +1592,11 @@
                 <td>Меню <strong>📊 Справки &amp; Финанси</strong> → <span class="ui-btn">🦺 Приемо-Предавателни
                     Протоколи</span></td>
                 <td>Регистър на зачислените ЛПС, работно облекло и уреди на служителите.</td>
+              </tr>
+              <tr>
+                <td><strong>🗑️ Папка БРАК</strong> (<code>brak</code>)</td>
+                <td>Таб <strong>📊 Отчети (Log)</strong> → бутон <span class="ui-btn red">🗑️ Само БРАК</span></td>
+                <td>Филтриран изглед на <code>otcheti</code> само със записи за <code>Статус = 'Брак'</code> (и брой системни редове за счупени компоненти).</td>
               </tr>
               <tr>
                 <td><strong>🛒 Поръчки материали</strong> (<code>porachki</code>)</td>
@@ -3006,7 +3016,7 @@
       backTopBtn.addEventListener('click', () => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
-   )();
+    })();
   </script>
 </body>
 

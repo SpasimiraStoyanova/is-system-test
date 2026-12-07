@@ -117,12 +117,25 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
     // Изваждаме опакованите (неизпратени) бройки на изключените планове (напр. '📦 Опакован'),
     // за да останат само свободните бройки в invGpMap
     let activePlanIdSet = new Set(activePlans.map(p => String(p.id).trim()));
+    const monMonthYearToPlanIds = {};
+    (plansData || []).forEach(p => {
+        if (p['Месец'] && p['Година']) {
+            const key = `${p['Месец']} ${p['Година']}`.trim().toLowerCase();
+            if (!monMonthYearToPlanIds[key]) monMonthYearToPlanIds[key] = [];
+            monMonthYearToPlanIds[key].push(String(p.id).trim());
+        }
+    });
     (reportsData || []).forEach(r => {
         if (String(r['Статус'] || '').trim() !== 'Отчетено') return;
         let op = String(r['Операция'] || '').trim().toLowerCase();
         if (!op.startsWith('опаковане')) return;
         let rawPId = String(r['ID План'] || '').trim();
-        if (!rawPId || !activePlanIdSet.has(rawPId)) {
+        let pParts = rawPId ? rawPId.split(',').map(s => s.trim()).filter(Boolean) : [];
+        if (rawPId && monMonthYearToPlanIds[rawPId.toLowerCase()]) {
+            pParts = monMonthYearToPlanIds[rawPId.toLowerCase()];
+        }
+        let belongsToActive = pParts.some(pid => activePlanIdSet.has(pid));
+        if (!rawPId || !belongsToActive) {
             let code = String(r['ID Детайл'] || '').trim().toLowerCase();
             let qty = parseFloat(r['Количество']) || 0;
             if (code && qty > 0 && invGpMap[code] !== undefined) {
@@ -138,7 +151,8 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
         let displayName = originalPlanCode;
         let targetQty = parseFloat(p['Целево количество']) || 0;
 
-        let translated = (nomData || []).find(n => String(n['Вътрешно име']).trim() === originalPlanCode);
+        const origPlanLower = originalPlanCode.toLowerCase();
+        let translated = (nomData || []).find(n => String(n['Вътрешно име'] || '').trim().toLowerCase() === origPlanLower);
         if (translated && translated['ID Детайл']) {
             actualBomName = String(translated['ID Детайл']).trim();
             if (originalPlanCode.toUpperCase() === actualBomName.toUpperCase()) {
@@ -148,8 +162,11 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
             }
         }
 
-        function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel) {
+        function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel, visited = new Set()) {
             let currentCodeLower = currentCode.toLowerCase();
+            if (visited.has(currentCodeLower)) return;
+            const nextVisited = new Set(visited);
+            nextVisited.add(currentCodeLower);
             let nomEntry = nomMap[currentCodeLower] || {};
             let children = bomChildrenMap[currentCodeLower] || [];
 
@@ -169,7 +186,7 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
             children.forEach(c => {
                 let childName = String(c['ID Компонент']).trim();
                 let multiplier = parseFloat(c['Количество']) || 1;
-                traverseAndAdd(currentCode, childName, requiredQty * multiplier, false);
+                traverseAndAdd(currentCode, childName, requiredQty * multiplier, false, nextVisited);
             });
         }
 
@@ -180,7 +197,7 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
     let connections = [];
     activeNodes.forEach(row => {
         let pMonthStr = row.plan_month;
-        let codeStr = row.code ? String(row.code).trim() : '';
+        let codeStr = row.code ? String(row.code).trim().toLowerCase() : '';
         let mergedId = pMonthStr + '___' + codeStr;
 
         if (!mergedNodes[mergedId]) {
@@ -197,7 +214,7 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
         mergedNodes[mergedId].planQty += (parseFloat(row.plan_qty) || 0);
 
         if (row.parent_code) {
-            let parentCodeStr = String(row.parent_code).trim();
+            let parentCodeStr = String(row.parent_code).trim().toLowerCase();
             let parentMergedId = pMonthStr + '___' + parentCodeStr;
             if (!connections.find(c => c.from === mergedId && c.to === parentMergedId)) {
                 connections.push({ from: mergedId, to: parentMergedId });
@@ -387,9 +404,12 @@ async function changeMachine(isInitial = false) {
         uniqueMachines.forEach(m => { let isChecked = currentSelections.includes(m) ? 'checked' : ''; let safeM = escapeHtml(m); checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:10px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="machine-cb" value="${safeM}" ${isChecked} style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700;">${safeM}</span></label>`; });
         checkboxHtml += '</div>';
         Swal.close();
-        const { isConfirmed } = await Swal.fire({ title: 'Работно място', html: checkboxHtml, showCancelButton: !isInitial, allowOutsideClick: !isInitial, confirmButtonText: 'Потвърди', confirmButtonColor: '#2563eb', preConfirm: () => { let selected = []; document.querySelectorAll('.machine-cb:checked').forEach(cb => selected.push(cb.value)); return selected; } });
+        const { isConfirmed, value } = await Swal.fire({ title: 'Работно място', html: checkboxHtml, showCancelButton: !isInitial, allowOutsideClick: !isInitial, confirmButtonText: 'Потвърди', confirmButtonColor: '#2563eb', preConfirm: () => { let selected = []; document.querySelectorAll('.machine-cb:checked').forEach(cb => selected.push(cb.value)); return selected; } });
         if (isConfirmed) {
-            let finalSelection = []; document.querySelectorAll('.machine-cb:checked').forEach(cb => finalSelection.push(cb.value));
+            let finalSelection = Array.isArray(value) ? value : [];
+            if (finalSelection.length === 0) {
+                document.querySelectorAll('.machine-cb:checked').forEach(cb => finalSelection.push(cb.value));
+            }
             const nextMachine = finalSelection.join(',');
             if (nextMachine !== currentMachine && typeof resetUnblockTrackerForScope === 'function') {
                 resetUnblockTrackerForScope(nextMachine);
@@ -493,15 +513,40 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           });
       }
 
-      let taskPrioritiesMap = {};
-      if (prioRes && prioRes.data) {
-          prioRes.data.forEach(p => {
-              let m = normalizeStr(p.machine);
-              let d = normalizeStr(p.detail_id);
-              let op = parseInt(p.op_num);
-              taskPrioritiesMap[m + '_' + d + '_' + op] = parseInt(p.priority_order) || 100;
+      const activePlanPeriodKeys = new Set();
+      (plansRes.data || []).forEach(p => {
+          const pSt = String(p['Статус'] || '').trim();
+          if (pSt.includes('Изпратен') || pSt.includes('Опакован')) return;
+          if (p['Година'] && p['Месец']) {
+              activePlanPeriodKeys.add(`${parseInt(p['Година'], 10)}___${normalizeStr(p['Месец'])}`);
+          }
+      });
+      const activePriorities = (prioRes && prioRes.data ? prioRes.data : [])
+          .filter(p => {
+              const pm = normalizeStr(p.plan_month || '');
+              if (!pm || pm === 'all') return true;
+              const py = parseInt(p.plan_year, 10) || 0;
+              return activePlanPeriodKeys.size === 0 || activePlanPeriodKeys.has(`${py}___${pm}`);
+          })
+          .sort((a, b) => {
+              const aExact = normalizeStr(a.plan_month || '') !== 'all' ? 1 : 0;
+              const bExact = normalizeStr(b.plan_month || '') !== 'all' ? 1 : 0;
+              if (bExact !== aExact) return bExact - aExact;
+              const da = new Date(a.updated_at || a.created_at || 0).getTime();
+              const db = new Date(b.updated_at || b.created_at || 0).getTime();
+              return db - da || ((b.id || 0) - (a.id || 0));
           });
-      }
+
+      let taskPrioritiesMap = {};
+      activePriorities.forEach(p => {
+          let m = normalizeStr(p.machine);
+          let d = normalizeStr(p.detail_id);
+          let op = parseInt(p.op_num);
+          let key = m + '_' + d + '_' + op;
+          if (taskPrioritiesMap[key] === undefined) {
+              taskPrioritiesMap[key] = parseInt(p.priority_order) || 100;
+          }
+      });
 
       globalBomData = bomRes.data || []; 
       
@@ -578,7 +623,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           planNames[groupKey] = monthYear ? monthYear : defaultPlanName;
           
           if (nomRes.data) {
-              let translated = nomRes.data.find(n => String(n['Вътрешно име']).trim() === rootItem);
+              const rootLower = rootItem.toLowerCase();
+              let translated = nomRes.data.find(n => String(n['Вътрешно име'] || '').trim().toLowerCase() === rootLower);
               if (translated && translated['ID Детайл']) rootItem = String(translated['ID Детайл']).trim();
           }
           rootItem = rootItem.toLowerCase();
@@ -609,12 +655,25 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       // за да не се броят като свободни за новите активни планове
       window.globalPackedDeductions = {};
       if (reportsRes && reportsRes.data) {
+          const allMonthYearToPlanIds = {};
+          (plansRes.data || []).forEach(p => {
+              if (p['Месец'] && p['Година']) {
+                  const myKey = `${p['Месец']} ${p['Година']}`.trim().toLowerCase();
+                  if (!allMonthYearToPlanIds[myKey]) allMonthYearToPlanIds[myKey] = [];
+                  allMonthYearToPlanIds[myKey].push(String(p.id).trim());
+              }
+          });
           reportsRes.data.forEach(r => {
               if (String(r['Статус'] || '').trim() !== 'Отчетено') return;
               let op = normalizeStr(r['Операция']);
               if (!op.startsWith('опаковане')) return;
               let rawPId = String(r['ID План'] || '').trim();
-              if (!rawPId || !activeNonPackedPlanIds.has(rawPId)) {
+              let pParts = rawPId ? rawPId.split(',').map(s => s.trim()).filter(Boolean) : [];
+              if (rawPId && allMonthYearToPlanIds[rawPId.toLowerCase()]) {
+                  pParts = allMonthYearToPlanIds[rawPId.toLowerCase()];
+              }
+              let belongsToActiveNonPacked = pParts.some(pid => activeNonPackedPlanIds.has(pid));
+              if (!rawPId || !belongsToActiveNonPacked) {
                   let code = normalizeStr(r['ID Детайл']);
                   let qty = parseFloat(r['Количество']) || 0;
                   if (code && qty > 0) {
@@ -1093,14 +1152,9 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                       let origMachineDisplay = origMachine;
 
                       let taskCustomNote = '';
-                      if (prioRes && prioRes.data) {
-                          let matchingPrios = prioRes.data
-                              .filter(p => normalizeStr(p.detail_id) === taskDetailCode && parseInt(p.op_num) === taskOpNumber)
-                              .sort((a, b) => {
-                                  let da = new Date(a.updated_at || a.created_at || 0).getTime();
-                                  let db = new Date(b.updated_at || b.created_at || 0).getTime();
-                                  return db - da || (b.id - a.id);
-                              });
+                      if (activePriorities.length > 0) {
+                          let matchingPrios = activePriorities
+                              .filter(p => normalizeStr(p.detail_id) === taskDetailCode && parseInt(p.op_num) === taskOpNumber);
 
                           let overrideRec = matchingPrios[0];
 
@@ -1159,13 +1213,23 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                           let nextOpStr = i < routes.length - 1 ? String(routes[i+1]['Име на операция']).trim() : "Готово";
                           let typeStr = i === routes.length - 1 ? "ЗЕЛЕНА" : "СИНЯ";
                           
+                          let claimedKeyForOp = `${String(pIdForCard || '').trim()}|${normalizeStr(displayName)}|${normalizeStr(displayOpName)}`;
+                          let rememberedClaimedId = (window._claimedCardIdByOp && window._claimedCardIdByOp[claimedKeyForOp]) || '';
+                          if (!rememberedClaimedId) {
+                              try {
+                                  const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
+                                  rememberedClaimedId = storedMap[claimedKeyForOp] || '';
+                              } catch (e) {}
+                          }
+                          const preferScrapTaken = rememberedClaimedId.endsWith('_scrap') && scrapShortage > 0;
+
                           let pushTask = (shortage, typeSuffix, pNameOverride, isScrapOnlyCard, originalTarget) => {
                               let thisCardIsTaken = false;
                               if (typeSuffix === '_green') {
                                   thisCardIsTaken = cardIsTakenForBuffer;
                               } else if (typeSuffix === '_blue') {
-                                  thisCardIsTaken = cardIsTakenForPlan;
-                              } else if (typeSuffix === '_scrap' && pureShortage <= 0) {
+                                  thisCardIsTaken = cardIsTakenForPlan && !preferScrapTaken;
+                              } else if (typeSuffix === '_scrap' && (pureShortage <= 0 || preferScrapTaken)) {
                                   thisCardIsTaken = cardIsTakenForPlan;
                               }
                               let currentStartTime = null;
@@ -1486,6 +1550,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                           let opAllDoneMap = {};
                           let opScrapMap = {};
                           let opTakenByMe = {};
+                          let opTakenStartByMe = {};
                           let opInProgressAny = {};
                           let savedTotal = 0;
 
@@ -1516,6 +1581,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                       opInProgressAny[opNorm] = (opInProgressAny[opNorm] || 0) + qty;
                                       if (isMyRow && opTakenByMe[opNorm] === undefined) {
                                           opTakenByMe[opNorm] = true;
+                                          opTakenStartByMe[opNorm] = rep['Дата'] || rep['Време Старт'] || new Date().toISOString();
                                       }
                                   }
                               }
@@ -1526,6 +1592,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                               opAllDoneMap,
                               opScrapMap,
                               opTakenByMe,
+                              opTakenStartByMe,
                               opInProgressAny,
                               savedTotal
                           };
@@ -1619,6 +1686,7 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                           let opDoneMap = partRepInfo.opDoneMap;
                           let opScrapMap = partRepInfo.opScrapMap;
                           let opTakenByMe = partRepInfo.opTakenByMe;
+                          let opTakenStartByMe = partRepInfo.opTakenStartByMe || {};
                           let opInProgressAny = partRepInfo.opInProgressAny;
 
                           compRoutes.forEach((route, rIdx) => {
@@ -1799,6 +1867,12 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                       if (maxAllowed < 0) maxAllowed = 0;
                                       let isBlocked = hasLimit && maxAllowed <= 0;
                                       let safeCode = normalizeStr(partCode).replace(/[^a-zA-Z0-9а-яА-Я_]/g, ch => '_' + ch.charCodeAt(0).toString(36));
+                                      let probaTaskId = `proba_${proba.id}_${safeCode}_${opNum}`;
+                                      let probaStartedAt = null;
+                                      if (isTaken) {
+                                          probaStartedAt = window['startTime_' + probaTaskId] || opTakenStartByMe[opNameNorm] || new Date().toISOString();
+                                          window['startTime_' + probaTaskId] = probaStartedAt;
+                                      }
 
                                       let probaTaskNotes = (proba.notes ? proba.notes.replace(/\[СПЕШНА\]/gi, '').trim() : '');
                                       globalTasks.push({
@@ -1809,7 +1883,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                           probaName: proba.name,
                                           partDepth: partObj.depth || 0,
                                           manualPriority: manualPriority,
-                                          id: `proba_${proba.id}_${safeCode}_${opNum}`,
+                                          id: probaTaskId,
+                                          startedAt: probaStartedAt,
                                           plan_id: pKey,
                                           plan_name: `🧪 ПРОБА: ${proba.name}`,
                                           name: partCode,
@@ -2597,7 +2672,16 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
             };
         }
 
-        const deeper = window.traceRootDeficitOrigin(partName, prevOpNum, prevOpName, missingQty, visited, false, deeperCtx);
+        const nextCtx = evalCtx ? {
+            stockMap: (isTopReportedLevel && reportedQtyAtTop > 0)
+                ? { ...stockMap, [prevStockKey]: Math.max(0, rawAvailAtPrev - reportedQtyAtTop) }
+                : evalCtx.stockMap,
+            skladMap: evalCtx.skladMap,
+            reportedQty: 0,
+            afterDeduction: false
+        } : null;
+
+        const deeper = window.traceRootDeficitOrigin(partName, prevOpNum, prevOpName, missingQty, visited, false, nextCtx);
         if (deeper && !deeper.isFallback) {
             if (!deeper.intermediate) {
                 deeper.intermediate = {
@@ -2633,8 +2717,8 @@ window.traceRootDeficitOrigin = function(partName, opNum, opName, missingQty = 1
         const firstStockKey = norm + '_' + normalizeStr(firstOpName);
         const firstAvail = (stockMap[firstStockKey] !== undefined) ? stockMap[firstStockKey] : 0;
 
-        // Ако на Оп. 10 все още има наличен буфер, дефицитът НЕ идва от BOM децата!
-        if (firstAvail >= missingQty || firstAvail > 0) {
+        // Ако на Оп. 10 все още има наличен буфер >= липсващите бройки, дефицитът НЕ идва от BOM децата!
+        if (firstAvail >= missingQty) {
             return {
                 rootPart: partName,
                 rootOpNum: firstOpNum,
@@ -3226,7 +3310,8 @@ function playAndonChime() {
 }
 
 function machineMatchesTarget(currentM, targetM) {
-    if (!currentM || !targetM) return false;
+    if (!targetM) return false;
+    if (!currentM || currentM.trim() === '') return true; // "" означава "ВСИЧКИ"
     const curList = currentM.split(',').map(m => normalizeStr(m)).filter(Boolean);
     const targetList = targetM.split(',').map(m => normalizeStr(m)).filter(Boolean);
     if (curList.includes('всички')) return true;
@@ -3286,7 +3371,8 @@ window.autoResolveAndonForTask = async function(taskData, val) {
             .from('material_requests')
             .select('*')
             .eq('status', 'Чакаща')
-            .limit(20);
+            .order('created_at', { ascending: false })
+            .limit(200);
 
         if (pending && pending.length > 0) {
             for (const req of pending) {
@@ -3523,11 +3609,6 @@ async function checkTerminalAndonAlerts() {
         if (typeof client === 'undefined' || !client) return;
         const banner = document.getElementById('terminalAndonAlertArea');
         if (!banner) return;
-
-        if (!currentMachine || currentMachine.trim() === '') {
-            banner.style.display = 'none';
-            return;
-        }
 
         const { data, error } = await client
             .from('material_requests')

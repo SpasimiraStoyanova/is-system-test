@@ -407,6 +407,10 @@ function showBlockingIdleTaskReminder(reminder) {
         // Вече е отворен
         return;
     }
+    if (typeof Swal !== 'undefined' && Swal.isVisible()) {
+        // Не прекъсваме активен диалог (въвеждане на ПИН, отчет, настройка на профил/машина и др.)
+        return;
+    }
     window.pendingIdleTaskReminder = reminder;
 
     playIdleReminderChime();

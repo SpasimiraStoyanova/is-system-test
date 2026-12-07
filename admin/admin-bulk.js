@@ -40,14 +40,20 @@
         const exportData = rowsToExport.map(row => {
             const item = {};
             config.fields.forEach(f => {
-                if (f.hideOnAdd && f.name === 'id') return;
+                if ((f.hideOnAdd && f.name === 'id') || f.hideInTable || (typeof window.isPersonalFinanceFieldHidden === 'function' && window.isPersonalFinanceFieldHidden(f))) return;
                 let header = f.label || f.name;
                 let val = row[f.name];
                 if ((f.name === 'Време' || f.name === 'Дата' || f.name === 'Време Старт') && val) {
                     try {
-                        let pVal = val;
-                        if (!pVal.endsWith('Z') && !pVal.includes('+')) pVal += 'Z';
-                        val = new Date(pVal).toLocaleString('bg-BG');
+                        let pVal = String(val).trim();
+                        if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(pVal)) {
+                            pVal = pVal.replace(' ', 'T');
+                        }
+                        if (pVal.includes('T') && !pVal.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(pVal)) {
+                            pVal += 'Z';
+                        }
+                        const dt = new Date(pVal);
+                        if (!isNaN(dt.getTime())) val = dt.toLocaleString('bg-BG');
                     } catch(e) {}
                 }
                 item[header] = (val !== undefined && val !== null) ? val : '';

@@ -659,7 +659,7 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
         else if (typeStr.includes("лагер")) n.bucket = 'bearings';
         else if (typeStr.includes("щифт")) n.bucket = 'small_pins';
         else if (typeStr.includes("шпилк")) n.bucket = 'small_studs';
-        else if (typeStr.includes("макар") || n.code.toLowerCase().includes("мак.")) n.bucket = 'temp_spools';
+        else if ((typeStr.includes("макар") && !typeStr.includes("безмакар")) || n.code.toLowerCase().includes("мак.")) n.bucket = 'temp_spools';
         else if (isDirectlyInPlan || isHashVariantOfPlan || typeStr.includes("резолвер") || n.code.startsWith("575") || n.code.toUpperCase().startsWith("H25") || n.code.toUpperCase().startsWith("DC25")) {
             n.bucket = 'assembly';
         } 
@@ -976,6 +976,18 @@ function calculateOperationStates(node, children, allNodesMap) {
                     rootNodes = rootNodes.filter(root => {
                         return hasTargetMachineOperation(root, variant);
                     });
+                    if (variant === '11') {
+                        const familyRoots = [];
+                        rootNodes.forEach(root => {
+                            const children = childMap[root.id] || [];
+                            if (children.length === 0) {
+                                standaloneNodes.push(root);
+                            } else {
+                                familyRoots.push(root);
+                            }
+                        });
+                        rootNodes = familyRoots;
+                    }
                 } else if (variant) {
                     rootNodes = rootNodes.filter(root => {
                         let hasVariant = false;
@@ -1375,10 +1387,12 @@ function drawArrows() {
                 
                 const cpX = startX + (endX - startX) * 0.4;
                 
-                let fromType = cardChild.getAttribute('data-part-type');
-                let toType = cardParent.getAttribute('data-part-type');
-                let isFromSpool = fromType && fromType.trim().toLowerCase() === "макарички";
-                let isToSpool = toType && toType.trim().toLowerCase() === "макарички";
+                let fromType = cardChild.getAttribute('data-part-type') || '';
+                let toType = cardParent.getAttribute('data-part-type') || '';
+                let fromCode = (cardChild.querySelector('.node-title')?.innerText || '').toLowerCase();
+                let toCode = (cardParent.querySelector('.node-title')?.innerText || '').toLowerCase();
+                let isFromSpool = fromType.trim().toLowerCase() === "макарички" || (fromCode.includes("макара") && !fromCode.includes("без макара"));
+                let isToSpool = toType.trim().toLowerCase() === "макарички" || (toCode.includes("макара") && !toCode.includes("без макара"));
                 let isFromRotorPacket = fromType && fromType.trim().toLowerCase().includes("роторен пакет");
                 let isToRotorPacket = toType && toType.trim().toLowerCase().includes("роторен пакет");
                 let isFromPin = fromType && fromType.trim().toLowerCase().includes("щифт");

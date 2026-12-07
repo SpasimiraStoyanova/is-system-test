@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="bg">
 <head>
     <meta charset="UTF-8">
@@ -63,8 +63,19 @@
         async function initApp() {
             const detailSelect = document.getElementById('detail');
             
-            // Дърпаме само разрешените задачи от новия изглед
-            const { data, error } = await client.from('активни_задачи_за_отчитане').select('*');
+            // Дърпаме всички разрешени задачи с пагинация (над 1000 реда)
+            let data = [];
+            let error = null;
+            let fromIdx = 0;
+            const pageSize = 1000;
+            while (true) {
+                const res = await client.from('активни_задачи_за_отчитане').select('*').range(fromIdx, fromIdx + pageSize - 1);
+                if (res.error) { error = res.error; break; }
+                if (!res.data || res.data.length === 0) break;
+                data = data.concat(res.data);
+                if (res.data.length < pageSize) break;
+                fromIdx += pageSize;
+            }
 
             if (error || !data || data.length === 0) {
                 detailSelect.innerHTML = '<option value="">Няма активен план в момента</option>';

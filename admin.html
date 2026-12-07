@@ -102,6 +102,12 @@
                 <span id="adminPlanningSubBadge"
                   style="display: none; background: #ef4444; color: white; border-radius: 10px; padding: 1px 7px; font-size: 0.78rem; font-weight: 800;">0</span>
               </button>
+              <button type="button" class="admin-dropdown-item" onclick="openAdminSpotAuditModal()"
+                style="font-weight: 800; color: #9333ea; display: flex; justify-content: space-between; align-items: center;">
+                <span>🔎 Експресни Ревизии (Spot Audits)</span>
+                <span id="adminSpotAuditSubBadge"
+                  style="display: none; background: #ef4444; color: white; border-radius: 10px; padding: 1px 7px; font-size: 0.78rem; font-weight: 800;">0</span>
+              </button>
               <button type="button" class="admin-dropdown-item" onclick="openMaterialOrdersModal()"
                 style="font-weight: 800; color: #0284c7; display: flex; justify-content: space-between; align-items: center;">
                 <span>🛒 Поръчки на Материали &amp; Доставки</span>
@@ -177,12 +183,12 @@
                 <span id="adminCalSubBadge"
                   style="display: none; margin-left: auto; background: #ef4444; color: white; border-radius: 10px; padding: 1px 7px; font-size: 0.78rem; font-weight: 800;">0</span>
               </button>
-              <button type="button" class="admin-dropdown-item" onclick="openNotificationDialog()">📢 Изпрати Известие
+              <button type="button" class="admin-dropdown-item viewer-hide" onclick="openNotificationDialog()">📢 Изпрати Известие
                 до Цеха</button>
-              <button type="button" class="admin-dropdown-item" onclick="testAmciPushNotification()"
+              <button type="button" class="admin-dropdown-item viewer-hide" onclick="testAmciPushNotification()"
                 style="font-weight: 800; color: #0284c7;">🔔 Тествай Известие към Телефона</button>
-              <div class="admin-dropdown-divider"></div>
-              <button type="button" class="admin-dropdown-item" onclick="window.forceReloadTerminals()"
+              <div class="admin-dropdown-divider viewer-hide"></div>
+              <button type="button" class="admin-dropdown-item viewer-hide" onclick="window.forceReloadTerminals()"
                 style="color: #dc2626; font-weight: 700;" title="Принудително рестартира всички таблети в цеха">🔄
                 Синхронизирай Терминалите</button>
               <div class="admin-dropdown-divider"></div>

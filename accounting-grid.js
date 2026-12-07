@@ -875,15 +875,26 @@
 
             addItem('➕ Вмъкни ред отгоре', () => {
                 this.sourceData.splice(rowIdx, 0, this._createEmptyRowObject());
+                if (this.hiddenRowSet && this.hiddenRowSet.size > 0) {
+                    const nextHidden = new Set();
+                    this.hiddenRowSet.forEach(idx => nextHidden.add(idx >= rowIdx ? idx + 1 : idx));
+                    this.hiddenRowSet = nextHidden;
+                }
                 this.selection = { startRow: rowIdx, startCol: colIdx, endRow: rowIdx, endCol: colIdx };
                 this.render();
                 if (this.afterChange) this.afterChange([[rowIdx, null, null, null]], 'insertRow');
             });
             addItem('➕ Вмъкни ред отдолу', () => {
-                this.sourceData.splice(rowIdx + 1, 0, this._createEmptyRowObject());
-                this.selection = { startRow: rowIdx + 1, startCol: colIdx, endRow: rowIdx + 1, endCol: colIdx };
+                const insAt = rowIdx + 1;
+                this.sourceData.splice(insAt, 0, this._createEmptyRowObject());
+                if (this.hiddenRowSet && this.hiddenRowSet.size > 0) {
+                    const nextHidden = new Set();
+                    this.hiddenRowSet.forEach(idx => nextHidden.add(idx >= insAt ? idx + 1 : idx));
+                    this.hiddenRowSet = nextHidden;
+                }
+                this.selection = { startRow: insAt, startCol: colIdx, endRow: insAt, endCol: colIdx };
                 this.render();
-                if (this.afterChange) this.afterChange([[rowIdx + 1, null, null, null]], 'insertRow');
+                if (this.afterChange) this.afterChange([[insAt, null, null, null]], 'insertRow');
             });
             addItem('🗑️ Изтрий ред(ове)', () => {
                 const sel = this._getNormalizedSelection();
@@ -891,6 +902,14 @@
                 const r2 = sel ? sel.r2 : rowIdx;
                 const count = Math.max(1, r2 - r1 + 1);
                 this.sourceData.splice(r1, count);
+                if (this.hiddenRowSet && this.hiddenRowSet.size > 0) {
+                    const nextHidden = new Set();
+                    this.hiddenRowSet.forEach(idx => {
+                        if (idx < r1) nextHidden.add(idx);
+                        else if (idx > r2) nextHidden.add(idx - count);
+                    });
+                    this.hiddenRowSet = nextHidden;
+                }
                 this._ensureSpareRows();
                 this.selection = null;
                 this.render();
@@ -1009,6 +1028,12 @@
             if (!col) return;
             this._commitActiveEdit(true);
             this.selection = null;
+            const hiddenObjs = new Set();
+            if (this.hiddenRowSet && this.hiddenRowSet.size > 0) {
+                this.hiddenRowSet.forEach(idx => {
+                    if (this.sourceData[idx]) hiddenObjs.add(this.sourceData[idx]);
+                });
+            }
             const nonEmpty = [];
             const empty = [];
             this.sourceData.forEach(r => {
@@ -1028,6 +1053,13 @@
                     : String(vb).localeCompare(String(va), 'bg');
             });
             this.sourceData = nonEmpty.concat(empty);
+            if (hiddenObjs.size > 0) {
+                const nextHidden = new Set();
+                this.sourceData.forEach((r, idx) => {
+                    if (hiddenObjs.has(r)) nextHidden.add(idx);
+                });
+                this.hiddenRowSet = nextHidden;
+            }
             this._ensureSpareRows();
             this.render();
         }

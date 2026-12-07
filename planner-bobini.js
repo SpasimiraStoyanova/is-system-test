@@ -220,6 +220,9 @@ async function initialFetch() {
             if(!staticCache.routesByDetail[code]) staticCache.routesByDetail[code] = [];
             staticCache.routesByDetail[code].push(r);
         });
+        Object.keys(staticCache.routesByDetail).forEach(code => {
+            staticCache.routesByDetail[code].sort((a, b) => (parseInt(a['№ Операция'], 10) || 0) - (parseInt(b['№ Операция'], 10) || 0));
+        });
 
         let bomDataSorted = staticCache.bomData.sort((a, b) => String(a['ID Компонент']).localeCompare(String(b['ID Компонент'])));
         bomDataSorted.forEach(b => {
@@ -325,6 +328,16 @@ async function loadData() {
         
         globalState.targetItems = Object.values(filteredTargetNodes);
         globalState.targetItems.sort((a,b) => a.detailName.localeCompare(b.detailName));
+
+        const completedMap = {};
+        (window.completedPlannerTargets || []).forEach(ct => {
+            const key = ct.detailName + '___' + ct.operationName;
+            if (!filteredTargetNodes[key] && !completedMap[key]) {
+                completedMap[key] = { ...ct };
+            }
+        });
+        globalState.completedTargetItems = Object.values(completedMap);
+        globalState.completedTargetItems.sort((a,b) => a.detailName.localeCompare(b.detailName));
         
         await reconcileScheduleSurplus();
 
@@ -786,7 +799,14 @@ function renderMonthlyOverview() {
 
     let tableRowsHtml = '';
 
-    globalState.targetItems.forEach(item => {
+    const overviewItemsMap = {};
+    [...(globalState.targetItems || []), ...(globalState.completedTargetItems || [])].forEach(it => {
+        const k = it.detailName + '___' + it.operationName;
+        if (!overviewItemsMap[k]) overviewItemsMap[k] = it;
+    });
+    const overviewItems = Object.values(overviewItemsMap).sort((a, b) => a.detailName.localeCompare(b.detailName));
+
+    overviewItems.forEach(item => {
         // item.planQty is already the remaining shortage (t.totalNeed), and item.totalDone is already completed
         let remaining = Math.max(0, item.planQty || 0);
         let grossPlan = remaining + (item.totalDone || 0);
@@ -1934,12 +1954,15 @@ async function reconcileScheduleSurplus() {
         let idsToDelete = [];
         let updates = []; // { id, newQty }
 
-        // Process each target item
-        globalState.targetItems.forEach(item => {
+        // Process each target item (active + completed so surplus quotas on finished tasks get cleaned up)
+        const reconcileItemsMap = {};
+        [...(globalState.targetItems || []), ...(globalState.completedTargetItems || [])].forEach(it => {
+            const k = it.detailName + '___' + it.operationName;
+            if (!reconcileItemsMap[k]) reconcileItemsMap[k] = it;
+        });
+        Object.values(reconcileItemsMap).forEach(item => {
             // item.planQty is ALREADY the remaining shortage (t.totalNeed) net of otcheti/physicalStock
             let planQty = item.planQty || 0;
-            if (planQty <= 0) return;
-
             let remainingNeeded = Math.max(0, planQty);
 
             // Filter all quotas in this month for this detail (excluding OFF)
@@ -2114,6 +2137,7 @@ async function clearMonth() {
 }
 
 async function generateTerminalTasks(client) {
+  window.completedPlannerTargets = [];
   try {
       const [plansData, reportsData, skladData, bufferData, invData] = await Promise.all([
           fetchAllRows('plan', '*', q => q.in('Статус', ['Активен'])),
@@ -2339,7 +2363,26 @@ async function generateTerminalTasks(client) {
           let currentPlanScrapTarget = planScrapBom[code] || 0;
           let currentBufferTarget = bufferPureBom[code] || 0;
           
-          if (currentPlanPureTarget <= 0 && currentPlanScrapTarget <= 0 && currentBufferTarget <= 0) return;
+          if (currentPlanPureTarget <= 0 && currentPlanScrapTarget <= 0 && currentBufferTarget <= 0) {
+              if ((planOriginalBom[code] || 0) > 0) {
+                  let doneRoutes = globalRoutesByDetail[code] || [];
+                  doneRoutes.forEach(rt => {
+                      let opN = String(rt['Име на операция'] || '').trim();
+                      let opL = opN.toLowerCase();
+                      if (opL.includes('бобиньорки') || (opL.includes('ротор') && (opL.includes('навиване') || opL.includes('спояване')))) {
+                          window.completedPlannerTargets.push({
+                              detailName: String(rt['Код на детайла']).trim(),
+                              operationName: opN,
+                              planQty: 0,
+                              totalDone: planOriginalBom[code] || 0,
+                              isBlocked: false,
+                              availableQty: 0
+                          });
+                      }
+                  });
+              }
+              return;
+          }
           
           let routes = globalRoutesByDetail[code] || [];
           
@@ -2432,6 +2475,7 @@ async function generateTerminalTasks(client) {
                               }
                           });
                           
+                          if (minSets < maxAllowed) maxAllowed = minSets;
                           if (rawMinSets < displayMaxAllowed) displayMaxAllowed = rawMinSets;
                           if (maxAllowed < totalShortage) {
                               if (!blockingReasons.includes(`Липсващи компоненти`)) blockingReasons.push(`Липсващи компоненти`);
@@ -2531,6 +2575,19 @@ async function generateTerminalTasks(client) {
                           pushTask(pureShortage, '_blue', pNameForCardBase, false, planOriginalBom[code] || 0);
                           pushTask(scrapShortage, '_scrap', pNameForCardBase, true, 0);
                           pushTask(bufferShortage, '_green', "БУФЕРИ", false, bufferOriginalBom[code] || 0);
+                      }
+                  } else if ((planOriginalBom[code] || 0) > 0) {
+                      let opN = String(route['Име на операция'] || '').trim();
+                      let opL = opN.toLowerCase();
+                      if (opL.includes('бобиньорки') || (opL.includes('ротор') && (opL.includes('навиване') || opL.includes('спояване')))) {
+                          window.completedPlannerTargets.push({
+                              detailName: String(route['Код на детайла']).trim(),
+                              operationName: opN,
+                              planQty: 0,
+                              totalDone: planOriginalBom[code] || 0,
+                              isBlocked: false,
+                              availableQty: 0
+                          });
                       }
                   }
 

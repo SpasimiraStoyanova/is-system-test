@@ -599,9 +599,9 @@ function renderNavAuthArea(user) {
         : '';
     navAuth.innerHTML = `
         ${viewerBadgeHtml}
-        <div style="display: flex; align-items: center; gap: 8px; font-size: 0.82rem; background: #ffffff; border: 1px solid #e2e8f0; padding: 4px 10px; border-radius: 9999px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);" title="Влезли сте като: ${displayName} (${userEmail})">
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 0.82rem; background: #ffffff; border: 1px solid #e2e8f0; padding: 4px 10px; border-radius: 9999px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);" title="Влезли сте като: ${escapeHtml(displayName)} (${escapeHtml(userEmail)})">
             <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: ${window.isViewerMode() ? '#8b5cf6' : '#22c55e'};" title="Активна защитена сесия"></span>
-            <span style="font-weight: 700; color: #334155; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${displayName}</span>
+            <span style="font-weight: 700; color: #334155; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(displayName)}</span>
         </div>
         <button type="button" onclick="promptChangeAdminPassword()" class="btn-admin-pass-change" title="Смяна на паролата за вход в системата">
             <span>🔑</span> <span>Смени парола</span>
@@ -832,6 +832,8 @@ function initializeApp() {
     });
     buildNavbar(); loadCurrentTableData(); runInvisibleAutoCheckout(); loadFormDatalists();
     if (typeof window.initAdminRealtimeWatcher === 'function') window.initAdminRealtimeWatcher();
+    if (typeof window.initMaterialOrders === 'function') window.initMaterialOrders();
+    if (typeof window.initToolingRequests === 'function') window.initToolingRequests();
     if (typeof checkNewTerminalMaintenanceLogs === 'function') checkNewTerminalMaintenanceLogs();
 }
 
@@ -1526,7 +1528,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                     } else if (!pPlanId || pPlanId === 'null') {
                         if (pCode === code || pCode === name) {
                             if (p['Дата']) {
-                                let d = new Date(p['Дата']);
+                                let d = new Date(normalizeUtcIsoString(p['Дата']));
                                 let repYear = d.getFullYear();
                                 let repMonthIdx = d.getMonth();
                                 if (planYear === 0 || repYear === planYear) {
@@ -1639,43 +1641,50 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
             rows = await computeSkladData();
         } else if (currentTab === 'chekiraniya') {
             // 📍 Автоматична синхронизация на успешни проверки от location_ping_requests, ако липсват в chekiraniya
-            try {
-                const { data: successfulPings } = await client.from('location_ping_requests')
-                    .select('*')
-                    .eq('status', 'SUCCESS');
+            if (typeof window.isViewerMode !== 'function' || !window.isViewerMode()) {
+                try {
+                    const pingRes = await window.fetchAllAdminRows(
+                        'location_ping_requests',
+                        '*',
+                        q => q.eq('status', 'SUCCESS'),
+                        { column: 'created_at', ascending: false }
+                    );
+                    const successfulPings = (pingRes && pingRes.data) ? pingRes.data : [];
 
-                if (successfulPings && successfulPings.length > 0) {
-                    const toInsert = [];
-                    successfulPings.forEach(sp => {
-                        const pingTime = sp.responded_at || sp.created_at;
-                        const pingEmail = (sp.worker_email || '').toLowerCase().trim();
-                        const exists = rows.some(r =>
-                            r['Действие'] === 'Проверка локация' &&
-                            (r['Имейл'] || '').toLowerCase().trim() === pingEmail &&
-                            Math.abs(new Date(r['Време']).getTime() - new Date(pingTime).getTime()) < 120000
-                        );
-                        if (!exists) {
-                            const coords = (sp.result_lat && sp.result_lng) ? `${sp.result_lat},${sp.result_lng}` : 'Няма GPS';
-                            toInsert.push({
-                                "Имейл": sp.worker_email,
-                                "Действие": "Проверка локация",
-                                "Време": pingTime,
-                                "Локация": coords,
-                                "Бележка": sp.result_note || (sp.result_distance !== null ? `В обекта (~${sp.result_distance}м)` : 'В обекта')
-                            });
-                        }
-                    });
+                    if (successfulPings.length > 0) {
+                        const toInsert = [];
+                        successfulPings.forEach(sp => {
+                            const pingTime = sp.responded_at || sp.created_at;
+                            const pingEmail = (sp.worker_email || '').toLowerCase().trim();
+                            const pingMs = new Date(normalizeUtcIsoString(pingTime)).getTime();
+                            const exists = rows.some(r =>
+                                r['Действие'] === 'Проверка локация' &&
+                                (r['Имейл'] || '').toLowerCase().trim() === pingEmail &&
+                                Math.abs(new Date(normalizeUtcIsoString(r['Време'])).getTime() - pingMs) < 120000
+                            );
+                            if (!exists) {
+                                const coords = (sp.result_lat && sp.result_lng) ? `${sp.result_lat},${sp.result_lng}` : 'Няма GPS';
+                                toInsert.push({
+                                    "Имейл": sp.worker_email,
+                                    "Действие": "Проверка локация",
+                                    "Време": pingTime,
+                                    "Локация": coords,
+                                    "Бележка": sp.result_note || (sp.result_distance !== null ? `В обекта (~${sp.result_distance}м)` : 'В обекта')
+                                });
+                            }
+                        });
 
-                    if (toInsert.length > 0) {
-                        const { data: insertedRows } = await client.from('chekiraniya').insert(toInsert).select();
-                        if (insertedRows && insertedRows.length > 0) {
-                            rows = [...insertedRows, ...rows];
-                            rows.sort((a, b) => new Date(b['Време']) - new Date(a['Време']));
+                        if (toInsert.length > 0) {
+                            const { data: insertedRows } = await client.from('chekiraniya').insert(toInsert).select();
+                            if (insertedRows && insertedRows.length > 0) {
+                                rows = [...insertedRows, ...rows];
+                                rows.sort((a, b) => new Date(normalizeUtcIsoString(b['Време'])) - new Date(normalizeUtcIsoString(a['Време'])));
+                            }
                         }
                     }
+                } catch (syncErr) {
+                    console.warn('Sync location pings error:', syncErr);
                 }
-            } catch (syncErr) {
-                console.warn('Sync location pings error:', syncErr);
             }
 
             const { data: persData } = await client.from('personal').select('Имейл, Име');
@@ -1799,7 +1808,7 @@ function renderDynamicTable(itemsToRender = null) {
             headerRow.appendChild(th);
         });
 
-        if (!config.readOnlyTab) {
+        if (!config.readOnlyTab || currentTab === 'sklad_inventory' || currentTab === 'equipment_protocols') {
             const thActions = document.createElement('th'); thActions.innerText = 'Действие'; thActions.style.textAlign = 'center';
             headerRow.appendChild(thActions);
         }
@@ -1822,7 +1831,9 @@ let adminRowIndexMap = new Map();
 
 function getVisibleAdminColSpan(config) {
     const visibleFields = config.fields.filter(f => !f.hideOnAdd && !f.hideInTable && !isPersonalFinanceFieldHidden(f)).length;
-    return visibleFields + (config.readOnlyTab ? 0 : 2);
+    const checkCol = config.readOnlyTab ? 0 : 1;
+    const actionCol = (!config.readOnlyTab || currentTab === 'sklad_inventory' || currentTab === 'equipment_protocols') ? 1 : 0;
+    return visibleFields + checkCol + actionCol;
 }
 
 function renderMoreAdminTableRows(chunkSize = ADMIN_TABLE_PAGE_SIZE) {
@@ -1877,7 +1888,7 @@ function renderMoreAdminTableRows(chunkSize = ADMIN_TABLE_PAGE_SIZE) {
 function buildDynamicTableRow(item, trueIndex, config) {
     const row = document.createElement('tr');
     if (currentTab === 'chekiraniya') {
-        let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(item['Време']); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
+        let isLate = false; if (item['Действие'] === 'Влизане' && item['Време']) { let d = new Date(normalizeUtcIsoString(item['Време'])); if (d.getHours() > 8 || (d.getHours() === 8 && d.getMinutes() > 0)) isLate = true; }
         const noteUpper = String(item['Бележка'] || '').toUpperCase();
         const locLower = String(item['Локация'] || '').toLowerCase();
         const isLocIssue = noteUpper.includes('ИЗВЪН ОБЕКТА') || noteUpper.includes('ЛИПСВА') || noteUpper.includes('GPS') || noteUpper.includes('ОБХВАТ') || noteUpper.includes('ГРЕШКА ЛОКАЦИЯ') || noteUpper.includes('НЕПРАВИЛНО ЧЕКИРАНЕ') || locLower.includes('отказан') || locLower.includes('обхват') || locLower.includes('таймаут');
@@ -2009,7 +2020,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
             if (val === 'Завършен') sStyle = 'background:#dcfce7; color:#15803d; border:1px solid #bbf7d0;';
             else if (val && val.includes('Опакован')) sStyle = 'background:#fef3c7; color:#b45309; border:1px solid #fde68a;';
             else if (val && val.includes('Изпратен')) sStyle = 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;';
-            td.innerHTML = `<span style="${sStyle} padding:4px 10px; border-radius:20px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${val}</span>`;
+            td.innerHTML = `<span style="${sStyle} padding:4px 10px; border-radius:20px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${escapeHtml(val)}</span>`;
             row.appendChild(td); return;
         }
 
@@ -2065,13 +2076,13 @@ function buildDynamicTableRow(item, trueIndex, config) {
             else if (val === 'Проверка локация') td.innerHTML = `<span style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">📍 ${val}</span>`;
             else td.innerText = val; row.appendChild(td); return;
         }
-        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = val.replace(/\s/g, ''); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
-        if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${val}</b>`; row.appendChild(td); return; }
-        if (typeof val === 'string' && val.startsWith('http')) { td.innerHTML = `<a href="${val}" target="_blank" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
+        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = encodeURIComponent(val.replace(/\s/g, '')); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
+        if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${escapeHtml(val)}</b>`; row.appendChild(td); return; }
+        if (typeof val === 'string' && /^https?:\/\//i.test(val.trim())) { td.innerHTML = `<a href="${escapeHtml(val.trim())}" target="_blank" rel="noopener noreferrer" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
         if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
-            let safeVal = String(val).replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let safeVal = String(val).replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
             let encVal = encodeURIComponent(String(val));
-            td.innerHTML = `<button data-part="${encVal}" onclick="if(typeof openResolverTreeFromBtn==='function'){openResolverTreeFromBtn(this)}else{openResolverTree('${safeVal}')}" style="background:none; border:none; color:#2563eb; font-weight:900; text-decoration:underline; cursor:pointer; font-size:1em; padding:0; text-align:left;" title="🔍 Виж къде се влага или рецепта на материала">${val}</button>`;
+            td.innerHTML = `<button data-part="${encVal}" onclick="if(typeof openResolverTreeFromBtn==='function'){openResolverTreeFromBtn(this)}else{openResolverTree('${safeVal}')}" style="background:none; border:none; color:#2563eb; font-weight:900; text-decoration:underline; cursor:pointer; font-size:1em; padding:0; text-align:left;" title="🔍 Виж къде се влага или рецепта на материала">${escapeHtml(val)}</button>`;
             if (item['__packaged_info']) td.innerHTML += item['__packaged_info'];
             row.appendChild(td); return;
         }
@@ -2124,7 +2135,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
                 stStyle = 'background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca;';
                 stIcon = '🗑️';
             }
-            td.innerHTML = `<span style="${stStyle} padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${stIcon} ${val}</span>`;
+            td.innerHTML = `<span style="${stStyle} padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:4px;">${stIcon} ${escapeHtml(val)}</span>`;
             row.appendChild(td); return;
         }
         if (currentTab === 'equipment_protocols' && f.name === 'signed_at') {
@@ -2173,7 +2184,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
         }
         row.appendChild(td);
     });
-    if (!config.readOnlyTab) {
+    if (!config.readOnlyTab || currentTab === 'sklad_inventory' || currentTab === 'equipment_protocols') {
         const tdActions = document.createElement('td'); tdActions.style.textAlign = 'center';
         let extraActionBtns = '';
         if (currentTab === 'sklad_inventory') {
@@ -2183,15 +2194,15 @@ function buildDynamicTableRow(item, trueIndex, config) {
                 `;
         }
         if (currentTab === 'sklad') {
-            let safeCode = String(item['ID Детайл'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let safeCode = String(item['ID Детайл'] || '').replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
             extraActionBtns = `
                     <button type="button" class="action-btn" onclick="openCreateMaterialOrderModal('${safeCode}')" title="🛒 Поръчай материал (бърза поръчка &amp; бланка)" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-right:4px; font-weight:bold;">🛒</button>
                     <button type="button" class="action-btn" onclick="openMaterialDossier('${safeCode}')" title="📜 Картон на материала (История на движенията)" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; margin-right:4px;">📜</button>
                 `;
         }
         if (currentTab === 'factory_tools') {
-            let safeCode = String(item['tool_code'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-            let safeName = String(item['tool_name'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let safeCode = String(item['tool_code'] || '').replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let safeName = String(item['tool_name'] || '').replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
             extraActionBtns = `
                     <button type="button" class="action-btn" onclick="openToolCalibrationModal(${item.id || 'null'}, '${safeCode}', '${safeName}')" title="📏 Ново замерване с еталони / Проверка" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; margin-right:4px; font-weight:bold;">📏</button>
                     <button type="button" class="action-btn" onclick="openToolCalibrationHistoryModal('${safeCode}', '${safeName}')" title="📋 Метрологичен дневник / История на замерванията" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px; font-weight:bold;">📋</button>
@@ -2808,16 +2819,23 @@ async function computeSkladData() {
         window.fetchAllAdminRows('otcheti', '"ID Детайл", "Количество", "Операция"', q => q.ilike('Операция', '%Опаковане%').eq('Статус', 'Отчетено'))
     ]);
 
-    let bufferMap = {};
-    let bufferScrapMap = {};
-    let bufferOpMap = {};
+    let bufferEntriesMap = {};
+    let bufferEntriesList = [];
     if (bufferRes.data) {
         bufferRes.data.forEach(b => {
             let code = String(b['ID Детайл']).trim().toLowerCase();
-            bufferMap[code] = parseFloat(b['Буфер']) || 0;
-            bufferScrapMap[code] = parseFloat(b['% Брак']) || 0;
-            bufferOpMap[code] = String(b['Операция'] || '').trim();
+            let opRaw = String(b['Операция'] || '').trim();
+            let opKey = opRaw ? opRaw.toLowerCase() : 'готов продукт';
+            let entry = {
+                code,
+                buf: parseFloat(b['Буфер']) || 0,
+                scrap: parseFloat(b['% Брак']) || 0,
+                opRaw: opRaw || 'Готов продукт',
+                opKey
+            };
+            bufferEntriesMap[code + '||' + opKey] = entry;
         });
+        bufferEntriesList = Object.values(bufferEntriesMap);
     }
 
     let nomNameMap = {};
@@ -2878,14 +2896,13 @@ async function computeSkladData() {
     (invRes.data || []).forEach(item => {
         let code = String(item['ID Детайл']).trim().toLowerCase();
         let qty = parseFloat(item['Количество']) || 0;
-        let buf = bufferMap[code] || 0;
-        let scrap = bufferScrapMap[code] || 0;
-        let targetOpRaw = bufferOpMap[code] || '';
-        let targetOpKey = targetOpRaw ? targetOpRaw.toLowerCase() : 'готов продукт';
-
         let opKey = String(item['Операция'] || '').trim().toLowerCase();
+        let matchedBuf = bufferEntriesMap[code + '||' + opKey] || null;
+        let buf = matchedBuf ? matchedBuf.buf : 0;
+        let scrap = matchedBuf ? matchedBuf.scrap : 0;
+
         let isGpItem = (opKey === 'готов продукт');
-        let isBufferRow = (opKey === targetOpKey);
+        let isBufferRow = Boolean(matchedBuf);
 
         let opName = item['Операция'] || '';
 
@@ -2934,12 +2951,12 @@ async function computeSkladData() {
         }
     });
 
-    Object.keys(bufferMap).forEach(code => {
-        let buf = bufferMap[code];
-        let scrap = bufferScrapMap[code] || 0;
-        let targetOpRaw = bufferOpMap[code] || '';
-        let targetOpKey = targetOpRaw ? targetOpRaw.toLowerCase() : 'готов продукт';
-        let targetOpDisplay = targetOpRaw || 'Готов продукт';
+    bufferEntriesList.forEach(be => {
+        let code = be.code;
+        let buf = be.buf;
+        let scrap = be.scrap || 0;
+        let targetOpKey = be.opKey;
+        let targetOpDisplay = be.opRaw || 'Готов продукт';
 
         let shouldShowEmpty = buf > 0 || (scrap > 0 && scrap !== 20);
 
@@ -3048,7 +3065,8 @@ async function saveForm(e) {
                             "Оператор": `СИСТЕМА (Корекция наличност) — ${adminActor}`,
                             "Дата": new Date().toISOString()
                         };
-                        await client.from('otcheti').insert([otchetiPayload]);
+                        const { error: otchErr } = await client.from('otcheti').insert([otchetiPayload]);
+                        if (otchErr) throw otchErr;
                     }
 
                     if (defectsQty > 0) {
@@ -3061,7 +3079,8 @@ async function saveForm(e) {
                             "Оператор": `СИСТЕМА (Корекция наличност - Брак) — ${adminActor}`,
                             "Дата": new Date().toISOString()
                         };
-                        await client.from('otcheti').insert([brakPayload]);
+                        const { error: brakErr } = await client.from('otcheti').insert([brakPayload]);
+                        if (brakErr) throw brakErr;
                     }
                 }
 
@@ -3148,7 +3167,8 @@ async function saveForm(e) {
                         "Оператор": `СИСТЕМА (Корекция наличност) — ${getAdminDisplayName()}`,
                         "Дата": new Date().toISOString()
                     };
-                    await client.from('otcheti').insert([otchetiPayload]);
+                    const { error: otchEditErr } = await client.from('otcheti').insert([otchetiPayload]);
+                    if (otchEditErr) throw otchEditErr;
                 }
 
 
@@ -3296,16 +3316,16 @@ async function saveForm(e) {
                 }
 
                 Swal.fire({ title: 'Изписване от склад...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-                let otchetiPayload = { "ID План": null, "ID Детайл": detailID, "Операция": selectedOp, "Количество": -qtyToDeduct, "Статус": "Отчетено", "Оператор": `СИСТЕМА (Експедиция) — ${getAdminDisplayName()}`, "Дата": new Date().toISOString() };
+                const shipPlanIdVal = (isEditMode && globalRows[editingIndex] && globalRows[editingIndex].id !== undefined) ? String(globalRows[editingIndex].id) : null;
+                let otchetiPayload = { "ID План": shipPlanIdVal, "ID Детайл": detailID, "Операция": selectedOp, "Количество": -qtyToDeduct, "Статус": "Отчетено", "Оператор": `СИСТЕМА (Експедиция) — ${getAdminDisplayName()}`, "Дата": new Date().toISOString() };
                 const { error: otchetiErr } = await client.from('otcheti').insert([otchetiPayload]);
                 if (otchetiErr) throw otchetiErr;
 
                 // Маркираме опакованите кашони за този план като 'Изпратено', за да не се приспадат двойно като 'Запазени'
-                if (isEditMode && globalRows[editingIndex] && globalRows[editingIndex].id !== undefined) {
-                    const shipPlanId = String(globalRows[editingIndex].id);
+                if (shipPlanIdVal) {
                     const { error: updPackErr } = await client.from('otcheti')
                         .update({ 'Статус': 'Изпратено' })
-                        .eq('ID План', shipPlanId)
+                        .eq('ID План', shipPlanIdVal)
                         .ilike('Операция', '%Опаковане%')
                         .eq('Статус', 'Отчетено');
                     if (updPackErr) console.warn('Грешка при актуализиране на Опаковане при експедиция:', updPackErr);
@@ -3321,13 +3341,15 @@ async function saveForm(e) {
 
                 // fetch current from sklad
                 const { data: skData, error: skErr } = await client.from('sklad').select('Доставено, Остатък').eq('ID Детайл', itemCode);
-                if (!skErr && skData && skData.length > 0) {
+                if (skErr) throw skErr;
+                if (skData && skData.length > 0) {
                     let currentDostaveno = parseFloat(skData[0]['Доставено']) || 0;
                     let currentOstatuk = parseFloat(skData[0]['Остатък']) || 0;
-                    await client.from('sklad').update({
+                    const { error: updSkErr } = await client.from('sklad').update({
                         'Доставено': currentDostaveno + qty,
                         'Остатък': currentOstatuk + qty
                     }).eq('ID Детайл', itemCode);
+                    if (updSkErr) throw updSkErr;
                 }
             }
         }
@@ -3396,7 +3418,7 @@ async function saveForm(e) {
                 let body = encodeURIComponent(`Здравейте,\n\nБихме искали да поръчаме следната позиция:\nМатериал: ${materialName}\nКоличество: ${orderQty} бр.\n\nМоля да потвърдите получаването на поръчката и очаквано време за доставка.\n\nПоздрави,`);
 
                 // Вместо mailto, директно отваряме Gmail (понеже видях, че ползвате Gmail)
-                let gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${recipient}&su=${subject}&body=${body}`;
+                let gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(recipient)}&su=${subject}&body=${body}`;
                 // Отваряме в нов, по-малък прозорец (popup), за да не изгубите админ панела
                 window.open(gmailUrl, 'GmailPopup', 'width=800,height=600,left=200,top=100,scrollbars=yes');
             }
@@ -3551,7 +3573,19 @@ window.openLogisticsModal = async function () {
 
     if (needsPackFetch && rows && rows.length > 0) {
         try {
-            const packRes = await window.fetchAllAdminRows('otcheti', '*', q => q.ilike('Операция', 'Опаковане - Кашон №%').in('Статус', ['Отчетено', 'Изпратено']));
+            const [packRes, nomRes] = await Promise.all([
+                window.fetchAllAdminRows('otcheti', '*', q => q.ilike('Операция', 'Опаковане - Кашон №%').in('Статус', ['Отчетено', 'Изпратено'])),
+                window.fetchAllAdminRows('Номенклатура', '"ID Детайл", "Вътрешно име"')
+            ]);
+            const nomByInternal = {};
+            if (!nomRes.error && nomRes.data) {
+                nomRes.data.forEach(n => {
+                    const internal = String(n['Вътрешно име'] || '').trim().toUpperCase();
+                    const detId = String(n['ID Детайл'] || '').trim().toUpperCase();
+                    if (internal && detId) nomByInternal[internal] = detId;
+                    if (detId) nomByInternal[detId] = detId;
+                });
+            }
             if (!packRes.error && packRes.data) {
                 const packMap = {};
                 packRes.data.forEach(p => {
@@ -3562,9 +3596,11 @@ window.openLogisticsModal = async function () {
                 });
                 rows.forEach(r => {
                     if (r['__total_packed'] === undefined) {
-                        let code = String(r['ID Детайл'] || r['Вътрешно име'] || '').trim().toUpperCase();
-                        let key = String(r.id).trim() + '_' + code;
-                        r['__total_packed'] = packMap[key] || 0;
+                        let rawCode = String(r['ID Детайл'] || r['Вътрешно име'] || '').trim().toUpperCase();
+                        let mappedCode = nomByInternal[rawCode] || rawCode;
+                        let key = String(r.id).trim() + '_' + mappedCode;
+                        let fallbackKey = String(r.id).trim() + '_' + rawCode;
+                        r['__total_packed'] = packMap[key] || packMap[fallbackKey] || 0;
                     }
                 });
             }
@@ -3621,7 +3657,7 @@ window.openLogisticsModal = async function () {
                     </div>
                     <div style="display:flex; flex-direction:column; gap:8px;">
                         <button type="button" class="btn-primary" data-month="${encMonth}" data-year="${encYear}" onclick="window.open('packing-list.html?month=' + this.dataset.month + '&year=' + this.dataset.year, '_blank')" style="background:#0ea5e9; min-width:200px;">📄 Печат Пакинг Лист</button>
-                        <button type="button" class="btn-primary" ${shipDisabled ? 'disabled title="Всички завършени детайли трябва да са 100% опаковани!"' : ''} data-month="${encMonth}" data-year="${encYear}" onclick="window.massLogisticsAction(decodeURIComponent(this.dataset.month), decodeURIComponent(this.dataset.year))" style="background:#f59e0b; min-width:200px;${shipDisabled ? ' opacity:0.5; cursor:not-allowed;' : ''}">🚚 Изпрати План ${safeMonth}/${safeYear}</button>
+                        <button type="button" class="btn-primary ${typeof window.isViewerMode === 'function' && window.isViewerMode() ? 'viewer-hide' : ''}" ${shipDisabled ? 'disabled title="Всички завършени детайли трябва да са 100% опаковани!"' : ''} data-month="${encMonth}" data-year="${encYear}" onclick="window.massLogisticsAction(decodeURIComponent(this.dataset.month), decodeURIComponent(this.dataset.year))" style="background:#f59e0b; min-width:200px;${shipDisabled ? ' opacity:0.5; cursor:not-allowed;' : ''}${typeof window.isViewerMode === 'function' && window.isViewerMode() ? ' display:none;' : ''}">🚚 Изпрати План ${safeMonth}/${safeYear}</button>
                     </div>
                 </div>
             </div>`;
@@ -3632,6 +3668,9 @@ window.openLogisticsModal = async function () {
 };
 
 window.massLogisticsAction = async function (month, year) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const res = await Swal.fire({ title: 'Сигурни ли сте?', text: `Искате ли да изпратите (експедирате) всички завършени детайли за Месец ${month} / ${year}? Това ще извади наличностите им от склада!`, icon: 'warning', showCancelButton: true, confirmButtonText: 'Да, изпрати', cancelButtonText: 'Отказ' });
     if (!res.isConfirmed) return;
 
@@ -3702,7 +3741,8 @@ window.massLogisticsAction = async function (month, year) {
             await checkAndGenerateArchive(month, parseInt(year));
         }
 
-        loadCurrentTableData();
+        if (typeof window.invalidateAdminCache === 'function') window.invalidateAdminCache();
+        loadCurrentTableData(true);
     } catch (err) {
         Swal.fire('Грешка', err.message, 'error');
     }
@@ -3723,14 +3763,31 @@ window.openMrpModal = async function () {
     try {
         Swal.fire({ title: 'Анализ на нуждите...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-        const [{ data: plans, error: planErr }, { data: bomList, error: bomErr }, { data: skladList, error: skladErr }] = await Promise.all([
+        const [{ data: plans, error: planErr }, { data: bomList, error: bomErr }, { data: skladList, error: skladErr }, { data: nomList, error: nomErr }] = await Promise.all([
             window.fetchAllAdminRows('plan', '*', q => q.eq('Статус', 'Активен')),
             window.fetchAllAdminRows('bom', '*'),
-            window.fetchAllAdminRows('sklad', '*')
+            window.fetchAllAdminRows('sklad', '*'),
+            window.fetchAllAdminRows('Номенклатура', '"ID Детайл", "Вътрешно име", "ID Родител", "Разходна норма"')
         ]);
         if (planErr) throw planErr;
         if (bomErr) throw bomErr;
         if (skladErr) throw skladErr;
+        if (nomErr) throw nomErr;
+
+        const nomInternalToId = {};
+        const nomParentMap = {};
+        (nomList || []).forEach(n => {
+            const detId = String(n['ID Детайл'] || '').trim();
+            const internal = String(n['Вътрешно име'] || '').trim().toLowerCase();
+            if (internal && detId) nomInternalToId[internal] = detId;
+            if (detId) nomInternalToId[detId.toLowerCase()] = detId;
+            if (detId && n['ID Родител']) {
+                nomParentMap[detId.toLowerCase()] = {
+                    child: String(n['ID Родител']).trim().toLowerCase(),
+                    qty: parseFloat(n['Разходна норма']) || 1
+                };
+            }
+        });
 
         const bomMap = {};
         bomList.forEach(b => {
@@ -3752,7 +3809,8 @@ window.openMrpModal = async function () {
 
         function explode(itemId, qty, visited = new Set()) {
             if (!itemId) return;
-            let key = itemId.trim().toLowerCase();
+            let rawKey = itemId.trim().toLowerCase();
+            let key = (nomInternalToId[rawKey] || itemId).trim().toLowerCase();
             if (visited.has(key)) {
                 console.warn('Cyclic BOM detected in MRP for item:', key);
                 return;
@@ -3763,6 +3821,10 @@ window.openMrpModal = async function () {
                 bomMap[key].forEach(childNode => {
                     explode(childNode.child, qty * childNode.qty, nextVisited);
                 });
+            } else if (nomParentMap[key] && !skladMap[key]) {
+                const nextVisited = new Set(visited);
+                nextVisited.add(key);
+                explode(nomParentMap[key].child, qty * nomParentMap[key].qty, nextVisited);
             } else {
                 if (!totalDemands[key]) totalDemands[key] = 0;
                 totalDemands[key] += qty;
@@ -3929,8 +3991,8 @@ function formatAuditLogDetails(log) {
 
     // 1. Склад
     if (['inventory', 'inventory_gp', 'inventory_wip'].includes(tName)) {
-        let det = newData['ID Детайл'] || oldData['ID Детайл'] || 'Детайл';
-        let op = newData['Операция'] || oldData['Операция'] || '';
+        let det = escapeHtml(newData['ID Детайл'] || oldData['ID Детайл'] || 'Детайл');
+        let op = escapeHtml(newData['Операция'] || oldData['Операция'] || '');
         let opBadge = op ? `<span style="background:#e0f2fe; color:#0369a1; padding:2px 7px; border-radius:4px; font-size:0.85em; font-weight:700; margin-left:6px;">${op}</span>` : '';
         let oldQty = parseFloat(oldData['Количество'] !== undefined && oldData['Количество'] !== null ? oldData['Количество'] : (oldData['Общо'] || 0));
         let newQty = parseFloat(newData['Количество'] !== undefined && newData['Количество'] !== null ? newData['Количество'] : (newData['Общо'] || 0));
@@ -3950,12 +4012,12 @@ function formatAuditLogDetails(log) {
 
     // 2. Маршрутни карти
     if (tName === 'marshruti') {
-        let code = newData['Код на детайла'] || oldData['Код на детайла'] || 'Детайл';
-        let opNum = newData['№ Операция'] || oldData['№ Операция'] || '';
-        let opName = newData['Име на операция'] || oldData['Име на операция'] || '';
+        let code = escapeHtml(newData['Код на детайла'] || oldData['Код на детайла'] || 'Детайл');
+        let opNum = escapeHtml(newData['№ Операция'] || oldData['№ Операция'] || '');
+        let opName = escapeHtml(newData['Име на операция'] || oldData['Име на операция'] || '');
         let header = `🔄 <b>Маршрут за:</b> <b>${code}</b> ${opNum ? `(Оп. ${opNum}: ${opName})` : ''}`;
         if (action === 'INSERT') {
-            return `${header} ➔ Създадена нова операция на машина: <b>${newData['Машина'] || 'Без машина'}</b>`;
+            return `${header} ➔ Създадена нова операция на машина: <b>${escapeHtml(newData['Машина'] || 'Без машина')}</b>`;
         }
         if (action === 'DELETE') {
             return `🗑️ <b>Изтрита операция от маршрут:</b> <b>${code}</b> (Оп. ${opNum})`;
@@ -3965,7 +4027,7 @@ function formatAuditLogDetails(log) {
             let ov = String(oldData[k] === null || oldData[k] === undefined ? '' : oldData[k]).trim();
             let nv = String(newData[k] === null || newData[k] === undefined ? '' : newData[k]).trim();
             if (ov !== nv) {
-                changes.push(`<b>${k}:</b> <span style="text-decoration:line-through; color:#ef4444;">${ov || 'няма'}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${nv || 'няма'}</span>`);
+                changes.push(`<b>${escapeHtml(k)}:</b> <span style="text-decoration:line-through; color:#ef4444;">${escapeHtml(ov) || 'няма'}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${escapeHtml(nv) || 'няма'}</span>`);
             }
         }
         return `${header}<br><div style="margin-top:4px; font-size:0.9em; color:#334155;">${changes.length > 0 ? changes.join(' | ') : '<span style="color:#94a3b8;">Няма съществена промяна</span>'}</div>`;
@@ -3973,12 +4035,12 @@ function formatAuditLogDetails(log) {
 
     // 3. План
     if (tName === 'plan') {
-        let name = newData['Вътрешно име'] || oldData['Вътрешно име'] || newData['ID Детайл'] || oldData['ID Детайл'] || 'Детайл';
-        let month = newData['Месец'] || oldData['Месец'] || '';
-        let year = newData['Година'] || oldData['Година'] || '';
+        let name = escapeHtml(newData['Вътрешно име'] || oldData['Вътрешно име'] || newData['ID Детайл'] || oldData['ID Детайл'] || 'Детайл');
+        let month = escapeHtml(newData['Месец'] || oldData['Месец'] || '');
+        let year = escapeHtml(newData['Година'] || oldData['Година'] || '');
         let header = `📅 <b>План (${month} ${year}):</b> <b>${name}</b>`;
         if (action === 'INSERT') {
-            return `${header} ➔ Заложен за производство: <b style="color:#16a34a;">${newData['Целево количество'] || 0} бр.</b> (Статус: ${newData['Статус'] || 'Активен'})`;
+            return `${header} ➔ Заложен за производство: <b style="color:#16a34a;">${escapeHtml(newData['Целево количество'] || 0)} бр.</b> (Статус: ${escapeHtml(newData['Статус'] || 'Активен')})`;
         }
         if (action === 'DELETE') {
             return `🗑️ <b>Премахнат от плана:</b> <b>${name}</b> (${month} ${year})`;
@@ -3988,7 +4050,7 @@ function formatAuditLogDetails(log) {
             let ov = String(oldData[k] === null || oldData[k] === undefined ? '' : oldData[k]).trim();
             let nv = String(newData[k] === null || newData[k] === undefined ? '' : newData[k]).trim();
             if (ov !== nv) {
-                changes.push(`<b>${k}:</b> <span style="text-decoration:line-through; color:#ef4444;">${ov}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${nv}</span>`);
+                changes.push(`<b>${escapeHtml(k)}:</b> <span style="text-decoration:line-through; color:#ef4444;">${escapeHtml(ov)}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${escapeHtml(nv)}</span>`);
             }
         }
         return `${header}<br><div style="margin-top:4px; font-size:0.9em; color:#334155;">${changes.join(' | ')}</div>`;
@@ -3996,16 +4058,16 @@ function formatAuditLogDetails(log) {
 
     // 4. Склад Материали
     if (tName === 'sklad') {
-        let mat = newData['ID Детайл'] || oldData['ID Детайл'] || 'Материал';
+        let mat = escapeHtml(newData['ID Детайл'] || oldData['ID Детайл'] || 'Материал');
         let header = `📦 <b>Материал:</b> <b>${mat}</b>`;
-        if (action === 'INSERT') return `${header} ➔ Добавен нов материал с наличност: <b>${newData['Начална наличност'] || 0}</b>`;
+        if (action === 'INSERT') return `${header} ➔ Добавен нов материал с наличност: <b>${escapeHtml(newData['Начална наличност'] || 0)}</b>`;
         if (action === 'DELETE') return `🗑️ <b>Изтрит материал:</b> <b>${mat}</b>`;
         let changes = [];
         for (let k in newData) {
             let ov = String(oldData[k] === null || oldData[k] === undefined ? '' : oldData[k]).trim();
             let nv = String(newData[k] === null || newData[k] === undefined ? '' : newData[k]).trim();
             if (ov !== nv) {
-                changes.push(`<b>${k}:</b> <span style="text-decoration:line-through; color:#ef4444;">${ov}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${nv}</span>`);
+                changes.push(`<b>${escapeHtml(k)}:</b> <span style="text-decoration:line-through; color:#ef4444;">${escapeHtml(ov)}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${escapeHtml(nv)}</span>`);
             }
         }
         return `${header}<br><div style="margin-top:4px; font-size:0.9em; color:#334155;">${changes.join(' | ')}</div>`;
@@ -4018,11 +4080,11 @@ function formatAuditLogDetails(log) {
         }
     }
     if (tName === 'personal') {
-        let workerTitle = newData['Име'] || oldData['Име'] || newData['Имейл'] || oldData['Имейл'] || 'Служител';
-        let workerEmail = newData['Имейл'] || oldData['Имейл'] || '';
+        let workerTitle = escapeHtml(newData['Име'] || oldData['Име'] || newData['Имейл'] || oldData['Имейл'] || 'Служител');
+        let workerEmail = escapeHtml(newData['Имейл'] || oldData['Имейл'] || '');
         let header = `👤 <b>Служител:</b> <b>${workerTitle}</b>${workerEmail && workerEmail !== workerTitle ? ` <span style="color:#64748b; font-size:0.88em;">(${workerEmail})</span>` : ''}`;
         if (action === 'INSERT') {
-            return `${header} ➔ Добавен в персонал (Статус: <b>${newData['Статус'] || 'Активен'}</b>)`;
+            return `${header} ➔ Добавен в персонал (Статус: <b>${escapeHtml(newData['Статус'] || 'Активен')}</b>)`;
         }
         if (action === 'DELETE') {
             return `🗑️ <b>Изтрит служител:</b> <b>${workerTitle}</b>`;
@@ -4036,9 +4098,9 @@ function formatAuditLogDetails(log) {
                 if (k === 'password') {
                     changes.push(nv ? `<b>Парола / ПИН:</b> <span style="color:#4338ca; font-weight:bold;">•••• (зададена / променена)</span>` : `<b>Парола / ПИН:</b> <span style="color:#dc2626; font-weight:bold;">премахната</span>`);
                 } else if ((k === 'Ниво' || k === 'Базов бонус' || k === 'Основна заплата') && !window.isFinanceUnlocked()) {
-                    changes.push(`<b>${k}:</b> <span style="color:#64748b; font-weight:bold;">🔒 Скрито</span>`);
+                    changes.push(`<b>${escapeHtml(k)}:</b> <span style="color:#64748b; font-weight:bold;">🔒 Скрито</span>`);
                 } else {
-                    changes.push(`<b>${k}:</b> <span style="text-decoration:line-through; color:#ef4444;">${ov || 'няма'}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${nv || 'няма'}</span>`);
+                    changes.push(`<b>${escapeHtml(k)}:</b> <span style="text-decoration:line-through; color:#ef4444;">${escapeHtml(ov) || 'няма'}</span> ➔ <span style="color:#16a34a; font-weight:bold;">${escapeHtml(nv) || 'няма'}</span>`);
                 }
             }
         }
@@ -4046,13 +4108,13 @@ function formatAuditLogDetails(log) {
     }
 
     // 6. Общ случай
-    let idStr = newData['ID Детайл'] || newData['Вътрешно име'] || newData['Име'] || newData['Материал'] || newData['item'] || newData['id'] || '';
+    let idStr = escapeHtml(newData['ID Детайл'] || newData['Вътрешно име'] || newData['Име'] || newData['Материал'] || newData['item'] || newData['id'] || '');
     let header = idStr ? `<div style="font-weight:bold; color:#1e293b; margin-bottom:3px;">🔑 Запис: <b>${idStr}</b></div>` : '';
     if (action === 'INSERT' || action === 'DELIVERY_RECEIVE' || action === 'DELIVERY_RECEIPT' || action === 'MONTHLY_MATERIAL_ORDER_20TH' || action === 'MONTHLY_MATERIAL_BATCH_ORDER_20TH') {
         let fields = [];
         for (let k in newData) {
             if (k !== 'id' && k !== 'created_at' && !ignoredMetaKeys.has(k) && newData[k] !== null && String(newData[k]).trim() !== '') {
-                fields.push(`<b>${k}:</b> ${newData[k]}`);
+                fields.push(`<b>${escapeHtml(k)}:</b> ${escapeHtml(newData[k])}`);
             }
         }
         return `${header}<div style="color:#166534; font-size:0.9em;">${fields.join(', ')}</div>`;
@@ -4066,7 +4128,7 @@ function formatAuditLogDetails(log) {
         let ov = String(oldData[k] === null || oldData[k] === undefined ? '' : oldData[k]).trim();
         let nv = String(newData[k] === null || newData[k] === undefined ? '' : newData[k]).trim();
         if (ov !== nv) {
-            changes.push(`<b>${k}:</b> <span style="text-decoration:line-through; color:#ef4444;">${ov || 'няма'}</span> ➔ <span style="color:#16a34a;">${nv || 'няма'}</span>`);
+            changes.push(`<b>${escapeHtml(k)}:</b> <span style="text-decoration:line-through; color:#ef4444;">${escapeHtml(ov) || 'няма'}</span> ➔ <span style="color:#16a34a;">${escapeHtml(nv) || 'няма'}</span>`);
         }
     }
     return `${header}<div style="font-size:0.9em; color:#334155;">${changes.length > 0 ? changes.join(' | ') : '<span style="color:#94a3b8;">Няма съществена промяна в полетата</span>'}</div>`;
@@ -4096,7 +4158,7 @@ async function fetchAuditLogs() {
             let [auditRes, otchetiRes, recentOtchetiRes] = await Promise.all([
                 window.fetchAllAdminRows('audit_logs', '*', auditFilter, { column: 'changed_at', ascending: false }),
                 isTraceabilityMode ? client.from('otcheti').select('*').ilike('ID Детайл', `%${searchTerm}%`).order('Дата', { ascending: false }).limit(300) : Promise.resolve({ data: [], error: null }),
-                isTraceabilityMode ? window.fetchAllAdminRows('otcheti', '"ID Детайл", Дата', null, { column: 'Дата', ascending: false }) : Promise.resolve({ data: [], error: null })
+                isTraceabilityMode ? client.from('otcheti').select('"ID Детайл", Дата').order('Дата', { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null })
             ]);
 
             if (auditRes.error) throw auditRes.error;
@@ -4124,16 +4186,16 @@ async function fetchAuditLogs() {
 
             let combined = [];
             (otchetiRes.data || []).forEach(o => {
-                combined.push({ type: 'otchet', time: new Date(o['Дата']), data: o });
+                combined.push({ type: 'otchet', time: new Date(normalizeUtcIsoString(o['Дата'])), data: o });
             });
             filteredAudit.forEach(a => {
-                combined.push({ type: 'audit', time: new Date(a.changed_at), data: a });
+                combined.push({ type: 'audit', time: new Date(normalizeUtcIsoString(a.changed_at)), data: a });
             });
 
             combined.sort((a, b) => b.time - a.time);
 
             if (combined.length === 0) {
-                container.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b;">Няма намерена история за "' + searchTerm + '".</div>';
+                container.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b;">Няма намерена история за "' + escapeHtml(searchTerm) + '".</div>';
                 return;
             }
 
@@ -4151,7 +4213,7 @@ async function fetchAuditLogs() {
                         <td style="padding:10px; border:1px solid #e2e8f0;">${actorBadge}</td>
                         <td style="padding:10px; border:1px solid #e2e8f0;"><span style="background:#dbeafe; color:#1e40af; padding:3px 8px; border-radius:12px; font-weight:bold; font-size:0.8em;">ОТЧЕТЕНО</span></td>
                         <td style="padding:10px; border:1px solid #e2e8f0;">
-                            Отчетен <b>${o['ID Детайл']}</b> от <b>${o['Оператор']}</b> (Оп: ${o['Операция']}) ➡️ <span style="color:#16a34a; font-weight:bold;">+${o['Количество']} бр.</span>
+                            Отчетен <b>${escapeHtml(o['ID Детайл'])}</b> от <b>${escapeHtml(o['Оператор'])}</b> (Оп: ${escapeHtml(o['Операция'])}) ➡️ <span style="color:#16a34a; font-weight:bold;">+${escapeHtml(o['Количество'])} бр.</span>
                         </td>
                     </tr>`;
                 } else {
@@ -4167,8 +4229,8 @@ async function fetchAuditLogs() {
                         let detailsHtml = '';
                         let oldQty = parseFloat(oldData['Количество'] || oldData['Общо']) || 0;
                         let newQty = parseFloat(newData['Количество'] || newData['Общо']) || 0;
-                        let detailId = newData['ID Детайл'] || oldData['ID Детайл'] || 'Неизвестен детайл';
-                        let opName = newData['Операция'] || oldData['Операция'] || '';
+                        let detailId = escapeHtml(newData['ID Детайл'] || oldData['ID Детайл'] || 'Неизвестен детайл');
+                        let opName = escapeHtml(newData['Операция'] || oldData['Операция'] || '');
                         let opHtml = opName ? ` <span style="font-size:0.9em; color:#64748b;">(Оп: ${opName})</span>` : '';
 
                         if (log.action_type === 'INSERT') oldQty = 0;
@@ -4180,7 +4242,7 @@ async function fetchAuditLogs() {
                         if (diff < 0 && recentOtchetiRes && recentOtchetiRes.data) {
                             let parentMatch = recentOtchetiRes.data.find(ro => Math.abs(new Date(ro['Дата']) - item.time) < 3000);
                             if (parentMatch) {
-                                detailsHtml += `<br><span style="color:#d97706; font-size:0.9em;">🔗 Вероятно вложено в отчет: <b>${parentMatch['ID Детайл']}</b></span>`;
+                                detailsHtml += `<br><span style="color:#d97706; font-size:0.9em;">🔗 Вероятно вложено в отчет: <b>${escapeHtml(parentMatch['ID Детайл'])}</b></span>`;
                             }
                         }
 
@@ -4202,7 +4264,7 @@ async function fetchAuditLogs() {
                         html += `<tr>
                             <td style="padding:10px; border:1px solid #e2e8f0; color:#475569;">${dateStr}</td>
                             <td style="padding:10px; border:1px solid #e2e8f0;">${actorBadge}</td>
-                            <td style="padding:10px; border:1px solid #e2e8f0; text-align:center;">${actionBadge}<br><span style="font-size:0.85em; color:#64748b;">${log.table_name}</span></td>
+                            <td style="padding:10px; border:1px solid #e2e8f0; text-align:center;">${actionBadge}<br><span style="font-size:0.85em; color:#64748b;">${escapeHtml(log.table_name)}</span></td>
                             <td style="padding:10px; border:1px solid #e2e8f0;">${detailsHtml}</td>
                         </tr>`;
                     }
@@ -4253,7 +4315,7 @@ async function fetchAuditLogs() {
             html += `<tr>
                 <td style="padding:10px; border:1px solid #e2e8f0; color:#475569;">${dateStr}</td>
                 <td style="padding:10px; border:1px solid #e2e8f0;">${actorBadge}</td>
-                <td style="padding:10px; border:1px solid #e2e8f0; font-weight:bold; color:#1e293b;">${log.table_name}</td>
+                <td style="padding:10px; border:1px solid #e2e8f0; font-weight:bold; color:#1e293b;">${escapeHtml(log.table_name)}</td>
                 <td style="padding:10px; border:1px solid #e2e8f0; text-align:center;">${actionBadge}</td>
                 <td style="padding:10px; border:1px solid #e2e8f0; font-family:monospace; word-break:break-word;">${detailsHtml}</td>
             </tr>`;
@@ -4358,7 +4420,7 @@ window.openMaterialDossier = async function (materialCode) {
 
     Swal.fire({
         title: 'Зареждане на картон...',
-        html: `Справка за <b>${cleanCode}</b>`,
+        html: `Справка за <b>${escapeHtml(cleanCode)}</b>`,
         allowOutsideClick: false,
         didOpen: () => Swal.showLoading()
     });
@@ -4419,10 +4481,10 @@ window.openMaterialDossier = async function (materialCode) {
 
         let kpiHtml = '';
         let historySectionHtml = '';
-        let modalTitle = `📜 Картон на материала: ${cleanCode}`;
+        let modalTitle = `📜 Картон на материала: ${escapeHtml(cleanCode)}`;
 
         if (isManufacturedPart) {
-            modalTitle = `📜 Картон на детайл / полуфабрикат: ${cleanCode}`;
+            modalTitle = `📜 Картон на детайл / полуфабрикат: ${escapeHtml(cleanCode)}`;
             const parentCodes = whereUsed.map(w => w.code);
             const fetchSafeByList = async (table, col, list, orderCol = null, limitN = 400) => {
                 if (!list || list.length === 0) return { data: [] };
@@ -4444,8 +4506,8 @@ window.openMaterialDossier = async function (materialCode) {
                 return { data: resArr.flatMap(r => (r && r.data) ? r.data : []) };
             };
             const [selfOtchRes, parentOtchRes, parentRoutesRes] = await Promise.all([
-                client.from('otcheti').select('*').ilike('ID Детайл', cleanCode).order('Дата', { ascending: false }).limit(200),
-                fetchSafeByList('otcheti', 'ID Детайл', parentCodes, 'Дата', 400),
+                window.fetchAllAdminRows('otcheti', '*', q => q.ilike('ID Детайл', cleanCode), { column: 'Дата', ascending: false }),
+                fetchSafeByList('otcheti', 'ID Детайл', parentCodes, 'Дата', 1000),
                 fetchSafeByList('marshruti', 'Код на детайла', parentCodes, null, 1000)
             ]);
 
@@ -4620,8 +4682,8 @@ window.openMaterialDossier = async function (materialCode) {
                                     ${shownEvents.map(ev => `
                                         <tr style="border-bottom:1px solid #f8fafc;">
                                             <td style="padding:4px 6px; color:#475569; white-space:nowrap;">${ev.dStr}</td>
-                                            <td style="padding:4px 6px; font-weight:700; color:#1e293b;">${ev.label} <span style="font-weight:500; color:#64748b;">(${ev.op})</span></td>
-                                            <td style="padding:4px 6px; color:#475569;">${ev.who}</td>
+                                            <td style="padding:4px 6px; font-weight:700; color:#1e293b;">${escapeHtml(ev.label)} <span style="font-weight:500; color:#64748b;">(${escapeHtml(ev.op)})</span></td>
+                                            <td style="padding:4px 6px; color:#475569;">${escapeHtml(ev.who)}</td>
                                             <td style="padding:4px 6px; text-align:right; font-weight:800; color:${ev.color}; white-space:nowrap;">${ev.qtyTxt}</td>
                                         </tr>
                                     `).join('')}
@@ -4684,8 +4746,8 @@ window.openMaterialDossier = async function (materialCode) {
                 const dateStr = p['Дата на приемане'] || p['Дата на поръчка'] || '—';
                 return `
                                             <tr style="border-bottom:1px solid #f8fafc;">
-                                                <td style="padding:4px 6px; color:#475569;">${dateStr}</td>
-                                                <td style="padding:4px 6px; font-weight:600; color:#1e293b;">${p['Доставчик'] || '—'}</td>
+                                                <td style="padding:4px 6px; color:#475569;">${escapeHtml(dateStr)}</td>
+                                                <td style="padding:4px 6px; font-weight:600; color:#1e293b;">${escapeHtml(p['Доставчик'] || '—')}</td>
                                                 <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#15803d;">${p['Количество']} бр.</td>
                                                 <td style="padding:4px 6px; text-align:center;">
                                                     <span style="background:${isReceived ? '#dcfce7' : '#fef3c7'}; color:${isReceived ? '#15803d' : '#b45309'}; padding:2px 6px; border-radius:10px; font-size:0.85em; font-weight:800;">
@@ -4725,7 +4787,7 @@ window.openMaterialDossier = async function (materialCode) {
                                 <tbody>
                                     ${whereUsed.map(w => `
                                         <tr style="border-bottom:1px solid #f8fafc;">
-                                            <td style="padding:4px 6px; font-weight:700; color:#1e293b;">${w.code}</td>
+                                            <td style="padding:4px 6px; font-weight:700; color:#1e293b;">${escapeHtml(w.code)}</td>
                                             <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#4338ca;">${w.norm} ${w.unit}</td>
                                             <td style="padding:4px 6px; text-align:right; font-size:0.8em; color:#64748b;">${w.source}</td>
                                         </tr>

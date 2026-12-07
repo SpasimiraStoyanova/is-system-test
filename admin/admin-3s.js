@@ -44,7 +44,9 @@ async function loadAll3sData() {
             client.from('audit_3s_auditors').select('*').order('id', { ascending: true }),
             client.from('audit_3s_templates').select('*').eq('is_active', true).order('order_index', { ascending: true }).order('id', { ascending: true }),
             client.from('audit_3s_areas').select('*').eq('is_active', true).order('id', { ascending: true }),
-            client.from('audit_3s_logs').select('*').order('created_at', { ascending: false }).limit(200),
+            typeof window.fetchAllAdminRows === 'function'
+                ? window.fetchAllAdminRows('audit_3s_logs', '*', null, { column: 'created_at', ascending: false })
+                : client.from('audit_3s_logs').select('*').order('created_at', { ascending: false }).limit(1000),
             client.from('audit_3s_workers').select('*').eq('is_active', true).order('id', { ascending: true }),
             client.from('personal').select('Име, Имейл, Длъжност, Статус').eq('Статус', 'Активен')
         ]);
@@ -731,7 +733,7 @@ function render3sLogsSubTab() {
                                 </td>
                                 <td style="padding:10px 12px; text-align:center;">
                                     ${log.photo_url ? `
-                                        <button type="button" onclick="preview3sPhoto('${escapeHtml(log.photo_url)}')" style="background:transparent; border:none; cursor:pointer; font-size:1.3em;" title="Виж снимката">
+                                        <button type="button" data-photo="${escapeHtml(log.photo_url)}" onclick="preview3sPhoto(this.dataset.photo)" style="background:transparent; border:none; cursor:pointer; font-size:1.3em;" title="Виж снимката">
                                             📷
                                         </button>
                                     ` : '<span style="color:#cbd5e1;">--</span>'}

@@ -31,7 +31,9 @@ function parseToolingLocalNoon(dateStr) {
 
 async function fetchAllToolingRows(tableName, selectCols = '*') {
     if (selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
-        return await window.fetchAllAdminRows(tableName);
+        const { data, error } = await window.fetchAllAdminRows(tableName);
+        if (error) throw error;
+        return data || [];
     }
     const all = [];
     let from = 0;
@@ -65,17 +67,20 @@ document.addEventListener('DOMContentLoaded', () => {
     initToolingRequests();
 });
 
-// Инициализация на заявките за инструментална екипировка
+// Инициализация на заявките за инструментална екипировка (само след успешен админ вход)
 async function initToolingRequests() {
+    if (typeof currentAdminUser === 'undefined' || !currentAdminUser) return;
     await fetchToolingRequests();
     if (toolingReqPollInterval) clearInterval(toolingReqPollInterval);
     toolingReqPollInterval = setInterval(fetchToolingRequests, 15000);
 }
+window.initToolingRequests = initToolingRequests;
 
 // Извличане на заявките от Supabase
 async function fetchToolingRequests() {
     try {
         if (typeof client === 'undefined' || !client) return;
+        if (typeof currentAdminUser !== 'undefined' && !currentAdminUser) return;
 
         const { data, error } = await client
             .from('tooling_requests')

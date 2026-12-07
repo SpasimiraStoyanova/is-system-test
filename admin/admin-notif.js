@@ -9,6 +9,9 @@ function escapeNotifHtml(str) {
 }
 
 async function openNotificationDialog() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const { data } = await client.from('personal').select('Имейл').eq('Статус', 'Активен');
     let emails = [];
     if (data) emails = [...new Set(data.map(i => i['Имейл']?.trim().toLowerCase()).filter(e => e))].sort();
@@ -37,6 +40,9 @@ async function openNotificationDialog() {
 }
 
 async function sendOneSignalNotification(target, title, body) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     Swal.fire({ title: 'Изпращане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
         let safeTitle = encodeURIComponent(title); let safeBody = encodeURIComponent(body);
@@ -82,6 +88,9 @@ async function sendOneSignalNotification(target, title, body) {
 const DEFAULT_AMCI_NOTIF_WEBHOOK = "https://script.google.com/macros/s/AKfycbwdGTqsIF_ZQiSR-j2jkcytHMLBl4F7DUe0Yc5Fp7l1bWpdBwLxnHr88QoGNNDzUcVb/exec";
 
 window.sendAmciPushNotification = async function (title, text) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return false;
+    }
     try {
         const webhookUrl = localStorage.getItem('amci_notif_webhook_url') || DEFAULT_AMCI_NOTIF_WEBHOOK;
         if (!webhookUrl) return false;
@@ -109,6 +118,9 @@ window.sendAmciPushNotification = async function (title, text) {
 
 // Функция за бърз тест от административния панел
 window.testAmciPushNotification = async function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     Swal.fire({
         title: 'Тестване на известието...',
         text: 'Изпращане на тестово известие към телефона ви...',

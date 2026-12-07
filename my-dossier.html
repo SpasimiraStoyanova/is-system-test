@@ -559,10 +559,11 @@
       });
 
       try {
+        const safeEmailIlike = String(email || '').trim().replace(/[\\%_]/g, '\\$&');
         const { data, error } = await portalClient
           .from('personal')
-          .select('id, Имейл, Име, password')
-          .ilike('Имейл', email)
+          .select('id, Имейл, Име, password, Статус')
+          .ilike('Имейл', safeEmailIlike)
           .limit(1);
 
         if (error) throw error;
@@ -573,6 +574,10 @@
         }
 
         const userRow = data[0];
+        if (userRow['Статус'] === 'Блокиран') {
+          Swal.fire('Отказан достъп', 'Достъпът на вашия профил е временно блокиран.', 'error');
+          return;
+        }
         if (!userRow.password) {
           Swal.fire({
             icon: 'info',
@@ -596,7 +601,7 @@
         // Login successful
         currentUser = {
           id: userRow.id,
-          email: userRow['Имейл'],
+          email: String(userRow['Имейл'] || '').trim().toLowerCase(),
           name: userRow['Име'] || userRow['Имейл']
         };
 
@@ -609,11 +614,24 @@
       }
     }
 
-    function checkSavedSession() {
+    async function checkSavedSession() {
       const saved = sessionStorage.getItem('portal_user');
       if (saved) {
         try {
-          currentUser = JSON.parse(saved);
+          const parsed = JSON.parse(saved);
+          if (parsed && parsed.email) {
+            const safeEmailIlike = String(parsed.email || '').trim().replace(/[\\%_]/g, '\\$&');
+            const { data } = await portalClient
+              .from('personal')
+              .select('id, Имейл, Име, Статус')
+              .ilike('Имейл', safeEmailIlike)
+              .limit(1);
+            if (!data || data.length === 0 || data[0]['Статус'] === 'Блокиран') {
+              sessionStorage.removeItem('portal_user');
+              return;
+            }
+          }
+          currentUser = parsed;
           showDashboard();
         } catch (e) {
           sessionStorage.removeItem('portal_user');
@@ -649,15 +667,20 @@
       if (!banner || !currentUser) return;
 
       try {
-        let query = portalClient.from('audit_3s_logs').select('*');
-        if (currentUser.name && currentUser.name !== currentUser.email) {
-          query = query.in('target_name', [currentUser.name, currentUser.email]);
-        } else {
-          query = query.eq('target_name', currentUser.email);
-        }
-
-        const { data, error } = await query.order('created_at', { ascending: false }).limit(20);
+        const normTarget = (v) => String(v || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+        const userNameNorm = normTarget(currentUser.name);
+        const userEmailNorm = normTarget(currentUser.email);
+        const { data: rawAudits, error } = await portalClient
+          .from('audit_3s_logs')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200);
         if (error) throw error;
+
+        const data = (rawAudits || []).filter(a => {
+          const t = normTarget(a.target_name);
+          return t && (t === userNameNorm || t === userEmailNorm);
+        }).slice(0, 20);
 
         if (data && data.length > 0) {
           user3sAudits = data;
@@ -804,7 +827,8 @@
       listDiv.innerHTML = '<div style="text-align: center; padding: 40px; color: #64748b;"><span style="font-size: 1.6em;">⏳</span> Зареждане на вашите документи...</div>';
 
       try {
-        const { data, error } = await portalClient.storage.from('dosieta').list(currentUser.email);
+        const folderEmail = String(currentUser.email || '').trim().toLowerCase();
+        const { data, error } = await portalClient.storage.from('dosieta').list(folderEmail);
         if (error) throw error;
 
         allUserDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
@@ -868,7 +892,8 @@
         const cat = parsed.catInfo;
         const sizeStr = file.metadata && file.metadata.size ? formatFileSize(file.metadata.size) : '';
         const dateStr = file.created_at ? new Date(file.created_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(currentUser.email)}/${encodeURIComponent(file.name)}`;
+        const folderEmail = String(currentUser.email || '').trim().toLowerCase();
+        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(folderEmail)}/${encodeURIComponent(file.name)}`;
 
         html += `
           <div class="doc-card">

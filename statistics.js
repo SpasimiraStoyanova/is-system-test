@@ -557,7 +557,8 @@ function renderCurrentView() {
         let msg = currentSearchQuery 
             ? `Няма намерени отчитания за детайл "${escapeHtml(currentSearchQuery)}".`
             : `Няма намерени отчитания за избрания период.`;
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:30px; color:#94a3b8; font-style:italic;">${msg}</td></tr>`;
+        const emptyColspan = (currentViewMode === 'operator') ? 6 : 5;
+        tbody.innerHTML = `<tr><td colspan="${emptyColspan}" style="text-align:center; padding:30px; color:#94a3b8; font-style:italic;">${msg}</td></tr>`;
     }
 
     for(let key in aggregatedStats) {
@@ -710,7 +711,8 @@ function renderTimeline(timelineData) {
     }
     
     let hours = diffMs / (1000 * 60 * 60);
-    container.style.minWidth = `max(100%, ${Math.floor(hours * 150)}px)`;
+    const computedPx = Math.min(12000, Math.max(0, Math.floor(hours * 150)));
+    container.style.minWidth = `max(100%, ${computedPx}px)`;
     
     var options = {
         backgroundColor: '#1e293b',
@@ -721,7 +723,7 @@ function renderTimeline(timelineData) {
         hAxis: {
             minValue: minDate,
             maxValue: maxDate,
-            format: 'HH:mm'
+            format: hours > 36 ? 'dd.MM HH:mm' : 'HH:mm'
         },
         tooltip: { isHtml: true },
         height: chartHeight

@@ -202,7 +202,8 @@ async function loadTasks(isSilent = false) {
             let groupKey = planId; 
             
             if (nomRes.data) {
-                let translated = nomRes.data.find(n => String(n['Вътрешно име']).trim() === rootItem);
+                const rootLower = rootItem.toLowerCase();
+                let translated = nomRes.data.find(n => String(n['Вътрешно име'] || '').trim().toLowerCase() === rootLower);
                 if (translated && translated['ID Детайл']) rootItem = String(translated['ID Детайл']).trim();
             }
             rootItem = rootItem.toLowerCase();
@@ -227,10 +228,29 @@ async function loadTasks(isSilent = false) {
         let unboxedMap = {};
         let boxedCartons = {};
 
+        const parsePackDate = (raw) => {
+            if (!raw) return new Date(NaN);
+            if (typeof window.parseSafeUtcDate === 'function') return window.parseSafeUtcDate(raw);
+            let s = String(raw).trim();
+            if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T');
+            if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) s += 'Z';
+            return new Date(s);
+        };
+
         let sortedReports = (reportsRes.data || []).map(r => {
-            r._ts = new Date(r['Време Старт'] || r['Дата']).getTime();
+            r._ts = parsePackDate(r['Време Старт'] || r['Дата']).getTime() || 0;
             return r;
         }).sort((a,b) => a._ts - b._ts);
+
+        const monthYearToPlanIds = {};
+        Object.keys(planPeriods).forEach(pid => {
+            const mp = planPeriods[pid];
+            if (mp && mp.month && mp.year) {
+                const key = `${mp.month} ${mp.year}`.trim().toLowerCase();
+                if (!monthYearToPlanIds[key]) monthYearToPlanIds[key] = [];
+                monthYearToPlanIds[key].push(pid);
+            }
+        });
 
         sortedReports.forEach(r => {
             if (r['Статус'] !== 'Отчетено') return;
@@ -242,13 +262,19 @@ async function loadTasks(isSilent = false) {
 
             if (op.startsWith('опаковане')) {
                 let pIdParts = rawPId ? rawPId.split(',').map(s => s.trim()).filter(Boolean) : [];
+                if (rawPId && monthYearToPlanIds[rawPId.toLowerCase()]) {
+                    pIdParts = monthYearToPlanIds[rawPId.toLowerCase()];
+                }
                 let belongsToActivePlan = pIdParts.some(p => activePlanIds.has(p));
 
                 // Броим опакованите количества САМО за активните/завършени/опаковани (неизпратени) планове
                 if (!belongsToActivePlan) return;
 
                 packagedQty[code] = (packagedQty[code] || 0) + qty;
-                if (rawPId) {
+                if (pIdParts.length === 1) {
+                    let planKey = code + '_' + pIdParts[0];
+                    explicitPlanPackagedQty[planKey] = (explicitPlanPackagedQty[planKey] || 0) + qty;
+                } else if (rawPId) {
                     let planKey = code + '_' + rawPId;
                     explicitPlanPackagedQty[planKey] = (explicitPlanPackagedQty[planKey] || 0) + qty;
                 }
@@ -283,19 +309,22 @@ async function loadTasks(isSilent = false) {
                     boxedCartons[boxNum].reports.push(r);
                     let itemKey = code + '___' + rawPId;
                     if (!boxedCartons[boxNum].items[itemKey]) {
+                        const resolvedPlanName = pIdParts.length > 0
+                            ? [...new Set(pIdParts.map(pid => planNames[pid]).filter(Boolean))].join(', ') || ('План ' + rawPId)
+                            : ('План ' + rawPId);
                         boxedCartons[boxNum].items[itemKey] = {
                             code: code,
                             name: code.toUpperCase(),
                             internalName: namesMap[code] || '',
                             plan_id: rawPId,
-                            plan_name: planNames[rawPId] || ('План ' + rawPId),
+                            plan_name: resolvedPlanName,
                             month: matchedPeriod ? matchedPeriod.month : '',
                             year: matchedPeriod ? matchedPeriod.year : '',
                             qty: 0
                         };
                     }
                     boxedCartons[boxNum].items[itemKey].qty += qty;
-                    if (r['Дата'] && new Date(r['Дата']) > new Date(boxedCartons[boxNum].lastDate)) {
+                    if (r['Дата'] && parsePackDate(r['Дата']) > parsePackDate(boxedCartons[boxNum].lastDate)) {
                         boxedCartons[boxNum].lastDate = r['Дата'];
                     }
                 } else {
@@ -321,18 +350,22 @@ async function loadTasks(isSilent = false) {
         // 1. Задачи за опаковане от цеха
         globalTasks = [];
         let taskCounter = 0;
+        let remainingGpPool = {};
+        Object.keys(gpStock).forEach(code => {
+            remainingGpPool[code] = Math.max(0, (gpStock[code] || 0) - (packagedQty[code] || 0));
+        });
 
         Object.keys(planRoots).forEach(groupKey => {
             Object.keys(planRoots[groupKey]).forEach(code => {
                 let targetQty = planRoots[groupKey][code];
-                
-                let totalPackaged = packagedQty[code] || 0;
-                let availableToPack = Math.max(0, (gpStock[code] || 0) - totalPackaged);
-                
+                let availableToPack = Math.max(0, remainingGpPool[code] || 0);
+
                 let explicitPackaged = explicitPlanPackagedQty[code + '_' + planIdMap[groupKey]] || 0;
                 let remainingTarget = Math.max(0, targetQty - explicitPackaged);
-                
+
                 if (availableToPack > 0 && remainingTarget > 0) {
+                    const allocQty = Math.min(availableToPack, remainingTarget);
+                    remainingGpPool[code] = Math.max(0, availableToPack - allocQty);
                     globalTasks.push({
                         id: 'packTask_' + (++taskCounter),
                         plan_id: planIdMap[groupKey],
@@ -354,20 +387,29 @@ async function loadTasks(isSilent = false) {
         updateTabBadges();
 
         // 4. Рендерираме активния изглед
+        const hasOpenSwal = (typeof Swal !== 'undefined' && Swal.isVisible());
+        const isSubmittingPacking = Boolean(window._isPackingSubmitting);
         if (currentPackingTab === 'tasks') {
             let activeEl = document.activeElement;
-            let isUserEditing = isSilent && activeEl && activeEl.tagName === 'INPUT' && activeEl.id && (activeEl.id.startsWith('qty_') || activeEl.id.startsWith('box_'));
-            if (!isUserEditing) {
+            let isFocusedInput = activeEl && activeEl.tagName === 'INPUT' && activeEl.id && (activeEl.id.startsWith('qty_') || activeEl.id.startsWith('box_'));
+            let hasDirtyPackingInputs = Array.from(document.querySelectorAll('input[id^="box_"]')).some(el => String(el.value || '').trim() !== '')
+                || Array.from(document.querySelectorAll('input[id^="qty_"]')).some(el => el.dataset && el.dataset.dirty === '1');
+            if (!isSilent || (!isFocusedInput && !hasOpenSwal && !isSubmittingPacking && !hasDirtyPackingInputs)) {
                 renderTasks(globalTasks);
             }
         } else if (currentPackingTab === 'boxes') {
             let activeEl = document.activeElement;
-            let isUserEditing = isSilent && activeEl && activeEl.tagName === 'INPUT';
-            if (!isUserEditing) {
+            let isFocusedInput = activeEl && activeEl.tagName === 'INPUT';
+            let masterBoxEl = document.getElementById('masterBoxNumber');
+            let hasDirtyBoxInputs = (masterBoxEl && String(masterBoxEl.value || '').trim() !== '')
+                || Array.from(document.querySelectorAll('.assign-qty-input')).some(el => (parseFloat(el.value) || 0) > 0);
+            if (!isSilent || (!isFocusedInput && !hasOpenSwal && !isSubmittingPacking && !hasDirtyBoxInputs)) {
                 renderUnboxedBoxDistribution();
             }
         } else if (currentPackingTab === 'doneBoxes') {
-            renderDoneBoxes();
+            if (!isSilent || (!hasOpenSwal && !isSubmittingPacking)) {
+                renderDoneBoxes();
+            }
         }
 
     } catch (err) { 
@@ -475,7 +517,7 @@ function renderTasks(tasks) {
                             <span>Брой детайли за опаковане: <span style="color:#dc2626;">*</span></span>
                         </label>
                         <div style="display: flex; gap: 6px; align-items: stretch; height: 48px;">
-                            <input type="number" id="qty_${t.id}" min="1" max="${t.available}" value="${maxCanPack}" class="box-input" inputmode="numeric" style="margin-bottom: 0; font-size: 1.25em; height: 48px; flex: 1; padding: 6px 8px; text-align: center;" oninput="updateTaskBtn('${t.id}')">
+                            <input type="number" id="qty_${t.id}" min="1" max="${t.available}" value="${maxCanPack}" class="box-input" inputmode="numeric" style="margin-bottom: 0; font-size: 1.25em; height: 48px; flex: 1; padding: 6px 8px; text-align: center;" oninput="this.dataset.dirty='1'; updateTaskBtn('${t.id}')">
                             <button type="button" onclick="setTaskQtyMax('${t.id}', ${t.available})" style="background: #e2e8f0; border: none; border-radius: 8px; padding: 0 12px; font-weight: 900; color: #334155; cursor: pointer; white-space: nowrap; height: 48px; transition: background 0.2s ease;">
                                 MAX
                             </button>

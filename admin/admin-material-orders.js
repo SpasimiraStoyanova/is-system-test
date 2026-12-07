@@ -22,7 +22,9 @@ function formatMaterialLocalYmd(dateObj = new Date()) {
 
 async function fetchAllMaterialRows(tableName, extraFilter = null) {
     if (!extraFilter && typeof window.fetchAllAdminRows === 'function') {
-        return await window.fetchAllAdminRows(tableName);
+        const { data, error } = await window.fetchAllAdminRows(tableName);
+        if (error) throw error;
+        return data || [];
     }
     const all = [];
     let from = 0;
@@ -49,21 +51,25 @@ document.addEventListener('DOMContentLoaded', () => {
     initMaterialOrders();
 });
 
-// Инициализация на модула за поръчки на материали
+// Инициализация на модула за поръчки на материали (само след успешен админ вход)
 async function initMaterialOrders() {
+    if (typeof currentAdminUser === 'undefined' || !currentAdminUser) return;
     await fetchMaterialOrders();
     await checkMonthlyMaterialDeficits(true);
     if (materialOrdersPollInterval) clearInterval(materialOrdersPollInterval);
     materialOrdersPollInterval = setInterval(async () => {
+        if (typeof currentAdminUser === 'undefined' || !currentAdminUser) return;
         await fetchMaterialOrders();
         await checkMonthlyMaterialDeficits(false);
     }, 20000);
 }
+window.initMaterialOrders = initMaterialOrders;
 
 // Зареждане на поръчките от базата данни
 async function fetchMaterialOrders() {
     try {
         if (typeof client === 'undefined' || !client) return;
+        if (typeof currentAdminUser !== 'undefined' && !currentAdminUser) return;
 
         const { data, error } = await client
             .from('porachki_materiali')
@@ -309,6 +315,9 @@ function renderMaterialOrdersTable() {
 
 // Заприходяване на получена поръчка в склада
 window.receiveMaterialOrder = async function(orderId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const order = globalMaterialOrders.find(o => o.id === orderId);
     if (!order) return;
 
@@ -362,7 +371,7 @@ window.receiveMaterialOrder = async function(orderId) {
     if (confirmedQty) {
         Swal.fire({ title: 'Заприходяване в склада...', didOpen: () => Swal.showLoading() });
         try {
-            const todayStr = new Date().toISOString().split('T')[0];
+            const todayStr = formatMaterialLocalYmd(new Date());
 
             // 1. Обновяваме поръчката в porachki_materiali
             const { error: updOrderErr } = await client
@@ -443,6 +452,9 @@ window.receiveMaterialOrder = async function(orderId) {
 
 // Изтриване на поръчка
 window.deleteMaterialOrder = async function(orderId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const res = await Swal.fire({
         title: 'Изтриване на поръчката?',
         text: 'Записът ще бъде премахнат от дневника.',
@@ -490,6 +502,9 @@ window.reopenMaterialOrderEmail = function(orderId) {
 // ФОРМА ЗА БЪРЗА ПОРЪЧКА НА МАТЕРИАЛ (С ИЗЧИСЛЯВАНЕ НА КУТИИ & GMAIL БЛАНКА)
 // ==============================================================================
 window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recommendedQty = null) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let materialCode = (prefillMaterial || '').trim();
     let currentStock = 0;
     let minStock = 0;
@@ -699,7 +714,7 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
     if (formValues) {
         Swal.fire({ title: 'Записване на поръчката...', didOpen: () => Swal.showLoading() });
         try {
-            const todayStr = new Date().toISOString().split('T')[0];
+            const todayStr = formatMaterialLocalYmd(new Date());
 
             // Запазваме имейла на доставчика в localStorage
             if (formValues.supplier && formValues.email) {
@@ -781,6 +796,7 @@ let monthlyTotalItemsWithMin = 0;
 window.checkMonthlyMaterialDeficits = async function(autoPrompt = false) {
     try {
         if (typeof client === 'undefined' || !client) return [];
+        if (typeof currentAdminUser !== 'undefined' && !currentAdminUser) return [];
 
         // Взимаме всички материали от sklad (с пагинация) и всички чакащи поръчки
         let skladRows = [];
@@ -945,6 +961,8 @@ window.updateMonthlyDeficitBadges = function() {
 
 // 3. Автоматично известие на 20-то число
 function showMonthlyDeficitToast(countNeeded, promptKey) {
+    if (typeof currentAdminUser === 'undefined' || !currentAdminUser) return;
+    if (typeof Swal !== 'undefined' && Swal.isVisible()) return;
     Swal.fire({
         toast: true,
         position: 'top-end',

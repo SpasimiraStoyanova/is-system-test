@@ -96,7 +96,7 @@ let calendarState = {
 };
 
 // Отваряне на главния модален прозорец
-window.openCalendarModal = async function() {
+window.openCalendarModal = async function () {
     let modal = document.getElementById('calendarModalBackdrop');
     if (!modal) {
         initCalendarModalHtml();
@@ -107,7 +107,7 @@ window.openCalendarModal = async function() {
     await reloadAllCalendarData();
 };
 
-window.closeCalendarModal = function() {
+window.closeCalendarModal = function () {
     const modal = document.getElementById('calendarModalBackdrop');
     if (modal) modal.style.display = 'none';
     document.body.style.overflow = 'auto';
@@ -125,21 +125,19 @@ async function reloadAllCalendarData() {
         if (macErr) throw macErr;
         calendarState.machines = macData || [];
 
-        // 2. Зареждане на събития
-        const { data: evData, error: evErr } = await client
-            .from('factory_events')
-            .select('*')
-            .order('event_date', { ascending: true });
-        if (evErr) throw evErr;
-        calendarState.events = evData || [];
+        // 2. Зареждане на събития (с пагинация над 1000 реда)
+        const evRes = (typeof window.fetchAllAdminRows === 'function')
+            ? await window.fetchAllAdminRows('factory_events', '*', null, { column: 'event_date', ascending: true })
+            : await client.from('factory_events').select('*').order('event_date', { ascending: true });
+        if (evRes.error) throw evRes.error;
+        calendarState.events = evRes.data || [];
 
-        // 3. Зареждане на сервизен дневник
-        const { data: logData, error: logErr } = await client
-            .from('factory_maintenance_log')
-            .select('*')
-            .order('completed_date', { ascending: false });
-        if (logErr) throw logErr;
-        calendarState.logs = logData || [];
+        // 3. Зареждане на сервизен дневник (с пагинация над 1000 реда)
+        const logRes = (typeof window.fetchAllAdminRows === 'function')
+            ? await window.fetchAllAdminRows('factory_maintenance_log', '*', null, { column: 'completed_date', ascending: false })
+            : await client.from('factory_maintenance_log').select('*').order('completed_date', { ascending: false });
+        if (logRes.error) throw logRes.error;
+        calendarState.logs = logRes.data || [];
 
         renderCalendarDashboardAlerts();
         renderActiveSubTab();
@@ -158,7 +156,7 @@ function showCalendarLoading(show) {
 }
 
 // Превключване между подтабовете (Календар, Сервизен дневник, Машини)
-window.switchCalendarSubTab = function(subTab) {
+window.switchCalendarSubTab = function (subTab) {
     if (subTab === 'upcoming') {
         calendarState.activeSubTab = 'calendar';
         document.querySelectorAll('.cal-nav-btn').forEach(btn => {
@@ -286,7 +284,7 @@ function renderCalendarDashboardAlerts() {
 // МЕСЕЧЕН КАЛЕНДАР (GRID VIEW)
 // ----------------------------------------------------
 
-window.setCalendarMode = function(mode) {
+window.setCalendarMode = function (mode) {
     calendarState.calMode = mode;
     const btnGrid = document.getElementById('btnCalModeGrid');
     const btnList = document.getElementById('btnCalModeList');
@@ -345,10 +343,10 @@ function renderCalendarListView() {
         return true;
     });
 
-    filteredEvents.sort((a,b) => parseCalendarLocalNoon(a.event_date) - parseCalendarLocalNoon(b.event_date));
+    filteredEvents.sort((a, b) => parseCalendarLocalNoon(a.event_date) - parseCalendarLocalNoon(b.event_date));
 
     const today = new Date();
-    today.setHours(0,0,0,0);
+    today.setHours(0, 0, 0, 0);
 
     if (filteredEvents.length === 0) {
         gridContainer.innerHTML = `
@@ -381,7 +379,7 @@ function renderCalendarListView() {
 
     tableHtml += filteredEvents.map(ev => {
         const evDate = parseCalendarLocalNoon(ev.event_date);
-        evDate.setHours(0,0,0,0);
+        evDate.setHours(0, 0, 0, 0);
         const diffDays = Math.ceil((evDate - today) / (1000 * 60 * 60 * 24));
         let deadlineBadge = '';
         if (diffDays < 0) {
@@ -394,7 +392,7 @@ function renderCalendarListView() {
             deadlineBadge = `<span style="background: #f1f5f9; color: #475569; padding: 3px 8px; border-radius: 6px; font-weight: 600;">след ${diffDays} дни</span>`;
         }
 
-        const recurrenceText = ev.is_recurring 
+        const recurrenceText = ev.is_recurring
             ? `🔄 На всеки ${ev.repeat_interval_value} ${formatUnitBg(ev.repeat_interval_unit)}`
             : 'Еднократно';
 
@@ -438,17 +436,17 @@ function renderCalendarListView() {
 }
 
 
-window.calendarNavPrev = function() {
+window.calendarNavPrev = function () {
     calendarState.currentDate.setMonth(calendarState.currentDate.getMonth() - 1);
     renderCalendarMonthView();
 };
 
-window.calendarNavNext = function() {
+window.calendarNavNext = function () {
     calendarState.currentDate.setMonth(calendarState.currentDate.getMonth() + 1);
     renderCalendarMonthView();
 };
 
-window.calendarNavToday = function() {
+window.calendarNavToday = function () {
     calendarState.currentDate = new Date();
     renderCalendarMonthView();
 };
@@ -577,7 +575,7 @@ function extractAdminMaintPhotoAndNotes(log) {
     return { photoUrl, cleanNotes: rawNotes };
 }
 
-window.previewAdminMaintPhoto = function(url) {
+window.previewAdminMaintPhoto = function (url) {
     if (!url) return;
     Swal.fire({
         imageUrl: url,
@@ -657,7 +655,7 @@ async function insertAdminMaintLogSafe(payload) {
     throw error;
 }
 
-window.onAdminMaintPhotoSelected = async function(inputEl, mode) {
+window.onAdminMaintPhotoSelected = async function (inputEl, mode) {
     const file = inputEl && inputEl.files && inputEl.files[0];
     if (!file) return;
     const prefix = mode === 'comp' ? 'compPhoto' : 'manualLogPhoto';
@@ -683,7 +681,7 @@ window.onAdminMaintPhotoSelected = async function(inputEl, mode) {
     reader.readAsDataURL(compressed);
 };
 
-window.clearAdminMaintPhoto = function(mode) {
+window.clearAdminMaintPhoto = function (mode) {
     if (mode === 'comp') adminCompMaintPhotoBlob = null;
     else adminManualMaintPhotoBlob = null;
     const prefix = mode === 'comp' ? 'compPhoto' : 'manualLogPhoto';
@@ -700,7 +698,7 @@ window.clearAdminMaintPhoto = function(mode) {
     if (statusEl) statusEl.innerText = '';
 };
 
-window.openEventDetailsModal = function(eventId) {
+window.openEventDetailsModal = function (eventId) {
     const ev = calendarState.events.find(e => e.id === eventId);
     if (!ev) return;
 
@@ -728,7 +726,7 @@ window.openEventDetailsModal = function(eventId) {
     document.getElementById('evDetailCategory').innerText = ev.category;
     document.getElementById('evDetailDate').innerText = formatDateDisplay(ev.event_date);
     document.getElementById('evDetailNotify').innerText = `${ev.notify_days_before || 30} дни предварително`;
-    document.getElementById('evDetailRecurring').innerText = ev.is_recurring 
+    document.getElementById('evDetailRecurring').innerText = ev.is_recurring
         ? `На всеки ${ev.repeat_interval_value} ${formatUnitBg(ev.repeat_interval_unit)}`
         : 'Еднократно (не се повтаря)';
     document.getElementById('evDetailAssigned').innerText = ev.assigned_to || 'Не е посочен';
@@ -736,8 +734,8 @@ window.openEventDetailsModal = function(eventId) {
 
     const compBox = document.getElementById('evDetailCompletionInfo');
     if (ev.status === 'completed') {
-        const relatedLog = calendarState.logs.find(l => l.event_id === ev.id) || 
-                           calendarState.logs.find(l => l.title === ev.title && (l.machine_name === ev.machine_name || l.machine_name === getEventObjectDisplay(ev)));
+        const relatedLog = calendarState.logs.find(l => l.event_id === ev.id) ||
+            calendarState.logs.find(l => l.title === ev.title && (l.machine_name === ev.machine_name || l.machine_name === getEventObjectDisplay(ev)));
         if (relatedLog && compBox) {
             const { photoUrl, cleanNotes } = extractAdminMaintPhotoAndNotes(relatedLog);
             compBox.style.display = 'block';
@@ -751,7 +749,7 @@ window.openEventDetailsModal = function(eventId) {
             if (photoBox) {
                 if (photoUrl) {
                     photoBox.style.display = 'block';
-                    photoBox.innerHTML = `<button type="button" onclick="previewAdminMaintPhoto('${escapeHtml(photoUrl)}')" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 5px 12px; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 0.88em;">📷 Виж прикачената снимка</button>`;
+                    photoBox.innerHTML = `<button type="button" data-photo="${escapeHtml(photoUrl)}" onclick="previewAdminMaintPhoto(this.dataset.photo)" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 5px 12px; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 0.88em;">📷 Виж прикачената снимка</button>`;
                 } else {
                     photoBox.style.display = 'none';
                     photoBox.innerHTML = '';
@@ -765,7 +763,10 @@ window.openEventDetailsModal = function(eventId) {
     }
 
     const actionsContainer = document.getElementById('evDetailActions');
-    if (ev.status === 'completed') {
+    const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
+    if (isViewer) {
+        actionsContainer.innerHTML = `<button class="btn-cal-sec" onclick="closeEventDetailsModal()">Затвори</button>`;
+    } else if (ev.status === 'completed') {
         actionsContainer.innerHTML = `
             <button class="btn-cal-sec" onclick="closeEventDetailsModal()">Затвори</button>
             <button class="btn-cal-danger" onclick="deleteEvent(${ev.id})">🗑️ Изтрий</button>
@@ -783,14 +784,15 @@ window.openEventDetailsModal = function(eventId) {
     modal.style.display = 'flex';
 };
 
-window.closeEventDetailsModal = function() {
+window.closeEventDetailsModal = function () {
     const modal = document.getElementById('eventDetailsModalBackdrop');
     if (modal) modal.style.display = 'none';
     const compBox = document.getElementById('evDetailCompletionInfo');
     if (compBox) compBox.style.display = 'none';
 };
 
-window.openCompleteEventModal = function(eventId) {
+window.openCompleteEventModal = function (eventId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     closeEventDetailsModal();
     const ev = calendarState.events.find(e => e.id === eventId);
     if (!ev) return;
@@ -811,13 +813,14 @@ window.openCompleteEventModal = function(eventId) {
     modal.style.display = 'flex';
 };
 
-window.closeCompleteEventModal = function() {
+window.closeCompleteEventModal = function () {
     const modal = document.getElementById('completeEventModalBackdrop');
     if (modal) modal.style.display = 'none';
 };
 
-window.saveEventCompletion = async function(e) {
+window.saveEventCompletion = async function (e) {
     if (e) e.preventDefault();
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const eventId = parseInt(document.getElementById('compModalEventId').value);
     const ev = calendarState.events.find(item => item.id === eventId);
     if (!ev) return;
@@ -920,7 +923,7 @@ window.saveEventCompletion = async function(e) {
 // СЪЗДАВАНЕ И РЕДАКЦИЯ НА СЪБИТИЕ (MODAL)
 // ----------------------------------------------------
 
-window.onEvMachineChange = function() {
+window.onEvMachineChange = function () {
     const sel = document.getElementById('evMachineSelect');
     const customBox = document.getElementById('evCustomObjectBox');
     const catSel = document.getElementById('evCategorySelect');
@@ -966,7 +969,7 @@ window.onEvMachineChange = function() {
 };
 
 
-window.onEvCategoryChange = function() {
+window.onEvCategoryChange = function () {
     const cat = document.getElementById('evCategorySelect').value;
     const machineBox = document.getElementById('evMachineSelectBox');
     const customBox = document.getElementById('evCustomObjectBox');
@@ -1022,7 +1025,10 @@ window.onEvCategoryChange = function() {
 
 
 
-window.openAddEventModal = function(defaultDate) {
+window.openAddEventModal = function (defaultDate) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     calendarState.editingEventId = null;
     const modal = document.getElementById('addEventModalBackdrop');
     if (!modal) return;
@@ -1048,7 +1054,10 @@ window.openAddEventModal = function(defaultDate) {
     modal.style.display = 'flex';
 };
 
-window.openEditEventModal = function(eventId) {
+window.openEditEventModal = function (eventId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     closeEventDetailsModal();
     const ev = calendarState.events.find(e => e.id === eventId);
     if (!ev) return;
@@ -1095,22 +1104,22 @@ window.openEditEventModal = function(eventId) {
     modal.style.display = 'flex';
 };
 
-window.closeAddEventModal = function() {
+window.closeAddEventModal = function () {
     const modal = document.getElementById('addEventModalBackdrop');
     if (modal) modal.style.display = 'none';
 };
 
-window.toggleRecurringFields = function() {
+window.toggleRecurringFields = function () {
     const isRec = document.getElementById('evRecurringCb').checked;
     const box = document.getElementById('evRecurringOptionsBox');
     if (box) box.style.display = isRec ? 'flex' : 'none';
 };
 
-window.setNotifyDaysQuick = function(days) {
+window.setNotifyDaysQuick = function (days) {
     document.getElementById('evNotifyDaysInput').value = days;
 };
 
-window.saveEventForm = async function(e) {
+window.saveEventForm = async function (e) {
     if (e) e.preventDefault();
 
     const title = document.getElementById('evTitleInput').value.trim();
@@ -1172,7 +1181,8 @@ window.saveEventForm = async function(e) {
     }
 };
 
-window.deleteEvent = async function(eventId) {
+window.deleteEvent = async function (eventId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const res = await Swal.fire({
         title: 'Изтриване на събитие?',
         text: 'Сигурни ли сте, че искате да премахнете тази задача от календара?',
@@ -1214,7 +1224,7 @@ function renderMaintenanceLogTable() {
 
     if (calendarState.filterLogSearch) {
         const q = calendarState.filterLogSearch.toLowerCase();
-        filtered = filtered.filter(l => 
+        filtered = filtered.filter(l =>
             (l.title && l.title.toLowerCase().includes(q)) ||
             (l.machine_name && l.machine_name.toLowerCase().includes(q)) ||
             (l.completed_by && l.completed_by.toLowerCase().includes(q)) ||
@@ -1240,7 +1250,7 @@ function renderMaintenanceLogTable() {
         <tr>
             <td style="font-weight: 700; color: #1e293b; white-space: nowrap;">${formatDateDisplay(log.completed_date)}</td>
             <td>
-                <span class="machine-tag" onclick="filterLogBySpecificMachine('${escapeHtml(log.machine_name)}')" title="Филтрирай само за тази машина">
+                <span class="machine-tag" data-mac="${escapeHtml(log.machine_name)}" onclick="filterLogBySpecificMachine(this.dataset.mac)" title="Филтрирай само за тази машина">
                     🔧 ${escapeHtml(log.machine_name)}
                 </span>
             </td>
@@ -1249,13 +1259,13 @@ function renderMaintenanceLogTable() {
                 <div style="font-weight: 700; color: #0f172a;">${escapeHtml(log.title)}</div>
                 ${cleanNotes ? `<div style="font-size: 0.85em; color: #64748b; margin-top: 3px;">${escapeHtml(cleanNotes)}</div>` : ''}
                 ${log.parts_replaced ? `<div style="font-size: 0.8em; color: #4338ca; margin-top: 3px;">📦 Вложени части: ${escapeHtml(log.parts_replaced)}</div>` : ''}
-                ${photoUrl ? `<div style="margin-top: 5px;"><button type="button" onclick="previewAdminMaintPhoto('${escapeHtml(photoUrl)}')" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 9px; border-radius: 6px; font-weight: 700; font-size: 0.8em; cursor: pointer;">📷 Виж снимката</button></div>` : ''}
+                ${photoUrl ? `<div style="margin-top: 5px;"><button type="button" data-photo="${escapeHtml(photoUrl)}" onclick="previewAdminMaintPhoto(this.dataset.photo)" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 9px; border-radius: 6px; font-weight: 700; font-size: 0.8em; cursor: pointer;">📷 Виж снимката</button></div>` : ''}
             </td>
             <td style="text-align: right; white-space: nowrap;">
                 ${(parseFloat(log.cost) > 0)
-                    ? `<span style="background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.95em; white-space: nowrap; display: inline-block;">💰 ${parseFloat(log.cost).toFixed(2)} €</span>`
-                    : `<span style="color: #94a3b8; font-size: 0.88em;">—</span>`
-                }
+                ? `<span style="background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.95em; white-space: nowrap; display: inline-block;">💰 ${parseFloat(log.cost).toFixed(2)} €</span>`
+                : `<span style="color: #94a3b8; font-size: 0.88em;">—</span>`
+            }
             </td>
             <td>${escapeHtml(log.completed_by || '-')}</td>
             <td>
@@ -1271,14 +1281,14 @@ function renderMaintenanceLogTable() {
     }).join('');
 }
 
-window.filterLogBySpecificMachine = function(macName) {
+window.filterLogBySpecificMachine = function (macName) {
     calendarState.filterLogMachine = macName;
     const sel = document.getElementById('logMachineFilterSelect');
     if (sel) sel.value = macName;
     renderMaintenanceLogTable();
 };
 
-window.onLogFilterChange = function() {
+window.onLogFilterChange = function () {
     const sel = document.getElementById('logMachineFilterSelect');
     const search = document.getElementById('logSearchInput');
     if (sel) calendarState.filterLogMachine = sel.value;
@@ -1286,7 +1296,8 @@ window.onLogFilterChange = function() {
     renderMaintenanceLogTable();
 };
 
-window.openAddManualLogModal = function() {
+window.openAddManualLogModal = function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const modal = document.getElementById('addManualLogModalBackdrop');
     if (!modal) return;
 
@@ -1304,13 +1315,14 @@ window.openAddManualLogModal = function() {
     modal.style.display = 'flex';
 };
 
-window.closeAddManualLogModal = function() {
+window.closeAddManualLogModal = function () {
     const modal = document.getElementById('addManualLogModalBackdrop');
     if (modal) modal.style.display = 'none';
 };
 
-window.saveManualLogEntry = async function(e) {
+window.saveManualLogEntry = async function (e) {
     if (e) e.preventDefault();
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
 
     const machine = document.getElementById('manualLogMachineSelect').value;
     const title = document.getElementById('manualLogTitle').value.trim();
@@ -1357,7 +1369,8 @@ window.saveManualLogEntry = async function(e) {
     }
 };
 
-window.deleteLogEntry = async function(logId) {
+window.deleteLogEntry = async function (logId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const res = await Swal.fire({
         title: 'Изтриване от Сервизния дневник?',
         text: 'Това действие ще премахне записа от историята на машината.',
@@ -1399,7 +1412,7 @@ function renderMachinesDirectory() {
         const logCount = calendarState.logs.filter(l => l.machine_name === mac.name).length;
         const pendingEvents = calendarState.events
             .filter(e => e.machine_name === mac.name && e.status === 'pending')
-            .sort((a,b) => parseCalendarLocalNoon(a.event_date) - parseCalendarLocalNoon(b.event_date));
+            .sort((a, b) => parseCalendarLocalNoon(a.event_date) - parseCalendarLocalNoon(b.event_date));
         const pendingCount = pendingEvents.length;
         const nextEvent = pendingEvents[0];
 
@@ -1412,8 +1425,8 @@ function renderMachinesDirectory() {
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
                         <span class="machine-status-badge ${mac.status || 'active'}">${mac.status === 'maintenance' ? 'В ремонт' : 'Активна'}</span>
-                        <button onclick="openCalendarEditMachineModal(${mac.id})" title="Редактирай машина" style="border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">✏️</button>
-                        <button onclick="deleteMachine(${mac.id}, '${escapeHtml(mac.name)}')" title="Изтрий машина" style="border: 1px solid #fecaca; background: #fef2f2; color: #dc2626; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">🗑️</button>
+                        <button class="viewer-hide" onclick="openCalendarEditMachineModal(${mac.id})" title="Редактирай машина" style="border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">✏️</button>
+                        <button class="viewer-hide" data-mac="${escapeHtml(mac.name)}" onclick="deleteMachine(${mac.id}, this.dataset.mac)" title="Изтрий машина" style="border: 1px solid #fecaca; background: #fef2f2; color: #dc2626; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 0.9em;">🗑️</button>
                     </div>
                 </div>
                 <div class="machine-card-body">
@@ -1443,18 +1456,18 @@ function renderMachinesDirectory() {
                     ${mac.model ? `<div style="font-size: 0.85em; color: #64748b; margin-top: 5px;">Модел: <strong>${escapeHtml(mac.model)}</strong></div>` : ''}
                 </div>
                 <div class="machine-card-actions">
-                    <button class="btn-mac-action btn-mac-log" onclick="viewMachineHistory('${escapeHtml(mac.name)}')">
+                    <button class="btn-mac-action btn-mac-log" data-mac="${escapeHtml(mac.name)}" onclick="viewMachineHistory(this.dataset.mac)">
                         📋 Сервизен дневник (${logCount})
                     </button>
                     ${pendingCount > 0 ? `
-                        <button class="btn-mac-action" onclick="viewMachineUpcoming('${escapeHtml(mac.name)}')" style="background: #e0e7ff; color: #4338ca; border: 1px solid #c7d2fe; padding: 6px 10px; border-radius: 6px; font-weight: 700; font-size: 0.82em; cursor: pointer;">
+                        <button class="btn-mac-action" data-mac="${escapeHtml(mac.name)}" onclick="viewMachineUpcoming(this.dataset.mac)" style="background: #e0e7ff; color: #4338ca; border: 1px solid #c7d2fe; padding: 6px 10px; border-radius: 6px; font-weight: 700; font-size: 0.82em; cursor: pointer;">
                             📅 Задачи (${pendingCount})
                         </button>
                     ` : ''}
-                    <button class="btn-mac-action btn-mac-add" onclick="scheduleTaskForMachine('${escapeHtml(mac.name)}')">
+                    <button class="btn-mac-action btn-mac-add viewer-hide" data-mac="${escapeHtml(mac.name)}" onclick="scheduleTaskForMachine(this.dataset.mac)">
                         + Насрочи
                     </button>
-                    <button class="btn-mac-action" onclick="deleteMachine(${mac.id}, '${escapeHtml(mac.name)}')" style="background: #fff1f2; color: #e11d48; border: 1px solid #fecdd3; padding: 6px 10px; border-radius: 6px; font-weight: 700; font-size: 0.82em; cursor: pointer;" title="Изтрий машина">
+                    <button class="btn-mac-action viewer-hide" data-mac="${escapeHtml(mac.name)}" onclick="deleteMachine(${mac.id}, this.dataset.mac)" style="background: #fff1f2; color: #e11d48; border: 1px solid #fecdd3; padding: 6px 10px; border-radius: 6px; font-weight: 700; font-size: 0.82em; cursor: pointer;" title="Изтрий машина">
                         🗑️ Изтрий
                     </button>
                 </div>
@@ -1463,7 +1476,7 @@ function renderMachinesDirectory() {
     }).join('');
 }
 
-window.viewMachineUpcoming = function(macName) {
+window.viewMachineUpcoming = function (macName) {
     switchCalendarSubTab('upcoming');
     calendarState.filterMachine = macName;
     const filterSelect = document.getElementById('calMachineFilterSelect');
@@ -1471,18 +1484,19 @@ window.viewMachineUpcoming = function(macName) {
     renderCalendarListView();
 };
 
-window.viewMachineHistory = function(macName) {
+window.viewMachineHistory = function (macName) {
     switchCalendarSubTab('log');
     filterLogBySpecificMachine(macName);
 };
 
-window.scheduleTaskForMachine = function(macName) {
+window.scheduleTaskForMachine = function (macName) {
     openAddEventModal();
     document.getElementById('evMachineSelect').value = macName;
     onEvMachineChange();
 };
 
-window.openCalendarEditMachineModal = function(machineId) {
+window.openCalendarEditMachineModal = function (machineId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const mac = calendarState.machines.find(m => m.id === machineId);
     if (!mac) return;
 
@@ -1551,7 +1565,8 @@ window.openCalendarEditMachineModal = function(machineId) {
     });
 };
 
-window.deleteMachine = async function(machineId, machineName) {
+window.deleteMachine = async function (machineId, machineName) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const result = await Swal.fire({
         title: `Изтриване на машина?`,
         html: `Сигурни ли сте, че искате да премахнете <strong>${escapeHtml(machineName)}</strong> от заводския парк?<br><small style="color: #64748b; margin-top: 6px; display: block;">Забележка: Записите в сервизния дневник ще се запазят за историческа справка.</small>`,
@@ -1578,7 +1593,8 @@ window.deleteMachine = async function(machineId, machineName) {
     }
 };
 
-window.openCalendarAddMachineModal = function() {
+window.openCalendarAddMachineModal = function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     Swal.fire({
         title: '➕ Добавяне на нова машина',
         html: `
@@ -1665,7 +1681,7 @@ function updateMachineDropdowns() {
     if (calFilterSel) calFilterSel.innerHTML = filterOptionsHtml;
 }
 
-window.onCalendarFilterChange = function() {
+window.onCalendarFilterChange = function () {
     const catSel = document.getElementById('calCategoryFilterSelect');
     const macSel = document.getElementById('calMachineFilterSelect');
     if (catSel) calendarState.filterCategory = catSel.value;
@@ -1695,7 +1711,7 @@ function formatUnitBg(unit) {
 }
 
 function escapeHtml(str) {
-    if (!str) return '';
+    if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -1743,7 +1759,7 @@ function initCalendarModalHtml() {
                     ⚙️ Справочник Машини
                 </button>
             </div>
-            <div style="display: flex; gap: 8px; padding: 8px 0;">
+            <div style="display: flex; gap: 8px; padding: 8px 0;" class="viewer-hide">
                 <button class="btn-cal-action" onclick="openAddEventModal()" style="background: #4338ca; color: white;">
                     ➕ Насрочи задача
                 </button>
@@ -1825,7 +1841,7 @@ function initCalendarModalHtml() {
                             💰 Общ разход: <span id="calLogTotalCostVal">0.00 €</span>
                         </div>
                     </div>
-                    <button class="btn-cal-action" onclick="openAddManualLogModal()" style="background: #0d9488; color: white;">
+                    <button class="btn-cal-action viewer-hide" onclick="openAddManualLogModal()" style="background: #0d9488; color: white;">
                         ✍️ Впиши извънреден ремонт
                     </button>
                 </div>
@@ -1856,7 +1872,7 @@ function initCalendarModalHtml() {
                         <span style="font-size: 1.1em; font-weight: 800; color: #1e293b;">Списък на заводския парк и машини</span>
                         <div style="font-size: 0.85em; color: #64748b;">Основа за техническия паспорт и бърз преглед на сервизната история</div>
                     </div>
-                    <button class="btn-cal-action" onclick="openCalendarAddMachineModal()" style="background: #4338ca; color: white;">
+                    <button class="btn-cal-action viewer-hide" onclick="openCalendarAddMachineModal()" style="background: #4338ca; color: white;">
                         ➕ Добави нова машина
                     </button>
                 </div>
@@ -2173,7 +2189,7 @@ function initCalendarModalHtml() {
 // ========================================================
 // АВТОМАТИЧНИ ИЗВЕСТИЯ ЗА АДМИН ПАНЕЛА (ДНЕС, УТРЕ, ПРОСРОЧЕНИ)
 // ========================================================
-window.checkAdminCalendarAlertsOnLoad = async function(isSilent = false) {
+window.checkAdminCalendarAlertsOnLoad = async function (isSilent = false) {
     if (typeof client === 'undefined') return;
 
     try {
@@ -2295,14 +2311,14 @@ window.checkAdminCalendarAlertsOnLoad = async function(isSilent = false) {
 
                 if (overdue.length > 0) {
                     toastTitle = `🚨 ${overdue.length} просрочени задачи!`;
-                    toastText = overdue.map(i => `${escapeHtml(getEventObjectDisplay(i.ev))}: ${escapeHtml(i.ev.title)}`).join(', ');
+                    toastText = overdue.map(i => `${getEventObjectDisplay(i.ev)}: ${i.ev.title}`).join(', ');
                     toastIcon = 'error';
                 } else if (todayEvents.length > 0) {
                     toastTitle = `⚠️ Днес изтича срок!`;
-                    toastText = todayEvents.map(i => `${escapeHtml(getEventObjectDisplay(i.ev))}: ${escapeHtml(i.ev.title)}`).join(', ');
+                    toastText = todayEvents.map(i => `${getEventObjectDisplay(i.ev)}: ${i.ev.title}`).join(', ');
                 } else if (tomorrowEvents.length > 0) {
                     toastTitle = `🔔 Напомняне: Събитие утре (след 1 ден)!`;
-                    toastText = tomorrowEvents.map(i => `${escapeHtml(getEventObjectDisplay(i.ev))}: ${escapeHtml(i.ev.title)}`).join(', ');
+                    toastText = tomorrowEvents.map(i => `${getEventObjectDisplay(i.ev)}: ${i.ev.title}`).join(', ');
                     toastIcon = 'info';
                 }
 
@@ -2354,13 +2370,13 @@ function acknowledgeAllUnreadMaintLogs() {
     renderAdminMaintCompletedBanner();
 }
 
-window.openMaintenanceLogFromAlert = async function() {
+window.openMaintenanceLogFromAlert = async function () {
     acknowledgeAllUnreadMaintLogs();
     await openCalendarModal();
     switchCalendarSubTab('log');
 };
 
-window.dismissAdminMaintBanner = function() {
+window.dismissAdminMaintBanner = function () {
     acknowledgeAllUnreadMaintLogs();
 };
 
@@ -2388,9 +2404,9 @@ function renderAdminMaintCompletedBanner() {
 
     const summaryHtml = count === 1
         ? `<strong>${escapeHtml(latest.completed_by || 'Оператор')}</strong> отчете на <strong>${escapeHtml(latest.machine_name || 'Машина')}</strong>: <span style="color:#0f766e; font-weight:800;">${escapeHtml(latest.title)}</span>`
-            + (latest.parts_replaced ? ` <span style="color:#4338ca;">(📦 Части: ${escapeHtml(latest.parts_replaced)})</span>` : '')
-            + (cleanNotes && cleanNotes !== 'Отчетено през таблет на машината' ? ` — <em>${escapeHtml(cleanNotes)}</em>` : '')
-            + (photoUrl ? ' 📷' : '')
+        + (latest.parts_replaced ? ` <span style="color:#4338ca;">(📦 Части: ${escapeHtml(latest.parts_replaced)})</span>` : '')
+        + (cleanNotes && cleanNotes !== 'Отчетено през таблет на машината' ? ` — <em>${escapeHtml(cleanNotes)}</em>` : '')
+        + (photoUrl ? ' 📷' : '')
         : `Има <strong>${count} нови отчета за ремонт / поддръжка</strong> от цеха (последен: <strong>${escapeHtml(latest.machine_name || '')}</strong> — ${escapeHtml(latest.title)} от ${escapeHtml(latest.completed_by || 'Оператор')})`;
 
     maintBanner.innerHTML = `
@@ -2400,7 +2416,7 @@ function renderAdminMaintCompletedBanner() {
                 <span>${summaryHtml}</span>
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
-                ${photoUrl ? `<button type="button" onclick="previewAdminMaintPhoto('${escapeHtml(photoUrl)}')" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 7px 11px; border-radius: 8px; font-weight: 800; font-size: 0.84em; cursor: pointer;">📷 Снимка</button>` : ''}
+                ${photoUrl ? `<button type="button" data-photo="${escapeHtml(photoUrl)}" onclick="previewAdminMaintPhoto(this.dataset.photo)" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 7px 11px; border-radius: 8px; font-weight: 800; font-size: 0.84em; cursor: pointer;">📷 Снимка</button>` : ''}
                 <button type="button" onclick="openMaintenanceLogFromAlert()" style="background: #059669; color: white; border: none; padding: 7px 14px; border-radius: 8px; font-weight: 800; font-size: 0.85em; cursor: pointer; box-shadow: 0 2px 4px rgba(5,150,105,0.25);">
                     📋 Отвори Сервизен дневник
                 </button>
@@ -2455,7 +2471,7 @@ function showMaintenanceCompletedToast(log) {
     setTimeout(() => { if (toast.parentNode) toast.remove(); }, 12000);
 }
 
-window.checkNewTerminalMaintenanceLogs = async function() {
+window.checkNewTerminalMaintenanceLogs = async function () {
     if (typeof client === 'undefined' || isCheckingMaintLogs) return;
     const appContent = document.getElementById('appContent');
     if (!appContent || appContent.style.display === 'none') return;

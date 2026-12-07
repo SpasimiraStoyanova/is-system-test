@@ -40,7 +40,9 @@ function safeResolverUrl(url) {
 
 async function fetchAllResolverRows(tableName) {
     if (typeof window.fetchAllAdminRows === 'function') {
-        return await window.fetchAllAdminRows(tableName);
+        const { data, error } = await window.fetchAllAdminRows(tableName);
+        if (error) throw error;
+        return data || [];
     }
     const all = [];
     let from = 0;

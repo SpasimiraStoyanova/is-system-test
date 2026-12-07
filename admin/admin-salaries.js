@@ -622,392 +622,392 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx) {
         });
     }
 
-        // Карта на звената на служителите от audit_3s_workers (поддържа 1 или повече звена на служител)
-        const workerSectorsMap = {};
-        workers3s.forEach(w => {
-            if (w.worker_name && w.sector) {
-                const key = salNorm(w.worker_name);
-                const sec = String(w.sector).trim();
-                if (!workerSectorsMap[key]) workerSectorsMap[key] = [];
-                if (!workerSectorsMap[key].some(x => salNorm(x) === salNorm(sec))) {
-                    workerSectorsMap[key].push(sec);
+    // Карта на звената на служителите от audit_3s_workers (поддържа 1 или повече звена на служител)
+    const workerSectorsMap = {};
+    workers3s.forEach(w => {
+        if (w.worker_name && w.sector) {
+            const key = salNorm(w.worker_name);
+            const sec = String(w.sector).trim();
+            if (!workerSectorsMap[key]) workerSectorsMap[key] = [];
+            if (!workerSectorsMap[key].some(x => salNorm(x) === salNorm(sec))) {
+                workerSectorsMap[key].push(sec);
+            }
+        }
+    });
+
+    // Филтрираме чекиранията, отчетите и 3S одитите точно за локалния месец
+    const monthChecks = allChecks.filter(c => {
+        const dt = parseSafeSalDate(c['Време']);
+        return dt && dt.getFullYear() === year && dt.getMonth() === monthIdx;
+    });
+
+    const monthOtcheti = allOtcheti.filter(o => {
+        const dt = parseSafeSalDate(o['Дата']);
+        return dt && dt.getFullYear() === year && dt.getMonth() === monthIdx;
+    });
+
+    const monthAudits = allAudits.filter(a => {
+        const dt = parseSafeSalDate(a.audit_date || a.created_at);
+        return dt && dt.getFullYear() === year && dt.getMonth() === monthIdx;
+    });
+
+    // Засичаме колективната активност на цеха по дати (за общи почивни дни като "миналия четвъртък")
+    const activeWorkersEmails = new Set(workers.map(w => salNorm(w['Имейл'])));
+    const checkinsByDate = {};
+    monthChecks.forEach(c => {
+        if (c['Действие'] !== 'Влизане') return;
+        const em = salNorm(c['Имейл']);
+        if (activeWorkersEmails.size > 0 && !activeWorkersEmails.has(em)) return;
+        const iso = toLocalIsoDate(c['Време']);
+        if (!iso) return;
+        if (!checkinsByDate[iso]) checkinsByDate[iso] = new Set();
+        checkinsByDate[iso].add(em);
+    });
+
+    const pastWeekdays = getSalaryMonthWeekdays(year, monthIdx, true);
+    const plantActiveDates = Object.keys(checkinsByDate).filter(iso => checkinsByDate[iso].size >= 1).sort();
+    const peakDailyCount = plantActiveDates.reduce((m, iso) => Math.max(m, checkinsByDate[iso].size), 0);
+    const plantPresenceThreshold = peakDailyCount >= 3 ? Math.max(2, Math.floor(peakDailyCount * 0.2)) : 1;
+
+    const detectedCollectiveOffDates = [];
+    if (plantActiveDates.length >= 2) {
+        pastWeekdays.forEach(iso => {
+            // Ако преди този ден или след него цехът има активни дни, но в този делничен ден присъствието е под прага -> общ почивен ден
+            const count = checkinsByDate[iso] ? checkinsByDate[iso].size : 0;
+            if (count < plantPresenceThreshold) {
+                detectedCollectiveOffDates.push(iso);
+            }
+        });
+    }
+
+    const nominalDays = (savedMonthConfig && savedMonthConfig.nominalDays)
+        ? Number(savedMonthConfig.nominalDays)
+        : BONUS_CONSTANTS.DEFAULT_NOMINAL_DAYS;
+    const manualOffDates = (savedMonthConfig && Array.isArray(savedMonthConfig.manualCollectiveOffDates))
+        ? savedMonthConfig.manualCollectiveOffDates
+        : null;
+    const ignoredDetectedOffDates = (savedMonthConfig && Array.isArray(savedMonthConfig.ignoredDetectedOffDates))
+        ? savedMonthConfig.ignoredDetectedOffDates
+        : [];
+
+    const effectiveOffSet = new Set(
+        manualOffDates !== null
+            ? manualOffDates
+            : detectedCollectiveOffDates.filter(d => !ignoredDetectedOffDates.includes(d))
+    );
+
+    const manualBaseOverride = (savedMonthConfig && savedMonthConfig.manualBaseDaysOverride !== undefined)
+        ? savedMonthConfig.manualBaseDaysOverride
+        : null;
+
+    const autoEffectiveBaseDays = Math.max(1, nominalDays - effectiveOffSet.size);
+    const localMonthMeta = {
+        nominalDays: nominalDays,
+        detectedCollectiveOffDates: detectedCollectiveOffDates,
+        manualCollectiveOffDates: Array.from(effectiveOffSet).sort(),
+        ignoredDetectedOffDates: ignoredDetectedOffDates,
+        manualBaseDaysOverride: manualBaseOverride,
+        plantActiveDates: plantActiveDates.filter(d => !effectiveOffSet.has(d) && checkinsByDate[d].size >= plantPresenceThreshold),
+        effectiveBaseDays: (manualBaseOverride !== null && manualBaseOverride > 0) ? manualBaseOverride : autoEffectiveBaseDays
+    };
+
+    // Индекс на общите 3S одити по звено (target_type === 'area')
+    const areaAuditsBySector = {};
+    monthAudits.forEach(a => {
+        if (a.target_type === 'area' && a.sector) {
+            const secKey = salNorm(a.sector);
+            if (!areaAuditsBySector[secKey]) areaAuditsBySector[secKey] = [];
+            areaAuditsBySector[secKey].push(a);
+        }
+    });
+
+    const todayIso = toLocalIsoDate(new Date());
+    const results = [];
+
+    workers.forEach(worker => {
+        const email = String(worker['Имейл'] || '').toLowerCase().trim();
+        const name = String(worker['Име'] || email).trim();
+        const nameNorm = salNorm(name);
+        const saved = savedLogsMap[email] || null;
+        const savedDetails = (saved && saved.details_json) ? saved.details_json : {};
+        const position = String(worker['Длъжност'] || savedDetails.position || 'Служител').trim();
+        const workerLevel = String(worker['Ниво'] || savedDetails.workerLevel || '').trim();
+
+        // 1. Чекирания, Присъствие (дни/часове) & Закъснения (> 08:00 ч.)
+        const workerChecks = monthChecks.filter(c => salNorm(c['Имейл']) === email);
+        const presentDatesSet = new Set();
+        const firstInByDate = {};
+        const lastOutByDate = {};
+        const lates = [];
+        const locationViolations = [];
+        let totalCheckIns = 0;
+
+        workerChecks.forEach(c => {
+            const act = String(c['Действие'] || '').trim();
+            const d = parseSafeSalDate(c['Време']);
+            if (!d) return;
+            const iso = toLocalIsoDate(d);
+            if (!iso) return;
+
+            if (act === 'Влизане') {
+                totalCheckIns++;
+                presentDatesSet.add(iso);
+                if (!firstInByDate[iso] || d < firstInByDate[iso].dateObj) {
+                    firstInByDate[iso] = { dateObj: d, checkRow: c };
+                }
+            } else if (act === 'Излизане' || act === 'Авто излизане') {
+                if (!lastOutByDate[iso] || d > lastOutByDate[iso].dateObj) {
+                    lastOutByDate[iso] = { dateObj: d };
                 }
             }
         });
 
-        // Филтрираме чекиранията, отчетите и 3S одитите точно за локалния месец
-        const monthChecks = allChecks.filter(c => {
-            const dt = parseSafeSalDate(c['Време']);
-            return dt && dt.getFullYear() === year && dt.getMonth() === monthIdx;
+        let workedHours = 0;
+        Object.keys(firstInByDate).sort().forEach(iso => {
+            const inInfo = firstInByDate[iso];
+            const d = inInfo.dateObj;
+            const outInfo = lastOutByDate[iso];
+            if (outInfo && outInfo.dateObj > d) {
+                const hrs = Math.min(14, Math.max(0.5, (outInfo.dateObj - d) / 3600000));
+                workedHours += hrs;
+            } else {
+                workedHours += BONUS_CONSTANTS.HOURS_PER_DAY;
+            }
+
+            // Проверка за закъснение (първо влизане за деня > 08:00 + grace)
+            const localH = d.getHours();
+            const localM = d.getMinutes();
+            const totalMinsFromMidnight = localH * 60 + localM;
+            const shiftCutoffMins = BONUS_CONSTANTS.SHIFT_START_HOUR * 60 + (parseInt(currentShiftGraceMinutes, 10) || 0);
+            if (totalMinsFromMidnight > shiftCutoffMins) {
+                const minLate = totalMinsFromMidnight - (BONUS_CONSTANTS.SHIFT_START_HOUR * 60);
+                lates.push({
+                    isoDate: iso,
+                    dateStr: d.toLocaleDateString('bg-BG'),
+                    timeStr: d.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }),
+                    minutesLate: minLate,
+                    location: inInfo.checkRow['Локация'] || '',
+                    note: inInfo.checkRow['Бележка'] || '',
+                    isExcused: false,
+                    excuseNote: ''
+                });
+            }
+
+            // Проверка за чекиране извън обекта или без GPS (важи и преди 08:00 ч.)
+            const locAnomaly = classifySalCheckinLocationAnomaly(inInfo.checkRow);
+            if (locAnomaly) {
+                locationViolations.push({
+                    isoDate: iso,
+                    dateStr: d.toLocaleDateString('bg-BG'),
+                    timeStr: d.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }),
+                    type: locAnomaly.type,
+                    typeLabel: locAnomaly.label,
+                    reason: locAnomaly.reason,
+                    location: inInfo.checkRow['Локация'] || '',
+                    note: inInfo.checkRow['Бележка'] || '',
+                    isExcused: false,
+                    excuseNote: ''
+                });
+            }
         });
 
-        const monthOtcheti = allOtcheti.filter(o => {
-            const dt = parseSafeSalDate(o['Дата']);
-            return dt && dt.getFullYear() === year && dt.getMonth() === monthIdx;
+        const savedLates = Array.isArray(savedDetails.lates) ? savedDetails.lates : [];
+        lates.forEach(l => {
+            const sl = savedLates.find(s => (s.isoDate && s.isoDate === l.isoDate) || (s.dateStr === l.dateStr && s.timeStr === l.timeStr));
+            if (sl && sl.isExcused) {
+                l.isExcused = true;
+                l.excuseNote = sl.excuseNote || 'Оправдано';
+            }
         });
 
-        const monthAudits = allAudits.filter(a => {
-            const dt = parseSafeSalDate(a.audit_date || a.created_at);
-            return dt && dt.getFullYear() === year && dt.getMonth() === monthIdx;
+        const savedLocViolations = Array.isArray(savedDetails.locationViolations) ? savedDetails.locationViolations : [];
+        locationViolations.forEach(v => {
+            const sv = savedLocViolations.find(s => (s.isoDate && s.isoDate === v.isoDate) || (s.dateStr === v.dateStr && s.timeStr === v.timeStr));
+            if (sv && sv.isExcused) {
+                v.isExcused = true;
+                v.excuseNote = sv.excuseNote || 'Оправдано';
+            }
         });
 
-        // Засичаме колективната активност на цеха по дати (за общи почивни дни като "миналия четвъртък")
-        const activeWorkersEmails = new Set(workers.map(w => salNorm(w['Имейл'])));
-        const checkinsByDate = {};
-        monthChecks.forEach(c => {
-            if (c['Действие'] !== 'Влизане') return;
-            const em = salNorm(c['Имейл']);
-            if (activeWorkersEmails.size > 0 && !activeWorkersEmails.has(em)) return;
-            const iso = toLocalIsoDate(c['Време']);
-            if (!iso) return;
-            if (!checkinsByDate[iso]) checkinsByDate[iso] = new Set();
-            checkinsByDate[iso].add(em);
+        // 2. Отчети за месеца (Непопълнен дневен отчет + Брак записи)
+        const workerOtcheti = monthOtcheti.filter(o => {
+            const op = salNorm(o['Оператор']);
+            return op !== '' && ((email && op === email) || (nameNorm && op === nameNorm));
         });
 
-        const pastWeekdays = getSalaryMonthWeekdays(year, monthIdx, true);
-        const plantActiveDates = Object.keys(checkinsByDate).filter(iso => checkinsByDate[iso].size >= 1).sort();
-        const peakDailyCount = plantActiveDates.reduce((m, iso) => Math.max(m, checkinsByDate[iso].size), 0);
-        const plantPresenceThreshold = peakDailyCount >= 3 ? Math.max(2, Math.floor(peakDailyCount * 0.2)) : 1;
+        const reportedDatesSet = new Set();
+        const otchetiScraps = [];
+        workerOtcheti.forEach(o => {
+            const iso = toLocalIsoDate(o['Дата']);
+            if (iso) reportedDatesSet.add(iso);
+            if (String(o['Статус'] || '').trim() === 'Брак') {
+                otchetiScraps.push({
+                    id: o.id,
+                    isoDate: iso,
+                    dateStr: formatBgDateFromIso(iso),
+                    partCode: o['ID Детайл'] || '',
+                    opName: o['Операция'] || '',
+                    qty: parseFloat(o['Количество']) || 0,
+                    isOperatorFault: false,
+                    note: ''
+                });
+            }
+        });
 
-        const detectedCollectiveOffDates = [];
-        if (plantActiveDates.length >= 2) {
-            pastWeekdays.forEach(iso => {
-                // Ако преди този ден или след него цехът има активни дни, но в този делничен ден присъствието е под прага -> общ почивен ден
-                const count = checkinsByDate[iso] ? checkinsByDate[iso].size : 0;
-                if (count < plantPresenceThreshold) {
-                    detectedCollectiveOffDates.push(iso);
+        // Възстановяване на отметките "По вина на оператора" върху брака
+        const savedScrapFaults = savedDetails.scrapFaultMap || {};
+        otchetiScraps.forEach(s => {
+            const fRec = savedScrapFaults[String(s.id)];
+            if (fRec && fRec.isOperatorFault) {
+                s.isOperatorFault = true;
+                s.note = fRec.note || '';
+            }
+        });
+
+        // Пропуснати дневни отчети: само за минали дати (iso < todayIso), на които служителят е дошъл на работа (и не е общ почивен ден)
+        const missingReports = [];
+        Array.from(presentDatesSet).sort().forEach(iso => {
+            if (iso >= todayIso) return; // Денят още не е приключил
+            if (effectiveOffSet.has(iso)) return;
+            if (!reportedDatesSet.has(iso)) {
+                missingReports.push({
+                    isoDate: iso,
+                    dateStr: formatBgDateFromIso(iso),
+                    isExcused: false,
+                    excuseNote: ''
+                });
+            }
+        });
+
+        const savedMissing = Array.isArray(savedDetails.missingReports) ? savedDetails.missingReports : [];
+        missingReports.forEach(m => {
+            const sm = savedMissing.find(s => s.isoDate === m.isoDate);
+            if (sm && sm.isExcused) {
+                m.isExcused = true;
+                m.excuseNote = sm.excuseNote || 'Оправдано';
+            }
+        });
+
+        // 3. 3S Одити (Индивидуални до 60 т. + Обща зона на звеното до 12 т.)
+        const workerIndAudits = monthAudits
+            .filter(a => a.target_type !== 'area' && (salNorm(a.target_name) === email || salNorm(a.target_name) === nameNorm))
+            .map(a => ({ ...a, isExcused: false, excuseNote: '' }));
+
+        const savedIndAuditsState = Array.isArray(savedDetails.indAuditsState) ? savedDetails.indAuditsState : [];
+        workerIndAudits.forEach(a => {
+            const hit = savedIndAuditsState.find(s => s.id === a.id);
+            if (hit && hit.isExcused) {
+                a.isExcused = true;
+                a.excuseNote = hit.excuseNote || 'Оправдан';
+            }
+        });
+
+        const excused3sViolationIds = new Set((Array.isArray(savedDetails.excused3sViolationIds) ? savedDetails.excused3sViolationIds : []).map(String));
+        const audit3sViolations = workerIndAudits
+            .filter(a => a.answers && a.answers._unfulfilled_prev_rec && a.answers._unfulfilled_prev_rec.violated)
+            .map(a => {
+                const rec = a.answers._unfulfilled_prev_rec;
+                const isoDate = a.audit_date || toLocalIsoDate(a.created_at);
+                const isExcused = excused3sViolationIds.has(String(a.id));
+                return {
+                    auditId: a.id,
+                    isoDate: isoDate,
+                    dateStr: formatBgDateFromIso(isoDate),
+                    note: rec.prev_note
+                        ? `Неизпълнена 3S препоръка${rec.prev_date ? ' от ' + rec.prev_date : ''}: ${rec.prev_note}`
+                        : 'Неизпълнена препоръка от предходен 3S одит',
+                    isExcused: isExcused,
+                    excuseNote: isExcused ? 'Оправдано' : ''
+                };
+            });
+
+        // Звена на служителя (от audit_3s_workers + звената на личните му 3S одити)
+        const workerSectors = [];
+        const addWorkerSector = (sec) => {
+            const clean = String(sec || '').trim();
+            if (clean && !workerSectors.some(x => salNorm(x) === salNorm(clean))) {
+                workerSectors.push(clean);
+            }
+        };
+        (workerSectorsMap[nameNorm] || []).forEach(addWorkerSector);
+        workerIndAudits.forEach(a => addWorkerSector(a.sector));
+
+        const workerSector = workerSectors.join(', ');
+        const seenAreaIds = new Set();
+        const workerAreaAudits = [];
+        workerSectors.forEach(sec => {
+            (areaAuditsBySector[salNorm(sec)] || []).forEach(a => {
+                if (!seenAreaIds.has(a.id)) {
+                    seenAreaIds.add(a.id);
+                    workerAreaAudits.push(a);
                 }
             });
-        }
+        });
 
-        const nominalDays = (savedMonthConfig && savedMonthConfig.nominalDays)
-            ? Number(savedMonthConfig.nominalDays)
-            : BONUS_CONSTANTS.DEFAULT_NOMINAL_DAYS;
-        const manualOffDates = (savedMonthConfig && Array.isArray(savedMonthConfig.manualCollectiveOffDates))
-            ? savedMonthConfig.manualCollectiveOffDates
-            : null;
-        const ignoredDetectedOffDates = (savedMonthConfig && Array.isArray(savedMonthConfig.ignoredDetectedOffDates))
-            ? savedMonthConfig.ignoredDetectedOffDates
-            : [];
+        const activeIndAudits = workerIndAudits.filter(a => !a.isExcused);
+        const auto3sInd = activeIndAudits.length > 0
+            ? Math.round((activeIndAudits.reduce((sum, a) => sum + ((parseFloat(a.percentage) || 0) / 100) * BONUS_CONSTANTS.MAX_3S_INDIVIDUAL, 0) / activeIndAudits.length) * 100) / 100
+            : (workerIndAudits.length > 0 ? BONUS_CONSTANTS.MAX_3S_INDIVIDUAL : 0);
 
-        const effectiveOffSet = new Set(
-            manualOffDates !== null
-                ? manualOffDates
-                : detectedCollectiveOffDates.filter(d => !ignoredDetectedOffDates.includes(d))
-        );
+        const auto3sArea = workerAreaAudits.length > 0
+            ? Math.round((workerAreaAudits.reduce((sum, a) => sum + ((parseFloat(a.percentage) || 0) / 100) * BONUS_CONSTANTS.MAX_3S_AREA, 0) / workerAreaAudits.length) * 100) / 100
+            : 0;
 
-        const manualBaseOverride = (savedMonthConfig && savedMonthConfig.manualBaseDaysOverride !== undefined)
-            ? savedMonthConfig.manualBaseDaysOverride
-            : null;
+        const calcObj = {
+            workerId: worker.id || null,
+            workerEmail: email,
+            workerName: name,
+            position: position,
+            workerLevel: workerLevel,
+            sector: workerSector,
+            baseSalary: saved ? (parseFloat(saved.base_salary) || 0) : (parseFloat(worker['Основна заплата']) || 0),
+            baseBonus: saved ? (parseFloat(saved.base_bonus) || 0) : (parseFloat(worker['Базов бонус']) || 0),
 
-        const autoEffectiveBaseDays = Math.max(1, nominalDays - effectiveOffSet.size);
-        const localMonthMeta = {
-            nominalDays: nominalDays,
-            detectedCollectiveOffDates: detectedCollectiveOffDates,
-            manualCollectiveOffDates: Array.from(effectiveOffSet).sort(),
-            ignoredDetectedOffDates: ignoredDetectedOffDates,
-            manualBaseDaysOverride: manualBaseOverride,
-            plantActiveDates: plantActiveDates.filter(d => !effectiveOffSet.has(d) && checkinsByDate[d].size >= plantPresenceThreshold),
-            effectiveBaseDays: (manualBaseOverride !== null && manualBaseOverride > 0) ? manualBaseOverride : autoEffectiveBaseDays
+            // Присъствие
+            totalCheckIns: totalCheckIns,
+            autoWorkedDays: presentDatesSet.size,
+            manualWorkedDays: (savedDetails.manualWorkedDays !== undefined && savedDetails.manualWorkedDays !== null) ? Number(savedDetails.manualWorkedDays) : null,
+            workedHours: Math.round(workedHours * 10) / 10,
+
+            // 3S
+            workerIndAudits: workerIndAudits,
+            workerAreaAudits: workerAreaAudits,
+            auto3sInd: auto3sInd,
+            auto3sArea: auto3sArea,
+            manual3sInd: (savedDetails.manual3sInd !== undefined && savedDetails.manual3sInd !== null) ? Number(savedDetails.manual3sInd) : null,
+            manual3sArea: (savedDetails.manual3sArea !== undefined && savedDetails.manual3sArea !== null) ? Number(savedDetails.manual3sArea) : null,
+
+            // Дисциплина (100 т.)
+            lates: lates,
+            locationViolations: locationViolations,
+            missingReports: missingReports,
+            wrongReports: Array.isArray(savedDetails.wrongReports) ? savedDetails.wrongReports : [],
+            otchetiScraps: otchetiScraps,
+            manualScrapEvents: Array.isArray(savedDetails.manualScrapEvents) ? savedDetails.manualScrapEvents : [],
+            adminViolations: Array.isArray(savedDetails.adminViolations) ? savedDetails.adminViolations : [],
+            audit3sViolations: audit3sViolations,
+
+            // Оценка ръководител (10%)
+            managerScorePct: (savedDetails.managerScorePct !== undefined && savedDetails.managerScorePct !== null) ? Number(savedDetails.managerScorePct) : 100,
+            managerNote: savedDetails.managerNote || '',
+
+            // Поощрения
+            perfectMonthOverride: (savedDetails.perfectMonthOverride !== undefined) ? savedDetails.perfectMonthOverride : null,
+            rewards: Array.isArray(savedDetails.rewards) ? savedDetails.rewards : [],
+            manualAdjustment: saved ? (parseFloat(saved.manual_adjustment) || 0) : 0,
+            manualNotes: saved ? (saved.manual_notes || '') : '',
+
+            status: saved ? (saved.status || 'Чернова') : 'Чернова',
+            month: monthName,
+            year: year
         };
 
-        // Индекс на общите 3S одити по звено (target_type === 'area')
-        const areaAuditsBySector = {};
-        monthAudits.forEach(a => {
-            if (a.target_type === 'area' && a.sector) {
-                const secKey = salNorm(a.sector);
-                if (!areaAuditsBySector[secKey]) areaAuditsBySector[secKey] = [];
-                areaAuditsBySector[secKey].push(a);
-            }
-        });
+        recomputeWorkerFormula(calcObj, localMonthMeta);
+        results.push(calcObj);
+    });
 
-        const todayIso = toLocalIsoDate(new Date());
-        const results = [];
-
-        workers.forEach(worker => {
-            const email = String(worker['Имейл'] || '').toLowerCase().trim();
-            const name = String(worker['Име'] || email).trim();
-            const nameNorm = salNorm(name);
-            const saved = savedLogsMap[email] || null;
-            const savedDetails = (saved && saved.details_json) ? saved.details_json : {};
-            const position = String(worker['Длъжност'] || savedDetails.position || 'Служител').trim();
-            const workerLevel = String(worker['Ниво'] || savedDetails.workerLevel || '').trim();
-
-            // 1. Чекирания, Присъствие (дни/часове) & Закъснения (> 08:00 ч.)
-            const workerChecks = monthChecks.filter(c => salNorm(c['Имейл']) === email);
-            const presentDatesSet = new Set();
-            const firstInByDate = {};
-            const lastOutByDate = {};
-            const lates = [];
-            const locationViolations = [];
-            let totalCheckIns = 0;
-
-            workerChecks.forEach(c => {
-                const act = String(c['Действие'] || '').trim();
-                const d = parseSafeSalDate(c['Време']);
-                if (!d) return;
-                const iso = toLocalIsoDate(d);
-                if (!iso) return;
-
-                if (act === 'Влизане') {
-                    totalCheckIns++;
-                    presentDatesSet.add(iso);
-                    if (!firstInByDate[iso] || d < firstInByDate[iso].dateObj) {
-                        firstInByDate[iso] = { dateObj: d, checkRow: c };
-                    }
-                } else if (act === 'Излизане' || act === 'Авто излизане') {
-                    if (!lastOutByDate[iso] || d > lastOutByDate[iso].dateObj) {
-                        lastOutByDate[iso] = { dateObj: d };
-                    }
-                }
-            });
-
-            let workedHours = 0;
-            Object.keys(firstInByDate).sort().forEach(iso => {
-                const inInfo = firstInByDate[iso];
-                const d = inInfo.dateObj;
-                const outInfo = lastOutByDate[iso];
-                if (outInfo && outInfo.dateObj > d) {
-                    const hrs = Math.min(14, Math.max(0.5, (outInfo.dateObj - d) / 3600000));
-                    workedHours += hrs;
-                } else {
-                    workedHours += BONUS_CONSTANTS.HOURS_PER_DAY;
-                }
-
-                // Проверка за закъснение (първо влизане за деня > 08:00 + grace)
-                const localH = d.getHours();
-                const localM = d.getMinutes();
-                const totalMinsFromMidnight = localH * 60 + localM;
-                const shiftCutoffMins = BONUS_CONSTANTS.SHIFT_START_HOUR * 60 + (parseInt(currentShiftGraceMinutes, 10) || 0);
-                if (totalMinsFromMidnight > shiftCutoffMins) {
-                    const minLate = totalMinsFromMidnight - (BONUS_CONSTANTS.SHIFT_START_HOUR * 60);
-                    lates.push({
-                        isoDate: iso,
-                        dateStr: d.toLocaleDateString('bg-BG'),
-                        timeStr: d.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }),
-                        minutesLate: minLate,
-                        location: inInfo.checkRow['Локация'] || '',
-                        note: inInfo.checkRow['Бележка'] || '',
-                        isExcused: false,
-                        excuseNote: ''
-                    });
-                }
-
-                // Проверка за чекиране извън обекта или без GPS (важи и преди 08:00 ч.)
-                const locAnomaly = classifySalCheckinLocationAnomaly(inInfo.checkRow);
-                if (locAnomaly) {
-                    locationViolations.push({
-                        isoDate: iso,
-                        dateStr: d.toLocaleDateString('bg-BG'),
-                        timeStr: d.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }),
-                        type: locAnomaly.type,
-                        typeLabel: locAnomaly.label,
-                        reason: locAnomaly.reason,
-                        location: inInfo.checkRow['Локация'] || '',
-                        note: inInfo.checkRow['Бележка'] || '',
-                        isExcused: false,
-                        excuseNote: ''
-                    });
-                }
-            });
-
-            const savedLates = Array.isArray(savedDetails.lates) ? savedDetails.lates : [];
-            lates.forEach(l => {
-                const sl = savedLates.find(s => (s.isoDate && s.isoDate === l.isoDate) || (s.dateStr === l.dateStr && s.timeStr === l.timeStr));
-                if (sl && sl.isExcused) {
-                    l.isExcused = true;
-                    l.excuseNote = sl.excuseNote || 'Оправдано';
-                }
-            });
-
-            const savedLocViolations = Array.isArray(savedDetails.locationViolations) ? savedDetails.locationViolations : [];
-            locationViolations.forEach(v => {
-                const sv = savedLocViolations.find(s => (s.isoDate && s.isoDate === v.isoDate) || (s.dateStr === v.dateStr && s.timeStr === v.timeStr));
-                if (sv && sv.isExcused) {
-                    v.isExcused = true;
-                    v.excuseNote = sv.excuseNote || 'Оправдано';
-                }
-            });
-
-            // 2. Отчети за месеца (Непопълнен дневен отчет + Брак записи)
-            const workerOtcheti = monthOtcheti.filter(o => {
-                const op = salNorm(o['Оператор']);
-                return op !== '' && ((email && op === email) || (nameNorm && op === nameNorm));
-            });
-
-            const reportedDatesSet = new Set();
-            const otchetiScraps = [];
-            workerOtcheti.forEach(o => {
-                const iso = toLocalIsoDate(o['Дата']);
-                if (iso) reportedDatesSet.add(iso);
-                if (String(o['Статус'] || '').trim() === 'Брак') {
-                    otchetiScraps.push({
-                        id: o.id,
-                        isoDate: iso,
-                        dateStr: formatBgDateFromIso(iso),
-                        partCode: o['ID Детайл'] || '',
-                        opName: o['Операция'] || '',
-                        qty: parseFloat(o['Количество']) || 0,
-                        isOperatorFault: false,
-                        note: ''
-                    });
-                }
-            });
-
-            // Възстановяване на отметките "По вина на оператора" върху брака
-            const savedScrapFaults = savedDetails.scrapFaultMap || {};
-            otchetiScraps.forEach(s => {
-                const fRec = savedScrapFaults[String(s.id)];
-                if (fRec && fRec.isOperatorFault) {
-                    s.isOperatorFault = true;
-                    s.note = fRec.note || '';
-                }
-            });
-
-            // Пропуснати дневни отчети: само за минали дати (iso < todayIso), на които служителят е дошъл на работа (и не е общ почивен ден)
-            const missingReports = [];
-            Array.from(presentDatesSet).sort().forEach(iso => {
-                if (iso >= todayIso) return; // Денят още не е приключил
-                if (effectiveOffSet.has(iso)) return;
-                if (!reportedDatesSet.has(iso)) {
-                    missingReports.push({
-                        isoDate: iso,
-                        dateStr: formatBgDateFromIso(iso),
-                        isExcused: false,
-                        excuseNote: ''
-                    });
-                }
-            });
-
-            const savedMissing = Array.isArray(savedDetails.missingReports) ? savedDetails.missingReports : [];
-            missingReports.forEach(m => {
-                const sm = savedMissing.find(s => s.isoDate === m.isoDate);
-                if (sm && sm.isExcused) {
-                    m.isExcused = true;
-                    m.excuseNote = sm.excuseNote || 'Оправдано';
-                }
-            });
-
-            // 3. 3S Одити (Индивидуални до 60 т. + Обща зона на звеното до 12 т.)
-            const workerIndAudits = monthAudits
-                .filter(a => a.target_type !== 'area' && (salNorm(a.target_name) === email || salNorm(a.target_name) === nameNorm))
-                .map(a => ({ ...a, isExcused: false, excuseNote: '' }));
-
-            const savedIndAuditsState = Array.isArray(savedDetails.indAuditsState) ? savedDetails.indAuditsState : [];
-            workerIndAudits.forEach(a => {
-                const hit = savedIndAuditsState.find(s => s.id === a.id);
-                if (hit && hit.isExcused) {
-                    a.isExcused = true;
-                    a.excuseNote = hit.excuseNote || 'Оправдан';
-                }
-            });
-
-            const excused3sViolationIds = new Set((Array.isArray(savedDetails.excused3sViolationIds) ? savedDetails.excused3sViolationIds : []).map(String));
-            const audit3sViolations = workerIndAudits
-                .filter(a => a.answers && a.answers._unfulfilled_prev_rec && a.answers._unfulfilled_prev_rec.violated)
-                .map(a => {
-                    const rec = a.answers._unfulfilled_prev_rec;
-                    const isoDate = a.audit_date || toLocalIsoDate(a.created_at);
-                    const isExcused = excused3sViolationIds.has(String(a.id));
-                    return {
-                        auditId: a.id,
-                        isoDate: isoDate,
-                        dateStr: formatBgDateFromIso(isoDate),
-                        note: rec.prev_note
-                            ? `Неизпълнена 3S препоръка${rec.prev_date ? ' от ' + rec.prev_date : ''}: ${rec.prev_note}`
-                            : 'Неизпълнена препоръка от предходен 3S одит',
-                        isExcused: isExcused,
-                        excuseNote: isExcused ? 'Оправдано' : ''
-                    };
-                });
-
-            // Звена на служителя (от audit_3s_workers + звената на личните му 3S одити)
-            const workerSectors = [];
-            const addWorkerSector = (sec) => {
-                const clean = String(sec || '').trim();
-                if (clean && !workerSectors.some(x => salNorm(x) === salNorm(clean))) {
-                    workerSectors.push(clean);
-                }
-            };
-            (workerSectorsMap[nameNorm] || []).forEach(addWorkerSector);
-            workerIndAudits.forEach(a => addWorkerSector(a.sector));
-
-            const workerSector = workerSectors.join(', ');
-            const seenAreaIds = new Set();
-            const workerAreaAudits = [];
-            workerSectors.forEach(sec => {
-                (areaAuditsBySector[salNorm(sec)] || []).forEach(a => {
-                    if (!seenAreaIds.has(a.id)) {
-                        seenAreaIds.add(a.id);
-                        workerAreaAudits.push(a);
-                    }
-                });
-            });
-
-            const activeIndAudits = workerIndAudits.filter(a => !a.isExcused);
-            const auto3sInd = activeIndAudits.length > 0
-                ? Math.round((activeIndAudits.reduce((sum, a) => sum + ((parseFloat(a.percentage) || 0) / 100) * BONUS_CONSTANTS.MAX_3S_INDIVIDUAL, 0) / activeIndAudits.length) * 100) / 100
-                : (workerIndAudits.length > 0 ? BONUS_CONSTANTS.MAX_3S_INDIVIDUAL : 0);
-
-            const auto3sArea = workerAreaAudits.length > 0
-                ? Math.round((workerAreaAudits.reduce((sum, a) => sum + ((parseFloat(a.percentage) || 0) / 100) * BONUS_CONSTANTS.MAX_3S_AREA, 0) / workerAreaAudits.length) * 100) / 100
-                : 0;
-
-            const calcObj = {
-                workerId: worker.id || null,
-                workerEmail: email,
-                workerName: name,
-                position: position,
-                workerLevel: workerLevel,
-                sector: workerSector,
-                baseSalary: saved ? (parseFloat(saved.base_salary) || 0) : (parseFloat(worker['Основна заплата']) || 0),
-                baseBonus: saved ? (parseFloat(saved.base_bonus) || 0) : (parseFloat(worker['Базов бонус']) || 0),
-
-                // Присъствие
-                totalCheckIns: totalCheckIns,
-                autoWorkedDays: presentDatesSet.size,
-                manualWorkedDays: (savedDetails.manualWorkedDays !== undefined && savedDetails.manualWorkedDays !== null) ? Number(savedDetails.manualWorkedDays) : null,
-                workedHours: Math.round(workedHours * 10) / 10,
-
-                // 3S
-                workerIndAudits: workerIndAudits,
-                workerAreaAudits: workerAreaAudits,
-                auto3sInd: auto3sInd,
-                auto3sArea: auto3sArea,
-                manual3sInd: (savedDetails.manual3sInd !== undefined && savedDetails.manual3sInd !== null) ? Number(savedDetails.manual3sInd) : null,
-                manual3sArea: (savedDetails.manual3sArea !== undefined && savedDetails.manual3sArea !== null) ? Number(savedDetails.manual3sArea) : null,
-
-                // Дисциплина (100 т.)
-                lates: lates,
-                locationViolations: locationViolations,
-                missingReports: missingReports,
-                wrongReports: Array.isArray(savedDetails.wrongReports) ? savedDetails.wrongReports : [],
-                otchetiScraps: otchetiScraps,
-                manualScrapEvents: Array.isArray(savedDetails.manualScrapEvents) ? savedDetails.manualScrapEvents : [],
-                adminViolations: Array.isArray(savedDetails.adminViolations) ? savedDetails.adminViolations : [],
-                audit3sViolations: audit3sViolations,
-
-                // Оценка ръководител (10%)
-                managerScorePct: (savedDetails.managerScorePct !== undefined && savedDetails.managerScorePct !== null) ? Number(savedDetails.managerScorePct) : 100,
-                managerNote: savedDetails.managerNote || '',
-
-                // Поощрения
-                perfectMonthOverride: (savedDetails.perfectMonthOverride !== undefined) ? savedDetails.perfectMonthOverride : null,
-                rewards: Array.isArray(savedDetails.rewards) ? savedDetails.rewards : [],
-                manualAdjustment: saved ? (parseFloat(saved.manual_adjustment) || 0) : 0,
-                manualNotes: saved ? (saved.manual_notes || '') : '',
-
-                status: saved ? (saved.status || 'Чернова') : 'Чернова',
-                month: monthName,
-                year: year
-            };
-
-            recomputeWorkerFormula(calcObj, localMonthMeta);
-            results.push(calcObj);
-        });
-
-        results.sort((a, b) => a.workerName.localeCompare(b.workerName, 'bg'));
-        return { results, monthMeta: localMonthMeta, monthStatus: localMonthStatus };
+    results.sort((a, b) => a.workerName.localeCompare(b.workerName, 'bg'));
+    return { results, monthMeta: localMonthMeta, monthStatus: localMonthStatus };
 }
 
 window.computeWorkerBonusSummary = async function (workerEmail) {
@@ -1104,9 +1104,9 @@ function renderSalariesLayout() {
                     ${isViewer ? '' : `
                     <button type="button" class="btn-primary" onclick="saveMonthlySalariesToDb('Чернова')" style="padding:7px 13px; font-size:0.86em; background:#475569;">💾 Чернова</button>
                     ${currentSalaryMonthStatus === 'Одобрено'
-                        ? `<button type="button" class="btn-primary" onclick="unpublishMonthlySalaries()" style="padding:7px 13px; font-size:0.86em; background:#ea580c;">↩️ Върни в чернова</button>`
-                        : `<button type="button" class="btn-primary" onclick="publishMonthlySalariesToTerminals()" style="padding:7px 13px; font-size:0.86em; background:#16a34a; box-shadow:0 2px 6px rgba(22,163,74,0.35);">📤 Одобри и Публикувай</button>`
-                    }`}
+                ? `<button type="button" class="btn-primary" onclick="unpublishMonthlySalaries()" style="padding:7px 13px; font-size:0.86em; background:#ea580c;">↩️ Върни в чернова</button>`
+                : `<button type="button" class="btn-primary" onclick="publishMonthlySalariesToTerminals()" style="padding:7px 13px; font-size:0.86em; background:#16a34a; box-shadow:0 2px 6px rgba(22,163,74,0.35);">📤 Одобри и Публикувай</button>`
+            }`}
                 </div>
             </div>
 
@@ -1115,11 +1115,11 @@ function renderSalariesLayout() {
                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                     <span style="font-size:0.85em; font-weight:700; color:#475569;">Статус:</span>
                     ${currentSalaryMonthStatus === 'Одобрено'
-                        ? `<span style="background:#16a34a; color:#fff; padding:3px 10px; border-radius:9999px; font-size:0.78em; font-weight:800;">🟢 ОДОБРЕНО (видимо на терминалите)</span>`
-                        : currentSalaryMonthStatus === 'Чернова'
-                            ? `<span style="background:#ca8a04; color:#fff; padding:3px 10px; border-radius:9999px; font-size:0.78em; font-weight:800;">🟡 ЧЕРНОВА (работен вариант)</span>`
-                            : `<span style="background:#64748b; color:#fff; padding:3px 10px; border-radius:9999px; font-size:0.78em; font-weight:800;">⚪ НЕ Е ЗАПАЗЕНО</span>`
-                    }
+            ? `<span style="background:#16a34a; color:#fff; padding:3px 10px; border-radius:9999px; font-size:0.78em; font-weight:800;">🟢 ОДОБРЕНО (видимо на терминалите)</span>`
+            : currentSalaryMonthStatus === 'Чернова'
+                ? `<span style="background:#ca8a04; color:#fff; padding:3px 10px; border-radius:9999px; font-size:0.78em; font-weight:800;">🟡 ЧЕРНОВА (работен вариант)</span>`
+                : `<span style="background:#64748b; color:#fff; padding:3px 10px; border-radius:9999px; font-size:0.78em; font-weight:800;">⚪ НЕ Е ЗАПАЗЕНО</span>`
+        }
                 </div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.85em;">
                     <label style="font-weight:800; color:#1e293b;">📅 База работни дни (${monthName}):</label>
@@ -1180,17 +1180,17 @@ function renderSalariesLayout() {
                     </thead>
                     <tbody>
                         ${salaryCalculations.map((calc, idx) => {
-                            const discWarn = calc.disciplinePoints < 100;
-                            const hasUncheckedScrap = (calc.otchetiScraps || []).length > 0 && calc.operatorScrapCount === 0;
-                            const no3sAuditAtAll = (calc.workerIndAudits || []).length === 0 && (calc.workerAreaAudits || []).length === 0 && calc.manual3sInd === null && calc.manual3sArea === null;
-                            const s3sColor = no3sAuditAtAll ? '#64748b' : (calc.score3sPct >= 90 ? '#15803d' : (calc.score3sPct >= 75 ? '#b45309' : '#dc2626'));
-                            const s3sBg = no3sAuditAtAll ? '#f1f5f9' : (calc.score3sPct >= 90 ? '#f0fdf4' : (calc.score3sPct >= 75 ? '#fffbeb' : '#fef2f2'));
-                            return `
+            const discWarn = calc.disciplinePoints < 100;
+            const hasUncheckedScrap = (calc.otchetiScraps || []).length > 0 && calc.operatorScrapCount === 0;
+            const no3sAuditAtAll = (calc.workerIndAudits || []).length === 0 && (calc.workerAreaAudits || []).length === 0 && calc.manual3sInd === null && calc.manual3sArea === null;
+            const s3sColor = no3sAuditAtAll ? '#64748b' : (calc.score3sPct >= 90 ? '#15803d' : (calc.score3sPct >= 75 ? '#b45309' : '#dc2626'));
+            const s3sBg = no3sAuditAtAll ? '#f1f5f9' : (calc.score3sPct >= 90 ? '#f0fdf4' : (calc.score3sPct >= 75 ? '#fffbeb' : '#fef2f2'));
+            return `
                                 <tr style="border-bottom:1px solid #f1f5f9;" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='white'">
                                     <td style="padding:9px 10px;">
                                         ${calc.workerEmail
-                                            ? `<button type="button" data-email="${salEsc(calc.workerEmail)}" onclick="if(typeof openWorkerFolder==='function') openWorkerFolder(this.dataset.email)" style="background:transparent; border:none; padding:0; font-weight:800; color:#1e293b; cursor:pointer; text-align:left; font-size:1em; display:inline-flex; align-items:center; gap:5px;" title="Отвори Лично Досие (${salEsc(calc.workerEmail)})"><span style="text-decoration:underline; text-decoration-color:#cbd5e1; text-underline-offset:2px;">${salEsc(calc.workerName)}</span> <span style="font-size:0.82em; color:#6366f1;">📁</span></button>`
-                                            : `<div style="font-weight:800; color:#1e293b;">${salEsc(calc.workerName)}</div>`}
+                    ? `<button type="button" data-email="${salEsc(calc.workerEmail)}" onclick="if(typeof openWorkerFolder==='function') openWorkerFolder(this.dataset.email)" style="background:transparent; border:none; padding:0; font-weight:800; color:#1e293b; cursor:pointer; text-align:left; font-size:1em; display:inline-flex; align-items:center; gap:5px;" title="Отвори Лично Досие (${salEsc(calc.workerEmail)})"><span style="text-decoration:underline; text-decoration-color:#cbd5e1; text-underline-offset:2px;">${salEsc(calc.workerName)}</span> <span style="font-size:0.82em; color:#6366f1;">📁</span></button>`
+                    : `<div style="font-weight:800; color:#1e293b;">${salEsc(calc.workerName)}</div>`}
                                         <div style="font-size:0.78em; color:#64748b; display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin-top:2px;">
                                             <span>${salEsc(calc.position)}</span>
                                             ${calc.workerLevel ? ` • <span style="background:#f3e8ff; color:#6b21a8; border:1px solid #d8b4fe; padding:1px 6px; border-radius:4px; font-weight:800; font-size:0.92em;" title="Скрито за служителя в терминала">${salEsc(calc.workerLevel)}</span>` : ''}
@@ -1251,7 +1251,7 @@ function renderSalariesLayout() {
                                     </td>
                                 </tr>
                             `;
-                        }).join('')}
+        }).join('')}
                     </tbody>
                 </table>
             </div>
@@ -1990,22 +1990,27 @@ window.openBonusRulesModal = function () {
         confirmButtonColor: '#2563eb'
     }).then(async res => {
         if (res.isConfirmed && !isViewer) {
-            for (const rule of salaryRulesCache) {
-                await client.from('salary_bonus_rules').upsert([{
-                    rule_code: rule.rule_code,
-                    rule_name: rule.rule_name,
-                    category: rule.category,
-                    threshold: rule.threshold,
-                    calc_type: 'fixed',
-                    penalty_amount: rule.penalty_amount,
-                    bonus_amount: rule.bonus_amount,
-                    unit: rule.unit,
-                    description: rule.description,
-                    is_active: rule.is_active,
-                    updated_at: new Date().toISOString()
-                }], { onConflict: 'rule_code' });
+            try {
+                for (const rule of salaryRulesCache) {
+                    const { error: ruleErr } = await client.from('salary_bonus_rules').upsert([{
+                        rule_code: rule.rule_code,
+                        rule_name: rule.rule_name,
+                        category: rule.category,
+                        threshold: rule.threshold,
+                        calc_type: 'fixed',
+                        penalty_amount: rule.penalty_amount,
+                        bonus_amount: rule.bonus_amount,
+                        unit: rule.unit,
+                        description: rule.description,
+                        is_active: rule.is_active,
+                        updated_at: new Date().toISOString()
+                    }], { onConflict: 'rule_code' });
+                    if (ruleErr) throw ruleErr;
+                }
+                calculateMonthlySalaries();
+            } catch (err) {
+                Swal.fire('Грешка', err.message || 'Неуспешно запазване на правилата.', 'error');
             }
-            calculateMonthlySalaries();
         }
     });
 };
