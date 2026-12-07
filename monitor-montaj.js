@@ -9,6 +9,25 @@ let domIdCounter = 0;
 let renderedHtmlCache = {};
 const expandedHarmonyIds = new Set();
 
+const MONTAJ_ROOT_PALETTE = [
+    '#38bdf8', // Sky
+    '#4ade80', // Green
+    '#c084fc', // Purple
+    '#fb923c', // Orange
+    '#f472b6', // Pink
+    '#facc15', // Yellow
+    '#2dd4bf', // Teal
+    '#a3e635', // Lime
+    '#f87171', // Coral
+    '#818cf8'  // Indigo
+];
+let montajRootColorMap = {};
+let montajNodeOwnersMap = {};
+let montajAdjDown = {};
+let montajAdjUp = {};
+let lockedMontajNodeId = null;
+let hoveredMontajNodeId = null;
+
 let staticCache = {
     isLoaded: false,
     bomData: [],
@@ -1095,11 +1114,109 @@ function calculateOperationStates(node, children, allNodesMap) {
                 });
 
                 let finalHTML = '';
+                montajRootColorMap = {};
+                montajNodeOwnersMap = {};
+                montajAdjDown = {};
+                montajAdjUp = {};
+
+                // Build multi-parent adjacency maps from globalConnections (from = child, to = parent)
+                const connParentsByNode = {};
+                const connChildrenByNode = {};
+                globalConnections.forEach(c => {
+                    if (!c || !c.from || !c.to) return;
+                    if (!connParentsByNode[c.from]) connParentsByNode[c.from] = new Set();
+                    connParentsByNode[c.from].add(c.to);
+                    if (!connChildrenByNode[c.to]) connChildrenByNode[c.to] = new Set();
+                    connChildrenByNode[c.to].add(c.from);
+
+                    const fromDom = getDomId(c.from);
+                    const toDom = getDomId(c.to);
+                    if (!montajAdjUp[fromDom]) montajAdjUp[fromDom] = new Set();
+                    montajAdjUp[fromDom].add(toDom);
+                    if (!montajAdjDown[toDom]) montajAdjDown[toDom] = new Set();
+                    montajAdjDown[toDom].add(fromDom);
+                });
+
                 for (const [planId, lvlData] of Object.entries(groups)) {
                     lvlData.level2 = lvlData.level2.filter(n => !isPacketNode(n));
                     lvlData.level1 = lvlData.level1.filter(n => !isPacketNode(n));
+
+                    // Assign distinct colors to root resolvers & track their index
+                    const rootIndexMap = {};
+                    lvlData.root.forEach((r, idx) => {
+                        rootIndexMap[r.id] = idx;
+                        montajRootColorMap[r.id] = MONTAJ_ROOT_PALETTE[idx % MONTAJ_ROOT_PALETTE.length];
+                        montajNodeOwnersMap[r.id] = new Set([r.id]);
+                    });
+
+                    // Propagate root ownership down Level 1 -> Level 2
+                    const getRootOwners = (nodeId, visited = new Set()) => {
+                        if (montajNodeOwnersMap[nodeId]) return montajNodeOwnersMap[nodeId];
+                        if (visited.has(nodeId)) return new Set();
+                        visited.add(nodeId);
+                        const owners = new Set();
+                        const parents = connParentsByNode[nodeId] ? Array.from(connParentsByNode[nodeId]) : [];
+                        parents.forEach(pid => {
+                            getRootOwners(pid, visited).forEach(rid => owners.add(rid));
+                        });
+                        montajNodeOwnersMap[nodeId] = owners;
+                        return owners;
+                    };
+                    lvlData.level1.forEach(n => getRootOwners(n.id));
+                    lvlData.level2.forEach(n => getRootOwners(n.id));
+
+                    // Smart Barycenter Alignment: sort Level 1 next to its connected root resolvers
+                    const l1OrigIdx = {};
+                    lvlData.level1.forEach((n, i) => { l1OrigIdx[n.id] = i; });
+                    lvlData.level1.sort((a, b) => {
+                        const score = (node) => {
+                            const directParents = connParentsByNode[node.id] ? Array.from(connParentsByNode[node.id]) : [];
+                            const rootIdxs = directParents.filter(pid => rootIndexMap[pid] !== undefined).map(pid => rootIndexMap[pid]);
+                            if (rootIdxs.length > 0) {
+                                return { avg: rootIdxs.reduce((s, v) => s + v, 0) / rootIdxs.length, deg: rootIdxs.length };
+                            }
+                            const owners = Array.from(getRootOwners(node.id)).filter(rid => rootIndexMap[rid] !== undefined).map(rid => rootIndexMap[rid]);
+                            if (owners.length > 0) {
+                                return { avg: owners.reduce((s, v) => s + v, 0) / owners.length, deg: owners.length };
+                            }
+                            return { avg: 999999, deg: 999 };
+                        };
+                        const sa = score(a);
+                        const sb = score(b);
+                        if (Math.abs(sa.avg - sb.avg) > 0.001) return sa.avg - sb.avg;
+                        if (sa.deg !== sb.deg) return sa.deg - sb.deg;
+                        return (l1OrigIdx[a.id] || 0) - (l1OrigIdx[b.id] || 0);
+                    });
+
+                    // Smart Barycenter Alignment: sort Level 2 next to its connected Level 1 (or root) parents
+                    const l1SortedIdx = {};
+                    lvlData.level1.forEach((n, i) => { l1SortedIdx[n.id] = i; });
+                    const l2OrigIdx = {};
+                    lvlData.level2.forEach((n, i) => { l2OrigIdx[n.id] = i; });
+                    const l1Count = Math.max(1, lvlData.level1.length);
+                    const rootCount = Math.max(1, lvlData.root.length);
+                    lvlData.level2.sort((a, b) => {
+                        const score = (node) => {
+                            const directParents = connParentsByNode[node.id] ? Array.from(connParentsByNode[node.id]) : [];
+                            const l1Idxs = directParents.filter(pid => l1SortedIdx[pid] !== undefined).map(pid => l1SortedIdx[pid]);
+                            if (l1Idxs.length > 0) {
+                                return { avg: l1Idxs.reduce((s, v) => s + v, 0) / l1Idxs.length, deg: l1Idxs.length };
+                            }
+                            const rootIdxs = directParents.filter(pid => rootIndexMap[pid] !== undefined).map(pid => (rootIndexMap[pid] / rootCount) * l1Count);
+                            if (rootIdxs.length > 0) {
+                                return { avg: rootIdxs.reduce((s, v) => s + v, 0) / rootIdxs.length, deg: rootIdxs.length };
+                            }
+                            return { avg: 999999, deg: 999 };
+                        };
+                        const sa = score(a);
+                        const sb = score(b);
+                        if (Math.abs(sa.avg - sb.avg) > 0.001) return sa.avg - sb.avg;
+                        if (sa.deg !== sb.deg) return sa.deg - sb.deg;
+                        return (l2OrigIdx[a.id] || 0) - (l2OrigIdx[b.id] || 0);
+                    });
+
                     let planHTML = `<div class="plan-group" style="width: 100%;"><div class="plan-label">\u041f\u041b\u0410\u041d: ${escapeHtml(planId)}</div>`;
-                    planHTML += `<div class="family-row" style="flex-wrap: wrap; display: flex; flex-direction: row; gap: 40px; margin-bottom: 20px;">`;
+                    planHTML += `<div class="family-row" style="flex-wrap: wrap; display: flex; flex-direction: row; gap: 68px; margin-bottom: 20px;">`;
                     
                     // Level 2 (Grandchildren) - Left
                     planHTML += `<div class="bom-column col-level2">`;
@@ -1127,6 +1244,7 @@ function calculateOperationStates(node, children, allNodesMap) {
                 }
 
                 container.innerHTML = finalHTML;
+                bindMontajFocusEvents(container);
 
                 // --- PACKETS AND STANDALONE ITEMS (BOTTOM LANE) ---
                 const packetsLane = document.getElementById('lane-packets');
@@ -1201,15 +1319,142 @@ function calculateOperationStates(node, children, allNodesMap) {
 
                 setTimeout(() => {
                     drawArrows();
+                    if (lockedMontajNodeId) {
+                        if (document.getElementById('card_' + lockedMontajNodeId)) {
+                            applyMontajFocus(lockedMontajNodeId);
+                        } else {
+                            lockedMontajNodeId = null;
+                            applyMontajFocus(null);
+                        }
+                    } else if (hoveredMontajNodeId && document.getElementById('card_' + hoveredMontajNodeId)) {
+                        applyMontajFocus(hoveredMontajNodeId);
+                    }
                     setTimeout(() => window.dispatchEvent(new Event('resize')), 100);
                 }, 50);
             }
+
+function getMontajFocusChain(startDomId) {
+    const chain = new Set([startDomId]);
+    const walkDown = (id) => {
+        const kids = montajAdjDown[id];
+        if (!kids) return;
+        kids.forEach(k => {
+            if (!chain.has(k)) {
+                chain.add(k);
+                walkDown(k);
+            }
+        });
+    };
+    const walkUp = (id) => {
+        const pars = montajAdjUp[id];
+        if (!pars) return;
+        pars.forEach(p => {
+            if (!chain.has(p)) {
+                chain.add(p);
+                walkUp(p);
+            }
+        });
+    };
+    walkDown(startDomId);
+    walkUp(startDomId);
+    return chain;
+}
+
+function applyMontajFocus(focusDomId) {
+    const container = document.getElementById('w-resolvers');
+    const svg = document.getElementById('svg-overlay');
+    if (!container) return;
+
+    container.querySelectorAll('.vsm-node.is-chain-highlighted, .vsm-node.is-chain-selected').forEach(el => {
+        el.classList.remove('is-chain-highlighted', 'is-chain-selected');
+    });
+    if (svg) {
+        svg.querySelectorAll('.montaj-arrow-item.is-chain-highlighted').forEach(el => {
+            el.classList.remove('is-chain-highlighted');
+        });
+    }
+
+    if (!focusDomId) {
+        container.classList.remove('montaj-focus-active');
+        if (svg) svg.classList.remove('montaj-focus-active');
+        return;
+    }
+
+    const chain = getMontajFocusChain(focusDomId);
+    container.classList.add('montaj-focus-active');
+    if (svg) svg.classList.add('montaj-focus-active');
+
+    chain.forEach(dId => {
+        const card = document.getElementById('card_' + dId);
+        if (card) {
+            card.classList.add('is-chain-highlighted');
+            if (dId === focusDomId) card.classList.add('is-chain-selected');
+        }
+    });
+
+    if (svg) {
+        svg.querySelectorAll('.montaj-arrow-item').forEach(el => {
+            const fromId = el.getAttribute('data-arrow-from');
+            const toId = el.getAttribute('data-arrow-to');
+            if (fromId && toId && chain.has(fromId) && chain.has(toId)) {
+                el.classList.add('is-chain-highlighted');
+            }
+        });
+    }
+}
+
+function bindMontajFocusEvents(container) {
+    if (!container || container.dataset.montajFocusBound === '1') return;
+    container.dataset.montajFocusBound = '1';
+
+    container.addEventListener('mouseover', (e) => {
+        const card = e.target.closest('.vsm-node');
+        if (!card) return;
+        const dId = card.getAttribute('data-node-id');
+        if (!dId) return;
+        hoveredMontajNodeId = dId;
+        if (!lockedMontajNodeId) {
+            applyMontajFocus(dId);
+        }
+    });
+
+    container.addEventListener('mouseleave', () => {
+        hoveredMontajNodeId = null;
+        if (!lockedMontajNodeId) {
+            applyMontajFocus(null);
+        }
+    });
+
+    container.addEventListener('click', (e) => {
+        if (e.target.closest('.harmony-toggle, a, .material-warning-trigger')) return;
+        const card = e.target.closest('.vsm-node');
+        if (!card) {
+            if (lockedMontajNodeId) {
+                lockedMontajNodeId = null;
+                applyMontajFocus(null);
+            }
+            return;
+        }
+        const dId = card.getAttribute('data-node-id');
+        if (!dId) return;
+        if (lockedMontajNodeId === dId) {
+            lockedMontajNodeId = null;
+            applyMontajFocus(hoveredMontajNodeId || null);
+        } else {
+            lockedMontajNodeId = dId;
+            applyMontajFocus(dId);
+        }
+    });
+}
 
 function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = false) {
     let dId = getDomId(node.id);
 
     const isRoot = !parentMap[node.id]; 
-    const rootMarker = isRoot ? '<span style="margin-right:4px; color:#fb923c;" title="Краен Детайл (План)">🔸</span>' : '';
+    const rootColor = isRoot ? (montajRootColorMap[node.id] || '#fb923c') : '';
+    const rootMarker = isRoot
+        ? `<span class="root-color-dot" style="background:${rootColor}; box-shadow:0 0 8px ${rootColor};" title="Краен Детайл (План) — кликнете за фокус"></span>`
+        : '';
     const packageMarker = (node.packagedQty && node.packagedQty > 0) ? `<span style="margin-left:8px; font-weight:800; color:#d97706; background:#fef3c7; padding:2px 6px; border-radius:6px; font-size:0.9em; box-shadow:0 1px 2px rgba(0,0,0,0.1);" title="${node.packagedQty} бр. опаковани">📦 ${node.packagedQty}</span>` : '';
     
     let headerQty = 0;
@@ -1323,7 +1568,7 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
     }
 
     return `
-        <div class="vsm-node" id="card_${dId}" data-part-type="${escapeHtml(node.partType || '')}">
+        <div class="vsm-node" id="card_${dId}" data-node-id="${dId}" data-part-type="${escapeHtml(node.partType || '')}">
         <div class="vsm-header">
             <span class="vsm-title ${titleClass}">${rootMarker}${escapeHtml(node.displayName)}${drawingLinkHTML}${componentScrapHTML}${packageMarker}</span>
             <span class="vsm-qty">| ${formatHeaderQty(headerQty, node.planQty, headerScrap)}</span>
@@ -1344,9 +1589,13 @@ function drawArrows() {
     svg.style.width = scrollW + "px";
     const svgRect = svg.getBoundingClientRect();
     
+    let markerDefs = MONTAJ_ROOT_PALETTE.map((col, idx) =>
+        `<marker id="arrow_p_${idx}" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="${col}" /></marker>`
+    ).join('');
     let html = `<defs>
-        <marker id="arrow" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#475569" /></marker>
+        <marker id="arrow" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#64748b" /></marker>
         <marker id="arrow-spool" viewBox="0 0 14 14" refX="10" refY="7" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 0 L 14 7 L 0 14 z" fill="#f3f3f3" /></marker>
+        ${markerDefs}
     </defs>`;
 
     const windowBodies = document.querySelectorAll('.window-body');
@@ -1385,12 +1634,12 @@ function drawArrows() {
                 const endX = (rt.left - svgRect.left) - 6;
                 const endY = (rt.top - svgRect.top) + (rt.height / 2);
                 
-                const cpX = startX + (endX - startX) * 0.4;
+                const cpX = startX + (endX - startX) * 0.45;
                 
                 let fromType = cardChild.getAttribute('data-part-type') || '';
                 let toType = cardParent.getAttribute('data-part-type') || '';
-                let fromCode = (cardChild.querySelector('.node-title')?.innerText || '').toLowerCase();
-                let toCode = (cardParent.querySelector('.node-title')?.innerText || '').toLowerCase();
+                let fromCode = (cardChild.querySelector('.vsm-title')?.innerText || '').toLowerCase();
+                let toCode = (cardParent.querySelector('.vsm-title')?.innerText || '').toLowerCase();
                 let isFromSpool = fromType.trim().toLowerCase() === "макарички" || (fromCode.includes("макара") && !fromCode.includes("без макара"));
                 let isToSpool = toType.trim().toLowerCase() === "макарички" || (toCode.includes("макара") && !toCode.includes("без макара"));
                 let isFromRotorPacket = fromType && fromType.trim().toLowerCase().includes("роторен пакет");
@@ -1431,20 +1680,34 @@ function drawArrows() {
                     if (shape === 'triangle') targetOffsetY = -22; // По-нагоре
                     if (shape === 'diamond') targetOffsetY = 2;   // По-надолу
                     
-                    html += `<g ${clipAttr}>`;
+                    html += `<g class="montaj-arrow-item" data-arrow-from="${childDId}" data-arrow-to="${parentDId}" ${clipAttr}>`;
                     html += renderShape(startX + 8, startY);
                     html += renderShape(endX - 12, endY + targetOffsetY);
                     html += `</g>`;
                 } else {
-                    let strokeColor = "#475569";
+                    let strokeColor = "#64748b";
                     let markerId = "url(#arrow)";
-                    html += `<path ${clipAttr} d="M ${startX} ${startY} C ${cpX} ${startY}, ${cpX} ${endY}, ${endX} ${endY}" fill="none" stroke="${strokeColor}" stroke-width="2" stroke-dasharray="3,3" marker-end="${markerId}" />`;
+                    let targetRootColor = montajRootColorMap[conn.to] || null;
+                    if (!targetRootColor && montajNodeOwnersMap[conn.to] && montajNodeOwnersMap[conn.to].size === 1) {
+                        const soleRootId = Array.from(montajNodeOwnersMap[conn.to])[0];
+                        targetRootColor = montajRootColorMap[soleRootId] || null;
+                    }
+                    if (targetRootColor) {
+                        strokeColor = targetRootColor;
+                        const pIdx = MONTAJ_ROOT_PALETTE.indexOf(targetRootColor);
+                        if (pIdx !== -1) markerId = `url(#arrow_p_${pIdx})`;
+                    }
+                    html += `<path class="montaj-arrow-item" data-arrow-from="${childDId}" data-arrow-to="${parentDId}" ${clipAttr} d="M ${startX} ${startY} C ${cpX} ${startY}, ${cpX} ${endY}, ${endX} ${endY}" fill="none" stroke="${strokeColor}" stroke-opacity="0.72" stroke-width="2" stroke-dasharray="4,3" marker-end="${markerId}" />`;
                 }
             }
         }
     });
 
     svg.innerHTML = html;
+    const activeFocusId = lockedMontajNodeId || hoveredMontajNodeId;
+    if (activeFocusId && document.getElementById('card_' + activeFocusId)) {
+        applyMontajFocus(activeFocusId);
+    }
 }
 
 window.addEventListener('resize', () => requestAnimationFrame(drawArrows));

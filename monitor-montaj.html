@@ -8,7 +8,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Sofia+Sans:wght@400;600;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=5">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="monitor-montaj.js?v=15" defer></script>
+  <script src="monitor-montaj.js?v=16" defer></script>
   <style>
     .layout-wrapper {
       display: flex;
@@ -57,6 +57,59 @@
     .node-card {
       width: 300px !important;
       margin-bottom: 0 !important;
+    }
+
+    #w-resolvers .vsm-node {
+      cursor: pointer;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      transition: opacity 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    #w-resolvers .vsm-node:hover {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(148, 163, 184, 0.35);
+    }
+
+    #w-resolvers.montaj-focus-active .vsm-node {
+      opacity: 0.16;
+    }
+
+    #w-resolvers.montaj-focus-active .vsm-node.is-chain-highlighted {
+      opacity: 1;
+      background: rgba(30, 41, 59, 0.92);
+      border-color: rgba(148, 163, 184, 0.45);
+    }
+
+    #w-resolvers.montaj-focus-active .vsm-node.is-chain-selected {
+      background: rgba(56, 189, 248, 0.12);
+      border-color: #38bdf8;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+    }
+
+    .root-color-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 6px;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+
+    #svg-overlay .montaj-arrow-item {
+      transition: opacity 0.18s ease, stroke-width 0.18s ease;
+    }
+
+    #svg-overlay.montaj-focus-active .montaj-arrow-item {
+      opacity: 0.08 !important;
+    }
+
+    #svg-overlay.montaj-focus-active .montaj-arrow-item.is-chain-highlighted {
+      opacity: 1 !important;
+      stroke-width: 3 !important;
+      stroke-dasharray: none !important;
     }
 
     h1#monitorTitle {
