@@ -68,12 +68,19 @@ async function isAdminSessionActiveForRequests() {
     return false;
 }
 
+function normalizeReqUtc(val) {
+    if (typeof normalizeUtcIsoString === 'function') return normalizeUtcIsoString(val);
+    const p = String(val || '').trim();
+    if (p.includes('T') && !p.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(p)) {
+        return p + 'Z';
+    }
+    return p;
+}
+
 function formatReqTimeBg(isoStr) {
     if (!isoStr) return '';
     try {
-        let p = String(isoStr).trim();
-        if (!p.endsWith('Z') && !p.includes('+')) p += 'Z';
-        return new Date(p).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' });
+        return new Date(normalizeReqUtc(isoStr)).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' });
     } catch (e) {
         return '';
     }
@@ -289,15 +296,36 @@ async function initMaterialRequests() {
     }, 15000);
 }
 
+async function fetchReqAllRows(table, selectCols = '*', extraFilter = null, orderBy = null) {
+    if (typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(table, selectCols, extraFilter, orderBy);
+    }
+    const PAGE_SIZE = 1000;
+    let allRows = [];
+    let start = 0;
+    while (true) {
+        let q = client.from(table).select(selectCols);
+        if (typeof extraFilter === 'function') q = extraFilter(q) || q;
+        if (orderBy && orderBy.column) q = q.order(orderBy.column, { ascending: orderBy.ascending !== false });
+        const { data, error } = await q.range(start, start + PAGE_SIZE - 1);
+        if (error) return { data: allRows, error };
+        if (!data || data.length === 0) break;
+        allRows = allRows.concat(data);
+        if (data.length < PAGE_SIZE) break;
+        start += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+}
+
 async function fetchActiveTakenTasksForRequests() {
     try {
         const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-        const { data, error } = await client
-            .from('otcheti')
-            .select('"ID Детайл", "Операция", "Оператор", "Статус", "Дата", "Време Старт"')
-            .gte('Дата', sinceIso)
-            .order('Дата', { ascending: false })
-            .limit(400);
+        const { data, error } = await fetchReqAllRows(
+            'otcheti',
+            '"ID Детайл", "Операция", "Оператор", "Статус", "Дата", "Време Старт"',
+            q => q.gte('Дата', sinceIso),
+            { column: 'Дата', ascending: false }
+        );
 
         if (error || !Array.isArray(data)) return [];
 
@@ -334,13 +362,12 @@ async function fetchActiveTakenTasksForRequests() {
 async function fetchMaterialRequests() {
     try {
         if (!(await isAdminSessionActiveForRequests())) return;
+        if (!adminSpotAuditRealtimeStarted) {
+            initAdminSpotAuditRealtime();
+        }
 
         const [reqRes, activeTasks] = await Promise.all([
-            client
-                .from('material_requests')
-                .select('*')
-                .order('created_at', { ascending: false })
-                .limit(100),
+            fetchReqAllRows('material_requests', '*', null, { column: 'created_at', ascending: false }),
             fetchActiveTakenTasksForRequests()
         ]);
 
@@ -443,7 +470,7 @@ function updatePlanningBadgesAndBanner() {
     if (banner) {
         if (count > 0) {
             const first = pendingRequests[0];
-            const dateStr = first.created_at ? new Date(first.created_at).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }) : '';
+            const dateStr = first.created_at ? new Date(normalizeReqUtc(first.created_at)).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }) : '';
             
             let targetMachineTxt = '';
             let tObj = null;
@@ -592,9 +619,7 @@ function renderMaterialRequestsList() {
         let dateStr = '';
         if (req.created_at) {
             try {
-                let p = req.created_at;
-                if (!p.endsWith('Z') && !p.includes('+')) p += 'Z';
-                dateStr = new Date(p).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                dateStr = new Date(normalizeReqUtc(req.created_at)).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
             } catch(e) { dateStr = req.created_at; }
         }
 
@@ -751,7 +776,7 @@ function renderMaterialRequestsList() {
                             ✅ Маркирай като Осигурена
                         </button>
                     `) : `
-                        <span style="font-size: 0.82em; color: #64748b; font-weight: 700;">Решена на ${req.resolved_at ? new Date(req.resolved_at).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }) : ''} ч. (${escapeReqHtml(req.resolved_by || 'Админ')})</span>
+                        <span style="font-size: 0.82em; color: #64748b; font-weight: 700;">Решена на ${req.resolved_at ? new Date(normalizeReqUtc(req.resolved_at)).toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' }) : ''} ч. (${escapeReqHtml(req.resolved_by || 'Админ')})</span>
                     `}
                     ${isViewer ? '' : `
                         <button type="button" onclick="deleteMaterialRequest(${req.id})" style="background: #fee2e2; color: #dc2626; border: 1px solid #fecaca; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.82em; cursor: pointer;" title="Изтрий заявката">
@@ -856,12 +881,13 @@ async function checkAdminSpotAudits() {
 
         let today = new Date();
         today.setHours(0, 0, 0, 0);
+        const todayIso = today.toISOString();
 
         const { data, error } = await client
             .from('spot_audits')
             .select('id, status, created_at, answered_at')
-            .in('status', ['DISCREPANCY', 'MATCH', 'TRANSIT_CONFIRMED'])
-            .gte('created_at', today.toISOString());
+            .in('status', ['PENDING', 'DISCREPANCY', 'MATCH', 'TRANSIT_CONFIRMED'])
+            .or(`created_at.gte.${todayIso},answered_at.gte.${todayIso},status.eq.PENDING`);
 
         if (error) return;
 
@@ -869,23 +895,24 @@ async function checkAdminSpotAudits() {
         let readIds = new Set();
         try {
             let lastStr = localStorage.getItem('last_read_spot_audit_time');
-            if (lastStr) lastTime = new Date(lastStr).getTime();
+            if (lastStr) lastTime = new Date(normalizeReqUtc(lastStr)).getTime();
             let parsedIds = JSON.parse(localStorage.getItem('read_spot_audit_ids') || '[]');
             readIds = new Set(parsedIds);
         } catch(e) {}
 
         let unread = (data || []).filter(a => {
             if (readIds.has(a.id)) return false;
-            let t = new Date(a.answered_at || a.created_at).getTime();
+            let t = new Date(normalizeReqUtc(a.answered_at || a.created_at)).getTime();
             return t > lastTime;
         });
 
         let count = unread.length;
         if (count > 0) {
             let hasDiscrepancy = unread.some(a => a.status === 'DISCREPANCY');
+            let hasPending = unread.some(a => a.status === 'PENDING');
             subBadge.innerText = count;
             subBadge.style.display = 'inline-block';
-            subBadge.style.background = hasDiscrepancy ? '#ef4444' : '#16a34a';
+            subBadge.style.background = hasDiscrepancy ? '#ef4444' : (hasPending ? '#d97706' : '#16a34a');
         } else {
             subBadge.style.display = 'none';
         }
@@ -893,19 +920,27 @@ async function checkAdminSpotAudits() {
 }
 
 let adminSpotAuditRealtime = null;
+let adminSpotAuditRealtimeStarted = false;
+let adminSpotAuditStorageBound = false;
 function initAdminSpotAuditRealtime() {
     try {
-        if (!client) return;
+        if (adminSpotAuditRealtimeStarted || typeof client === 'undefined' || !client) return;
         const appContent = document.getElementById('appContent');
         const isUiVisible = !!(appContent && appContent.style.display !== 'none');
-        if (typeof currentAdminUser !== 'undefined' && !currentAdminUser && !isUiVisible) return;
+        const hasAdminUser = (typeof currentAdminUser !== 'undefined' && Boolean(currentAdminUser));
+        if (!hasAdminUser && !isUiVisible) return;
+
+        adminSpotAuditRealtimeStarted = true;
 
         // Синхронизация при отбелязване на ревизия като прегледана
-        window.addEventListener('storage', (e) => {
-            if (e.key === 'last_read_spot_audit_time' || e.key === 'read_spot_audit_ids') {
-                checkAdminSpotAudits();
-            }
-        });
+        if (!adminSpotAuditStorageBound) {
+            adminSpotAuditStorageBound = true;
+            window.addEventListener('storage', (e) => {
+                if (e.key === 'last_read_spot_audit_time' || e.key === 'read_spot_audit_ids') {
+                    checkAdminSpotAudits();
+                }
+            });
+        }
 
         checkAdminSpotAudits();
 
@@ -1120,11 +1155,7 @@ async function loadAdminSpotAuditHistory() {
     const wrap = document.getElementById('adminSpotAuditsTableWrap');
     if (wrap) wrap.innerHTML = '<div style="text-align:center; color:#94a3b8; padding:30px;">Зареждане на данни...</div>';
     try {
-        const { data, error } = await client
-            .from('spot_audits')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(100);
+        const { data, error } = await fetchReqAllRows('spot_audits', '*', null, { column: 'created_at', ascending: false });
         if (error) throw error;
         adminSpotAuditsCache = data || [];
         updateAdminAuditBadges();
@@ -1179,7 +1210,7 @@ function renderAdminSpotAuditTable() {
 
     let rowsHtml = '';
     list.forEach(a => {
-        let createdD = new Date(a.created_at);
+        let createdD = new Date(normalizeReqUtc(a.created_at));
         let timeStr = createdD.toLocaleDateString('bg-BG') + ' ' + createdD.getHours().toString().padStart(2, '0') + ':' + createdD.getMinutes().toString().padStart(2, '0');
 
         let statusHtml = '';
@@ -1277,5 +1308,16 @@ window.markAllAdminSpotAuditsAsRead = function() {
 };
 
 document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(initAdminSpotAuditRealtime, 1500);
+    const tryStartSpotAudit = async () => {
+        if (adminSpotAuditRealtimeStarted) return true;
+        if (await isAdminSessionActiveForRequests()) {
+            initAdminSpotAuditRealtime();
+            return adminSpotAuditRealtimeStarted;
+        }
+        return false;
+    };
+    setTimeout(() => { tryStartSpotAudit(); }, 1500);
+    const spotBootTimer = setInterval(async () => {
+        if (await tryStartSpotAudit()) clearInterval(spotBootTimer);
+    }, 2000);
 });

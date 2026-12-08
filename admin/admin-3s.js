@@ -206,8 +206,8 @@ function render3sSettingsSubTab() {
 
     // Find workers for this sector
     let sectorWorkers = audit3sSectorWorkersCache.filter(w => w.sector === current3sSector);
-    let assignedWorkerNames = new Set(sectorWorkers.map(w => w.worker_name));
-    let unassignedWorkers = allPersonnelListCache.filter(p => !assignedWorkerNames.has(p['Име']));
+    let assignedWorkerNames = new Set(sectorWorkers.map(w => String(w.worker_name || '').trim().toLowerCase()));
+    let unassignedWorkers = allPersonnelListCache.filter(p => !assignedWorkerNames.has(String(p['Име'] || '').trim().toLowerCase()));
 
     if (current3sSearchQuery) {
         const q = current3sSearchQuery.toLowerCase();
@@ -256,9 +256,9 @@ function render3sSettingsSubTab() {
                             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px;">
                                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:8px;">
                                     <div>
-                                        <span style="font-size:0.75em; font-weight:800; background:#e0e7ff; color:#4338ca; padding:2px 8px; border-radius:4px; text-transform:uppercase;">${escapeHtml(q.category)}</span>
+                                        <span style="font-size:0.75em; font-weight:800; background:#e0e7ff; color:#4338ca; padding:2px 8px; border-radius:4px; text-transform:uppercase;">${escape3sHtml(q.category)}</span>
                                         <h4 style="margin:4px 0 0 0; font-size:1.05em; font-weight:800; color:#1e293b;">
-                                            ${q.question_code ? escapeHtml(q.question_code) + ' ' : ''}${escapeHtml(q.question_title)}
+                                            ${q.question_code ? escape3sHtml(q.question_code) + ' ' : ''}${escape3sHtml(q.question_title)}
                                         </h4>
                                     </div>
                                     <div style="display:flex; gap:6px;">
@@ -266,14 +266,14 @@ function render3sSettingsSubTab() {
                                         <button type="button" class="btn-danger" onclick="delete3sQuestion(${q.id})" style="padding:4px 10px; font-size:0.8em; background:#fee2e2; border-color:#fecaca; color:#dc2626;">🗑️</button>
                                     </div>
                                 </div>
-                                ${q.question_desc ? `<div style="font-size:0.86em; color:#64748b; margin-bottom:10px; line-height:1.4;">${escapeHtml(q.question_desc)}</div>` : ''}
+                                ${q.question_desc ? `<div style="font-size:0.86em; color:#64748b; margin-bottom:10px; line-height:1.4;">${escape3sHtml(q.question_desc)}</div>` : ''}
 
                                 <!-- Rubric preview -->
                                 <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; padding:8px 12px; font-size:0.82em; display:flex; flex-direction:column; gap:4px;">
                                     ${criteria.map(c => `
                                         <div style="display:flex; gap:6px;">
                                             <strong style="color:${c.points===4?'#10b981':(c.points===0?'#ef4444':'#64748b')}; width:40px; flex-shrink:0;">${c.points} т.:</strong>
-                                            <span style="color:#334155;">${escapeHtml(c.text)}</span>
+                                            <span style="color:#334155;">${escape3sHtml(c.text)}</span>
                                         </div>
                                     `).join('')}
                                 </div>
@@ -294,9 +294,9 @@ function render3sSettingsSubTab() {
                         Лицето, което извършва 3S одитите за "${current3sSector}".
                     </div>
                     <div style="display:flex; gap:8px;">
-                        <input list="personnelAuditorDatalist" type="text" id="sectorAuditorInput" value="${escapeHtml(auditorName)}" placeholder="Изберете от персонала..." style="flex:1; padding:8px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.92em;">
+                        <input list="personnelAuditorDatalist" type="text" id="sectorAuditorInput" value="${escape3sHtml(auditorName)}" placeholder="Изберете от персонала..." style="flex:1; padding:8px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.92em;">
                         <datalist id="personnelAuditorDatalist">
-                            ${allPersonnelListCache.map(p => `<option value="${escapeHtml(p['Име'])}">${escapeHtml(p['Длъжност'] ? '(' + p['Длъжност'] + ')' : '')}</option>`).join('')}
+                            ${allPersonnelListCache.map(p => `<option value="${escape3sHtml(p['Име'])}">${escape3sHtml(p['Длъжност'] ? '(' + p['Длъжност'] + ')' : '')}</option>`).join('')}
                         </datalist>
                         <button type="button" class="btn-primary" onclick="saveSectorAuditor()" style="padding:8px 14px; font-size:0.88em;">💾 Запази</button>
                     </div>
@@ -318,7 +318,7 @@ function render3sSettingsSubTab() {
                     <div style="display:flex; gap:6px; margin-bottom:12px;">
                         <select id="newSectorWorkerSelect" style="flex:1; padding:7px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:0.88em;">
                             <option value="" disabled selected>Изберете служител за добавяне...</option>
-                            ${unassignedWorkers.map(w => `<option value="${escapeHtml(w['Име'])}">${escapeHtml(w['Име'])}${w['Длъжност'] ? ' (' + escapeHtml(w['Длъжност']) + ')' : ''}</option>`).join('')}
+                            ${unassignedWorkers.map(w => `<option value="${escape3sHtml(w['Име'])}">${escape3sHtml(w['Име'])}${w['Длъжност'] ? ' (' + escape3sHtml(w['Длъжност']) + ')' : ''}</option>`).join('')}
                         </select>
                         <button type="button" class="btn-primary" onclick="addSectorWorker()" style="padding:7px 12px; font-size:0.85em;">➕</button>
                     </div>
@@ -331,7 +331,7 @@ function render3sSettingsSubTab() {
                             </div>
                         ` : sectorWorkers.map(w => `
                             <div style="display:flex; justify-content:space-between; align-items:center; background:#ffffff; border:1px solid #e2e8f0; padding:7px 10px; border-radius:6px; font-size:0.9em;">
-                                <span style="font-weight:700; color:#334155;">👤 ${escapeHtml(w.worker_name)}</span>
+                                <span style="font-weight:700; color:#334155;">👤 ${escape3sHtml(w.worker_name)}</span>
                                 <button type="button" onclick="deleteSectorWorker(${w.id})" style="background:transparent; border:none; color:#ef4444; cursor:pointer; font-size:1.1em; line-height:1;" title="Премахни от звеното">&times;</button>
                             </div>
                         `).join('')}
@@ -359,7 +359,7 @@ function render3sSettingsSubTab() {
                             <div style="font-size:0.85em; color:#94a3b8; text-align:center; padding:12px;">Няма въведени общи части за това звено.</div>
                         ` : sectorAreas.map(a => `
                             <div style="display:flex; justify-content:space-between; align-items:center; background:#ffffff; border:1px solid #e2e8f0; padding:7px 10px; border-radius:6px; font-size:0.9em;">
-                                <span style="font-weight:700; color:#334155;">🏢 ${escapeHtml(a.area_name)}</span>
+                                <span style="font-weight:700; color:#334155;">🏢 ${escape3sHtml(a.area_name)}</span>
                                 <button type="button" onclick="deleteSectorArea(${a.id})" style="background:transparent; border:none; color:#ef4444; cursor:pointer; font-size:1.1em; line-height:1;" title="Изтрий">&times;</button>
                             </div>
                         `).join('')}
@@ -642,10 +642,7 @@ async function delete3sQuestion(questionId) {
 // Sub Tab 2: Logs & History
 let logsSectorFilter = 'all';
 
-function render3sLogsSubTab() {
-    const area = document.getElementById('subTab3sContent');
-    if (!area) return;
-
+function getFiltered3sLogs() {
     let filtered = audit3sLogsCache;
     if (logsSectorFilter !== 'all') {
         filtered = filtered.filter(l => l.sector === logsSectorFilter);
@@ -660,6 +657,14 @@ function render3sLogsSubTab() {
             (l.audit_date && String(l.audit_date).toLowerCase().includes(q))
         );
     }
+    return filtered;
+}
+
+function render3sLogsSubTab() {
+    const area = document.getElementById('subTab3sContent');
+    if (!area) return;
+
+    const filtered = getFiltered3sLogs();
 
     area.innerHTML = `
         <!-- Filter Bar -->
@@ -713,11 +718,11 @@ function render3sLogsSubTab() {
 
                         return `
                             <tr style="border-bottom:1px solid #f1f5f9;">
-                                <td style="padding:10px 12px; font-weight:700; color:#334155; white-space:nowrap;">${dateStr}</td>
-                                <td style="padding:10px 12px; font-weight:600; color:#475569;">${escapeHtml(log.sector)}</td>
-                                <td style="padding:10px 12px; color:#64748b;">${escapeHtml(log.auditor_name)}</td>
+                                <td style="padding:10px 12px; font-weight:700; color:#334155; white-space:nowrap;">${escape3sHtml(dateStr)}</td>
+                                <td style="padding:10px 12px; font-weight:600; color:#475569;">${escape3sHtml(log.sector)}</td>
+                                <td style="padding:10px 12px; color:#64748b;">${escape3sHtml(log.auditor_name)}</td>
                                 <td style="padding:10px 12px; font-weight:800; color:#1e293b;">
-                                    ${isWorker ? '👤 ' : '🏢 '} ${escapeHtml(log.target_name)}
+                                    ${isWorker ? '👤 ' : '🏢 '} ${escape3sHtml(log.target_name)}
                                     ${hasViolation ? '<div style="margin-top:3px;"><span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:1px 6px; border-radius:4px; font-size:0.74em; font-weight:800;">🚫 Нарушение (-15 т.)</span></div>' : ''}
                                 </td>
                                 <td style="padding:10px 12px; text-align:center; font-weight:800; color:#334155;">
@@ -728,12 +733,12 @@ function render3sLogsSubTab() {
                                         ${pct}%
                                     </span>
                                 </td>
-                                <td style="padding:10px 12px; color:#64748b; font-size:0.88em; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(log.notes || '')}">
-                                    ${escapeHtml(log.notes || '--')}
+                                <td style="padding:10px 12px; color:#64748b; font-size:0.88em; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escape3sHtml(log.notes || '')}">
+                                    ${escape3sHtml(log.notes || '--')}
                                 </td>
                                 <td style="padding:10px 12px; text-align:center;">
                                     ${log.photo_url ? `
-                                        <button type="button" data-photo="${escapeHtml(log.photo_url)}" onclick="preview3sPhoto(this.dataset.photo)" style="background:transparent; border:none; cursor:pointer; font-size:1.3em;" title="Виж снимката">
+                                        <button type="button" data-photo="${escape3sHtml(log.photo_url)}" onclick="preview3sPhoto(this.dataset.photo)" style="background:transparent; border:none; cursor:pointer; font-size:1.3em;" title="Виж снимката">
                                             📷
                                         </button>
                                     ` : '<span style="color:#cbd5e1;">--</span>'}
@@ -770,37 +775,40 @@ function view3sLogDetails(logId) {
     let unfulfilledRec = answers._unfulfilled_prev_rec || null;
     let violationBannerHtml = (unfulfilledRec && unfulfilledRec.violated) ? `
         <div style="background:#fef2f2; border:1.5px solid #fecaca; border-left:5px solid #dc2626; border-radius:8px; padding:10px 12px; margin-bottom:12px; text-align:left; color:#991b1b; font-size:0.9em;">
-            <b>🚫 Нарушение (-15 т. Дисциплина):</b> Неизпълнена препоръка от предходен одит${unfulfilledRec.prev_date ? ' (' + escapeHtml(unfulfilledRec.prev_date) + ')' : ''}
-            ${unfulfilledRec.prev_note ? `<div style="margin-top:4px; color:#7f1d1d;"><em>"${escapeHtml(unfulfilledRec.prev_note)}"</em></div>` : ''}
+            <b>🚫 Нарушение (-15 т. Дисциплина):</b> Неизпълнена препоръка от предходен одит${unfulfilledRec.prev_date ? ' (' + escape3sHtml(unfulfilledRec.prev_date) + ')' : ''}
+            ${unfulfilledRec.prev_note ? `<div style="margin-top:4px; color:#7f1d1d;"><em>"${escape3sHtml(unfulfilledRec.prev_note)}"</em></div>` : ''}
         </div>
     ` : '';
     let answersHtml = Object.keys(answers).filter(qId => !String(qId).startsWith('_')).map(qId => {
         let ans = answers[qId];
+        if (!ans || typeof ans !== 'object') return '';
+        const pts = ans.points ?? '';
+        const txt = ans.text ?? '';
         return `
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:8px; text-align:left;">
                 <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                    <span style="font-weight:700; color:#1e293b;">Въпрос #${escapeHtml(qId)}</span>
-                    <strong style="color:${ans.points===4?'#10b981':'#f59e0b'};">${ans.points} / 4 т.</strong>
+                    <span style="font-weight:700; color:#1e293b;">Въпрос #${escape3sHtml(qId)}</span>
+                    <strong style="color:${ans.points===4?'#10b981':'#f59e0b'};">${escape3sHtml(pts)} / 4 т.</strong>
                 </div>
-                <div style="font-size:0.88em; color:#475569;">${escapeHtml(ans.text)}</div>
+                <div style="font-size:0.88em; color:#475569;">${escape3sHtml(txt)}</div>
             </div>
         `;
     }).join('');
 
     Swal.fire({
-        title: `Одит: ${escapeHtml(log.target_name)}`,
+        title: `Одит: ${escape3sHtml(log.target_name)}`,
         html: `
             <div style="font-size:0.95em; color:#475569; margin-bottom:14px; text-align:left;">
-                📅 <strong>Дата:</strong> ${log.audit_date || '--'}<br>
-                👤 <strong>Проверяващ:</strong> ${escapeHtml(log.auditor_name)} (${escapeHtml(log.sector)})<br>
+                📅 <strong>Дата:</strong> ${escape3sHtml(log.audit_date || '--')}<br>
+                👤 <strong>Проверяващ:</strong> ${escape3sHtml(log.auditor_name)} (${escape3sHtml(log.sector)})<br>
                 ⭐ <strong>Резултат:</strong> ${log.total_points} / ${log.max_points} т. (${log.percentage}%)<br>
-                ${log.notes ? `📝 <strong>Забележка:</strong> <em>"${escapeHtml(log.notes)}"</em><br>` : ''}
+                ${log.notes ? `📝 <strong>Забележка:</strong> <em>"${escape3sHtml(log.notes)}"</em><br>` : ''}
             </div>
             ${violationBannerHtml}
             <div style="max-height:300px; overflow-y:auto; border-top:1px solid #e2e8f0; padding-top:10px;">
                 ${answersHtml || '<p style="color:#94a3b8;">Няма детайлни отговори.</p>'}
             </div>
-            ${log.photo_url ? `<div style="margin-top:10px;"><a href="${escapeHtml(log.photo_url)}" target="_blank" style="color:#4338ca; font-weight:800; font-size:0.9em;">📷 Отвори прикачената снимка в пълен размер ➔</a></div>` : ''}
+            ${log.photo_url ? `<div style="margin-top:10px;"><a href="${escape3sHtml(log.photo_url)}" target="_blank" style="color:#4338ca; font-weight:800; font-size:0.9em;">📷 Отвори прикачената снимка в пълен размер ➔</a></div>` : ''}
         `,
         width: 650,
         confirmButtonText: 'Затвори'
@@ -813,7 +821,8 @@ function export3sLogsToExcel() {
         return;
     }
 
-    let data = audit3sLogsCache.map(l => ({
+    const filteredLogs = getFiltered3sLogs();
+    let data = filteredLogs.map(l => ({
         'Дата': l.audit_date || '',
         'Звено': l.sector || '',
         'Проверяващ': l.auditor_name || '',
@@ -844,7 +853,8 @@ function on3sSearchFromGlobal(query) {
     }
 }
 
-function escapeHtml(str) {
+function escape3sHtml(str) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
     if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')

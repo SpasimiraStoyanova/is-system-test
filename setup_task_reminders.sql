@@ -15,9 +15,12 @@ CREATE TABLE IF NOT EXISTS public.task_reminders (
     read_at TIMESTAMP WITH TIME ZONE,
     claimed_at TIMESTAMP WITH TIME ZONE,
     available_blue_tasks INT DEFAULT 0,
-    notes TEXT,
-    CONSTRAINT uq_task_reminders_date_worker UNIQUE (reminder_date, worker_email)
+    notes TEXT
 );
+
+-- Премахване на старото дневно UNIQUE ограничение (синхронизирано с update_task_reminders_10min.sql)
+ALTER TABLE public.task_reminders DROP CONSTRAINT IF EXISTS uq_task_reminders_date_worker;
+DROP INDEX IF EXISTS public.uq_task_reminders_date_worker;
 
 -- 2. Таблица за актуално работно място (машина) на всеки работник
 CREATE TABLE IF NOT EXISTS public.worker_machines (
@@ -30,6 +33,7 @@ CREATE TABLE IF NOT EXISTS public.worker_machines (
 -- Индекси за бързо търсене
 CREATE INDEX IF NOT EXISTS idx_task_reminders_date ON public.task_reminders (reminder_date);
 CREATE INDEX IF NOT EXISTS idx_task_reminders_worker_date ON public.task_reminders (worker_email, reminder_date);
+CREATE INDEX IF NOT EXISTS idx_task_reminders_worker_date_all ON public.task_reminders (worker_email, reminder_date, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_reminders_status ON public.task_reminders (status);
 
 -- Активиране на Supabase Realtime
@@ -85,4 +89,10 @@ CREATE POLICY "Allow public update worker_machines" ON public.worker_machines FO
 
 DROP POLICY IF EXISTS "Allow public delete worker_machines" ON public.worker_machines;
 CREATE POLICY "Allow public delete worker_machines" ON public.worker_machines FOR DELETE TO anon, authenticated USING (true);
+
+GRANT ALL ON public.task_reminders TO anon, authenticated;
+GRANT ALL ON public.worker_machines TO anon, authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
 

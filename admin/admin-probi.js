@@ -18,9 +18,9 @@ function escapeProbiHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-async function fetchAllProbiRows(tableName, selectCols = '*', extraFilter = null) {
-    if (!extraFilter && selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
-        const { data, error } = await window.fetchAllAdminRows(tableName);
+async function fetchAllProbiRows(tableName, selectCols = '*', extraFilter = null, orderBy = null) {
+    if (typeof window.fetchAllAdminRows === 'function') {
+        const { data, error } = await window.fetchAllAdminRows(tableName, selectCols, extraFilter, orderBy);
         if (error) throw error;
         return data || [];
     }
@@ -28,11 +28,14 @@ async function fetchAllProbiRows(tableName, selectCols = '*', extraFilter = null
     let from = 0;
     const step = 1000;
     while (true) {
-        let query = client.from(tableName).select(selectCols).range(from, from + step - 1);
+        let query = client.from(tableName).select(selectCols);
         if (typeof extraFilter === 'function') {
-            query = extraFilter(query);
+            query = extraFilter(query) || query;
         }
-        const { data, error } = await query;
+        if (orderBy && orderBy.column) {
+            query = query.order(orderBy.column, { ascending: orderBy.ascending !== false });
+        }
+        const { data, error } = await query.range(from, from + step - 1);
         if (error) throw error;
         if (data && data.length > 0) all.push(...data);
         if (!data || data.length < step) break;
@@ -84,25 +87,25 @@ async function renderProbiTab(forceRefresh = false) {
 }
 
 async function fetchProbiData(forceRefresh = false) {
-    const { data: probiList, error: probiErr } = await client
-        .from('probi')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-    if (probiErr) throw probiErr;
+    const probiList = await fetchAllProbiRows('probi', '*', null, { column: 'created_at', ascending: false });
     probiCache = probiList || [];
 
     if (probiCache.length > 0) {
         const probiIds = probiCache.map(p => p.id);
-        const { data: comps, error: compErr } = await client
-            .from('probi_components')
-            .select('*')
-            .in('proba_id', probiIds);
+        let allComps = [];
+        try {
+            const CHUNK = 200;
+            for (let i = 0; i < probiIds.length; i += CHUNK) {
+                const chunk = probiIds.slice(i, i + CHUNK);
+                const chunkComps = await fetchAllProbiRows('probi_components', '*', q => q.in('proba_id', chunk));
+                allComps = allComps.concat(chunkComps || []);
+            }
+        } catch (compErr) {
+            console.warn('Грешка при зареждане на компоненти:', compErr);
+        }
 
-        if (compErr) console.warn('Грешка при зареждане на компоненти:', compErr);
-        
         probiComponentsCache = {};
-        (comps || []).forEach(c => {
+        allComps.forEach(c => {
             if (!probiComponentsCache[c.proba_id]) probiComponentsCache[c.proba_id] = [];
             probiComponentsCache[c.proba_id].push(c);
         });
@@ -537,8 +540,8 @@ async function openProbiConstructorModal(probaId) {
         if (currentComps.length === 0) {
             compsRowsHtml = `<tr><td colspan="5" style="text-align:center; padding:25px; color:#94a3b8; font-style:italic;">Няма добавени детайли. Използвайте каталога вляво или бутона "Създай НОВ детайл".</td></tr>`;
         } else {
-            // Recursive helper for rendering tree rows
-            const renderTreeLevel = (parentCode, level) => {
+            // Recursive helper for rendering tree rows (with cycle guard)
+            const renderTreeLevel = (parentCode, level, visited = new Set()) => {
                 let items = [];
                 if (!parentCode) {
                     items = currentComps.filter(c => !c.parent_part_code || c.parent_part_code.trim() === '');
@@ -547,6 +550,11 @@ async function openProbiConstructorModal(probaId) {
                 }
 
                 items.forEach(c => {
+                    const partKey = String(c.part_code || '').trim().toLowerCase();
+                    if (!partKey || visited.has(partKey)) return;
+                    const nextVisited = new Set(visited);
+                    nextVisited.add(partKey);
+
                     let indent = level * 24;
                     let treePrefix = level > 0 ? `<span style="color:#6366f1; font-weight:800; margin-right:4px;">└── ↳</span>` : '';
                     let newBadge = c.is_new ? `<span style="background:#fef3c7; color:#b45309; padding:1px 5px; border-radius:4px; font-weight:800; font-size:0.72rem; margin-left:4px;">НОВ</span>` : '';
@@ -589,7 +597,7 @@ async function openProbiConstructorModal(probaId) {
                     `;
 
                     // Recurse down children of this component
-                    renderTreeLevel(c.part_code, level + 1);
+                    renderTreeLevel(c.part_code, level + 1, nextVisited);
                 });
             };
 
@@ -775,8 +783,7 @@ async function openAddSubComponentDialog(parentCompId, parentPartCode, probaId) 
         // Ensure nomenclature list is loaded
         if (!Array.isArray(window._probaNomList) || window._probaNomList.length === 0) {
             try {
-                const { data: nomData } = await client.from('Номенклатура').select('*').order('ID Детайл').limit(5000);
-                window._probaNomList = nomData || [];
+                window._probaNomList = await fetchAllProbiRows('Номенклатура', '*', null, { column: 'ID Детайл', ascending: true });
             } catch (e) {
                 window._probaNomList = [];
             }
@@ -1144,9 +1151,9 @@ async function openNewPartDialog(probaId, parentPartCode = null) {
                     const found = findMatchingRoutesForCode(allRoutesCache, val);
                     if (found.length > 0) {
                         previewEl.innerHTML = `<span style="color:#15803d; font-weight:700;">✅ Намерени ${found.length} операции:</span> ` +
-                            found.map(r => `<b>${r['№ Операция'] || 10}</b> ${r['Име на операция'] || ''}`).join(' ➔ ');
+                            found.map(r => `<b>${escapeProbiHtml(r['№ Операция'] || 10)}</b> ${escapeProbiHtml(r['Име на операция'] || '')}`).join(' ➔ ');
                     } else {
-                        previewEl.innerHTML = `<span style="color:#dc2626; font-weight:600;">⚠️ Няма намерени операции за „${val}“</span>`;
+                        previewEl.innerHTML = `<span style="color:#dc2626; font-weight:600;">⚠️ Няма намерени операции за „${escapeProbiHtml(val)}“</span>`;
                     }
                 };
                 copyInp.addEventListener('input', updatePreview);
@@ -1162,6 +1169,10 @@ async function openNewPartDialog(probaId, parentPartCode = null) {
 
             if (!name) {
                 Swal.showValidationMessage('Въведете наименование на детайла!');
+                return false;
+            }
+            if (!Number.isFinite(qty) || qty <= 0) {
+                Swal.showValidationMessage('Въведете валидно количество (> 0) на детайла!');
                 return false;
             }
 
@@ -1201,11 +1212,23 @@ async function openNewPartDialog(probaId, parentPartCode = null) {
                 }
             }
 
-            return { name, qty_per_unit: qty || 1, customRoutes, material_code: materialCode, material_norm: materialNorm, parent_part_code: parentPartCode };
+            return { name, qty_per_unit: qty, customRoutes, material_code: materialCode, material_norm: materialNorm, parent_part_code: parentPartCode };
         }
     });
 
     if (result) {
+        let effectiveParent = result.parent_part_code;
+        if (!effectiveParent) {
+            const proba = probiCache.find(p => p.id === probaId);
+            const existingComps = probiComponentsCache[probaId] || [];
+            if (proba) {
+                const norm = (s) => String(s || '').trim().toLowerCase();
+                const rootModel = existingComps.find(c => !c.parent_part_code && norm(c.part_code) === norm(proba.name));
+                if (rootModel && norm(result.name) !== norm(rootModel.part_code)) {
+                    effectiveParent = rootModel.part_code;
+                }
+            }
+        }
         Swal.fire({ title: 'Добавяне...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
         try {
             const { error } = await client.from('probi_components').insert([{
@@ -1214,7 +1237,7 @@ async function openNewPartDialog(probaId, parentPartCode = null) {
                 part_name: result.name,
                 qty_per_unit: result.qty_per_unit,
                 is_new: true,
-                parent_part_code: result.parent_part_code,
+                parent_part_code: effectiveParent,
                 material_code: result.material_code,
                 material_norm: result.material_norm,
                 custom_routes: result.customRoutes
@@ -1324,9 +1347,9 @@ function wireProbiCopyPreview(allRoutesCache) {
         const found = findMatchingRoutesForCode(allRoutesCache, val);
         if (found.length > 0) {
             previewEl.innerHTML = `<span style="color:#15803d; font-weight:700;">✅ Намерени ${found.length} операции:</span> ` +
-                found.map(r => `<b>${escapeHtml(r['№ Операция'] || 10)}</b> ${escapeHtml(r['Име на операция'] || '')}`).join(' ➔ ');
+                found.map(r => `<b>${escapeProbiHtml(r['№ Операция'] || 10)}</b> ${escapeProbiHtml(r['Име на операция'] || '')}`).join(' ➔ ');
         } else {
-            previewEl.innerHTML = `<span style="color:#dc2626; font-weight:600;">⚠️ Няма намерени операции за „${escapeHtml(val)}“</span>`;
+            previewEl.innerHTML = `<span style="color:#dc2626; font-weight:600;">⚠️ Няма намерени операции за „${escapeProbiHtml(val)}“</span>`;
         }
     };
     copyInp.addEventListener('input', updatePreview);
@@ -1596,8 +1619,7 @@ async function launchProba(probaId) {
 async function openProbiInventoryModal() {
     Swal.fire({ title: 'Зареждане на Склад Проби...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
-        const { data: inv, error } = await client.from('probi_inventory').select('*').order('proba_id');
-        if (error) throw error;
+        const inv = await fetchAllProbiRows('probi_inventory', '*', null, { column: 'proba_id', ascending: true });
 
         const probiMap = {};
         probiCache.forEach(p => probiMap[p.id] = p.name);
@@ -2061,11 +2083,35 @@ async function openProbiProgressModal(probaId) {
 
         const normStr = s => String(s || '').trim().toLowerCase();
 
+        const compByCode = {};
+        comps.forEach(c => {
+            const k = normStr(c.part_code);
+            if (k && !compByCode[k]) compByCode[k] = c;
+        });
+
+        const getEffectiveCompInfo = (comp) => {
+            let mult = parseFloat(comp.qty_per_unit) || 1;
+            let depth = 0;
+            const seen = new Set([normStr(comp.part_code)]);
+            let curParent = comp.parent_part_code;
+            while (curParent) {
+                const pNorm = normStr(curParent);
+                if (!pNorm || seen.has(pNorm)) break;
+                seen.add(pNorm);
+                const parentComp = compByCode[pNorm];
+                if (!parentComp) break;
+                mult *= (parseFloat(parentComp.qty_per_unit) || 1);
+                depth += 1;
+                curParent = parentComp.parent_part_code;
+            }
+            return { mult, depth };
+        };
+
         let partsList = [];
         let partsMap = {};
 
         comps.forEach(comp => {
-            let mult = parseFloat(comp.qty_per_unit) || 1;
+            const { mult, depth } = getEffectiveCompInfo(comp);
             let needed = (parseFloat(proba.target_qty) || 1) * mult;
             let pCode = String(comp.part_code).trim();
             let pNorm = normStr(pCode);
@@ -2077,7 +2123,7 @@ async function openProbiProgressModal(probaId) {
                     is_new: comp.is_new,
                     custom_routes: comp.custom_routes,
                     parent_part_code: comp.parent_part_code,
-                    depth: comp.parent_part_code ? 1 : 0
+                    depth: depth
                 };
                 partsList.push(partsMap[pNorm]);
             } else {
@@ -2116,8 +2162,8 @@ async function openProbiProgressModal(probaId) {
 
         comps.forEach(comp => {
             if (!comp.is_new) {
-                let mult = parseFloat(comp.qty_per_unit) || 1;
-                expandComponent(comp.part_code, (parseFloat(proba.target_qty) || 1) * mult, 0);
+                const { mult, depth } = getEffectiveCompInfo(comp);
+                expandComponent(comp.part_code, (parseFloat(proba.target_qty) || 1) * mult, depth);
             }
         });
 
@@ -2291,7 +2337,7 @@ async function openProbiProgressModal(probaId) {
                         <div>
                             <span style="font-weight:900; color:#5b21b6; font-size:1.25rem;">🧪 ${escapeProbiHtml(proba.name)}</span>
                             <span style="background:#7c3aed; color:white; padding:3px 10px; border-radius:12px; font-weight:800; font-size:0.8rem; margin-left:10px;">⚡ В ПРОИЗВОДСТВО</span>
-                            ${proba.is_urgent ? '<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:3px 9px; border-radius:12px; font-weight:900; font-size:0.78rem; margin-left:6px;">⚡ СПЕШНА</span>' : ''}
+                            ${(proba.is_urgent === true || (proba.notes && (proba.notes.includes('[СПЕШНА]') || proba.notes.toLowerCase().includes('спешн')))) ? '<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:3px 9px; border-radius:12px; font-weight:900; font-size:0.78rem; margin-left:6px;">⚡ СПЕШНА</span>' : ''}
                         </div>
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                             <span style="color:#6d28d9; font-weight:700; font-size:0.95rem;">Целева серия: <b style="font-size:1.15rem; color:#4c1d95;">${escapeProbiHtml(proba.target_qty)} бр.</b></span>
@@ -2481,7 +2527,12 @@ async function openExportModal(probaId) {
             if (rootUpsertErr) throw rootUpsertErr;
 
             const normCode = (v) => String(v || '').trim().toLowerCase();
-            // 2. Insert new components into Номенклатура and marshruti
+            const existingRoutes = await fetchAllProbiRows('marshruti', '"Код на детайла", "№ Операция"');
+            const existingRouteKeys = new Set(existingRoutes.map(r => `${normCode(r['Код на детайла'])}||${parseInt(r['№ Операция'], 10) || 10}`));
+            const existingBom = await fetchAllProbiRows('bom', '"ID Родител", "ID Компонент"');
+            const existingBomKeys = new Set(existingBom.map(b => `${normCode(b['ID Родител'])}||${normCode(b['ID Компонент'])}`));
+
+            // 2. Insert new components into Номенклатура and marshruti (skip duplicate routes/BOMs)
             for (const c of comps) {
                 const isRootModel = normCode(c.part_code) === normCode(proba.name);
                 if (c.is_new) {
@@ -2496,26 +2547,34 @@ async function openExportModal(probaId) {
 
                     if (c.custom_routes && c.custom_routes.length > 0) {
                         for (const r of c.custom_routes) {
+                            const opNum = parseInt(r.op_num, 10) || 10;
+                            const rKey = `${normCode(c.part_code)}||${opNum}`;
+                            if (existingRouteKeys.has(rKey)) continue;
                             const { error: routeInsErr } = await client.from('marshruti').insert([{
                                 "Код на детайла": c.part_code,
-                                "№ Операция": r.op_num || 10,
+                                "№ Операция": opNum,
                                 "Име на операция": r.op_name,
                                 "Машина": r.machine || ''
                             }]);
                             if (routeInsErr) throw routeInsErr;
+                            existingRouteKeys.add(rKey);
                         }
                     }
                 }
 
-                // 3. Insert BOM line (skip self-reference when c is the root final model)
+                // 3. Insert BOM line (skip self-reference when c is the root final model and skip existing BOM entries)
                 if (!isRootModel) {
                     let parentCode = c.parent_part_code ? c.parent_part_code : proba.name;
-                    const { error: bomInsErr } = await client.from('bom').insert([{
-                        "ID Родител": parentCode,
-                        "ID Компонент": c.part_code,
-                        "Количество": c.qty_per_unit || 1
-                    }]);
-                    if (bomInsErr) throw bomInsErr;
+                    const bomKey = `${normCode(parentCode)}||${normCode(c.part_code)}`;
+                    if (!existingBomKeys.has(bomKey)) {
+                        const { error: bomInsErr } = await client.from('bom').insert([{
+                            "ID Родител": parentCode,
+                            "ID Компонент": c.part_code,
+                            "Количество": c.qty_per_unit || 1
+                        }]);
+                        if (bomInsErr) throw bomInsErr;
+                        existingBomKeys.add(bomKey);
+                    }
                 }
             }
 

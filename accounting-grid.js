@@ -746,8 +746,10 @@
         _clearSelectionCells() {
             const sel = this._getNormalizedSelection();
             if (!sel) return;
+            const visibleSet = new Set(this._getVisibleRowIndices());
             const changes = [];
             for (let r = sel.r1; r <= sel.r2; r++) {
+                if (!visibleSet.has(r)) continue;
                 const rowObj = this.sourceData[r];
                 if (!rowObj) continue;
                 for (let c = sel.c1; c <= sel.c2; c++) {
@@ -769,9 +771,10 @@
         _getSelectionTSV() {
             const sel = this._getNormalizedSelection();
             if (!sel) return null;
+            const visibleSet = new Set(this._getVisibleRowIndices());
             const matrix = [];
             for (let r = sel.r1; r <= sel.r2; r++) {
-                if (this.hiddenRowSet.has(r)) continue;
+                if (!visibleSet.has(r)) continue;
                 const rowObj = this.sourceData[r] || {};
                 const rowVals = [];
                 for (let c = sel.c1; c <= sel.c2; c++) {
@@ -900,20 +903,30 @@
                 const sel = this._getNormalizedSelection();
                 const r1 = sel ? sel.r1 : rowIdx;
                 const r2 = sel ? sel.r2 : rowIdx;
-                const count = Math.max(1, r2 - r1 + 1);
-                this.sourceData.splice(r1, count);
-                if (this.hiddenRowSet && this.hiddenRowSet.size > 0) {
-                    const nextHidden = new Set();
-                    this.hiddenRowSet.forEach(idx => {
-                        if (idx < r1) nextHidden.add(idx);
-                        else if (idx > r2) nextHidden.add(idx - count);
-                    });
-                    this.hiddenRowSet = nextHidden;
+                const visibleSet = new Set(this._getVisibleRowIndices());
+                const rowsToDelete = [];
+                for (let r = r1; r <= r2; r++) {
+                    if (visibleSet.has(r)) rowsToDelete.push(r);
                 }
+                if (rowsToDelete.length === 0) return;
+
+                const deleteSet = new Set(rowsToDelete);
+                const nextHidden = new Set();
+                const nextSourceData = [];
+                for (let i = 0; i < this.sourceData.length; i++) {
+                    if (deleteSet.has(i)) continue;
+                    const newIdx = nextSourceData.length;
+                    nextSourceData.push(this.sourceData[i]);
+                    if (this.hiddenRowSet && this.hiddenRowSet.has(i)) {
+                        nextHidden.add(newIdx);
+                    }
+                }
+                this.sourceData = nextSourceData;
+                this.hiddenRowSet = nextHidden;
                 this._ensureSpareRows();
                 this.selection = null;
                 this.render();
-                if (this.afterChange) this.afterChange([[r1, null, null, null]], 'removeRow');
+                if (this.afterChange) this.afterChange([[rowsToDelete[0], null, null, null]], 'removeRow');
             }, true);
             addItem('🧹 Изчисти избраните клетки', () => this._clearSelectionCells());
             addItem('📋 Копирай (Ctrl+C)', () => this._copySelectionToClipboard());

@@ -33,7 +33,8 @@ FOR SELECT
 TO authenticated
 USING (true);
 
-REVOKE INSERT, UPDATE, DELETE ON public.admin_roles FROM anon, authenticated;
+REVOKE ALL ON public.admin_roles FROM anon;
+REVOKE INSERT, UPDATE, DELETE ON public.admin_roles FROM authenticated;
 GRANT SELECT ON public.admin_roles TO authenticated;
 
 -- 2. Помощна функция за проверка дали логнатият потребител е viewer
@@ -42,7 +43,7 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
     SELECT EXISTS (
         SELECT 1
@@ -64,7 +65,7 @@ BEGIN
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public'
           AND c.relkind IN ('r', 'p')
-          AND c.relname <> 'admin_roles'
+          AND c.relname NOT IN ('admin_roles', 'admin_secrets')
     LOOP
         -- Ако таблицата все още няма включен RLS, първо добавяме обща permissive
         -- политика за текущата работа на админите и терминалите, за да не се блокира никой.
@@ -123,6 +124,30 @@ EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE 'Storage policy skipped: %', SQLERRM;
 END;
 $$;
+
+-- 5. Забрана на SELECT за viewer върху финансови и тайни таблици (без да се засяга anon достъпа на терминалите)
+DO $$
+DECLARE
+    t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['salary_monthly_logs', 'salary_bonus_rules', 'admin_secrets']
+    LOOP
+        IF EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = t
+        ) THEN
+            EXECUTE format('DROP POLICY IF EXISTS "Restrict viewer select" ON public.%I', t);
+            EXECUTE format(
+                'CREATE POLICY "Restrict viewer select" ON public.%I AS RESTRICTIVE FOR SELECT TO authenticated USING (NOT public.is_admin_viewer())',
+                t
+            );
+        END IF;
+    END LOOP;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.is_admin_viewer() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_admin_viewer() TO authenticated;
 
 NOTIFY pgrst, 'reload schema';
 

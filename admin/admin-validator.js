@@ -3,6 +3,7 @@
 // ==============================================================
 
 let validatorResults = [];
+let validatorAggregatedDeficits = [];
 let currentValidatorFilter = 'all';
 
 function escapeValidatorHtml(str) {
@@ -199,17 +200,80 @@ window.runPlanValidation = async function() {
             skladMap[itemCode] = (skladMap[itemCode] || 0) + qty;
         });
 
-        function getSkladStock(materialName) {
-            if (!materialName) return 0;
-            const upper = materialName.trim().toUpperCase();
-            if (skladMap[upper] !== undefined) return skladMap[upper];
+        function resolveSkladEntry(materialName) {
+            if (!materialName) return null;
+            const upper = String(materialName).trim().toUpperCase();
             const cleanUpper = upper.replace(/\s+/g, ' ');
-            for (const key of Object.keys(skladMap)) {
-                if (key.replace(/\s+/g, ' ') === cleanUpper) {
-                    return skladMap[key];
+            const tryLookup = (candidate) => {
+                if (!candidate) return null;
+                const cu = String(candidate).trim().toUpperCase();
+                if (skladMap[cu] !== undefined) return { key: cu, stock: skladMap[cu] };
+                const cc = cu.replace(/\s+/g, ' ');
+                for (const key of Object.keys(skladMap)) {
+                    if (key.replace(/\s+/g, ' ') === cc) {
+                        return { key, stock: skladMap[key] };
+                    }
                 }
+                return null;
+            };
+            const direct = tryLookup(upper);
+            if (direct) return direct;
+            const nom = nomMap[upper] || nomMap[cleanUpper];
+            if (nom) {
+                return tryLookup(nom['ID Детайл']) || tryLookup(nom['Вътрешно име']) || null;
             }
-            return 0;
+            return null;
+        }
+
+        function getSkladStock(materialName) {
+            const entry = resolveSkladEntry(materialName);
+            return entry ? entry.stock : 0;
+        }
+
+        function isRawMaterialNom(code) {
+            const nom = findNomFor(code, code);
+            if (!nom) return false;
+            return String(nom['Тип'] || '').trim().toLowerCase().includes('материал');
+        }
+
+        // Virtual remaining stock pool across all plan rows in the month
+        const remainingSklad = {};
+        Object.keys(skladMap).forEach(k => { remainingSklad[k] = skladMap[k]; });
+        const negativeCharged = {};
+        const aggregatedDemandMap = {};
+
+        function consumeSkladMaterial(rawCode, neededQty, unitLabel) {
+            const entry = resolveSkladEntry(rawCode);
+            const cleanKey = entry ? entry.key : String(rawCode || '').trim().toUpperCase().replace(/\s+/g, ' ');
+            if (!aggregatedDemandMap[cleanKey]) {
+                aggregatedDemandMap[cleanKey] = {
+                    code: rawCode,
+                    needed: 0,
+                    initialStock: entry ? entry.stock : 0,
+                    tracked: !!entry,
+                    unit: unitLabel || 'бр.'
+                };
+            }
+            aggregatedDemandMap[cleanKey].needed += neededQty;
+
+            if (!entry) {
+                return { tracked: false, available: 0, deficit: neededQty };
+            }
+            const availBefore = remainingSklad[entry.key] !== undefined ? remainingSklad[entry.key] : entry.stock;
+            remainingSklad[entry.key] = availBefore - neededQty;
+            if (availBefore >= neededQty) {
+                return { tracked: true, available: availBefore, deficit: 0 };
+            }
+            let deficit;
+            if (availBefore > 0) {
+                deficit = neededQty - availBefore;
+            } else if (availBefore < 0 && !negativeCharged[entry.key]) {
+                negativeCharged[entry.key] = true;
+                deficit = neededQty - availBefore;
+            } else {
+                deficit = neededQty;
+            }
+            return { tracked: true, available: availBefore, deficit };
         }
 
         // Map Inventory (WIP / shopfloor semi-finished products & buffers)
@@ -319,19 +383,17 @@ window.runPlanValidation = async function() {
                     const hasRoutes = compRoutes.length > 0;
                     const subBoms = findBomsFor(compUpper, compUpper);
                     const hasSubBom = subBoms.length > 0;
-                    const compCleanUpper = compUpper.replace(/\s+/g, ' ');
-                    const isTrackedInSklad = skladMap[compUpper] !== undefined
-                        || Object.keys(skladMap).some(k => k.replace(/\s+/g, ' ') === compCleanUpper)
-                        || (nomMap[compUpper] && getSkladStock(nomMap[compUpper]['ID Детайл']) > 0)
-                        || (nomMap[compUpper] && skladMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] !== undefined);
+                    const compNom = findNomFor(compUpper, compUpper);
+                    const compHasNomParent = !!(compNom && String(compNom['ID Родител'] || '').trim());
+                    const skladEntry = resolveSkladEntry(compCode);
+                    const isTrackedInSklad = !!skladEntry;
+                    const isMatNom = isRawMaterialNom(compCode);
 
                     const shopBuffer = invMap[compUpper] !== undefined ? invMap[compUpper] : 
                                       (nomMap[compUpper] && invMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] !== undefined ? invMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] : 0);
 
-                    const skladStock = getSkladStock(compCode);
-
                     // Child detail manufactured in-house vs warehouse material
-                    const isChildPart = hasRoutes || hasSubBom || !isTrackedInSklad;
+                    const isChildPart = hasRoutes || hasSubBom || (!isTrackedInSklad && !isMatNom);
 
                     if (isChildPart) {
                         // In-house child detail (дете на резолвер):
@@ -350,64 +412,112 @@ window.runPlanValidation = async function() {
                             routesCount: compRoutes.length,
                             opsSummary: compRoutes.map(o => o['Име на операция'] || o['Операция']).filter(Boolean).slice(0, 3).join(' → ')
                         });
-                        // Recurse into sub-assembly BOM to catch nested material deficits
+                        // Recurse into sub-assembly BOM and Nomenclature blanks to catch nested material deficits
                         const explodeSubBom = (subCode, subNeeded, visitedSet) => {
                             const subUpper = String(subCode || '').trim().toUpperCase();
                             if (!subUpper || visitedSet.has(subUpper)) return;
                             const nextVis = new Set(visitedSet);
                             nextVis.add(subUpper);
                             const nestedBoms = findBomsFor(subUpper, subUpper);
+                            const seenNestedUpper = new Set();
                             nestedBoms.forEach(nb => {
                                 const nc = String(nb['ID Компонент'] || nb['ID Съставна част'] || nb['ID Материал'] || nb['Съставна част'] || nb['Материал'] || '').trim();
                                 if (!nc) return;
                                 const ncUpper = nc.toUpperCase();
+                                seenNestedUpper.add(ncUpper);
                                 const ncRatio = parseFloat(nb['Количество']) || 1;
                                 const ncNeeded = Math.ceil(subNeeded * ncRatio);
                                 const ncHasRoutes = findRoutesFor(ncUpper, ncUpper).length > 0;
-                                const ncHasSubBom = findBomsFor(ncUpper, ncUpper).length > 0;
-                                const ncClean = ncUpper.replace(/\s+/g, ' ');
-                                const ncInSklad = skladMap[ncUpper] !== undefined || Object.keys(skladMap).some(k => k.replace(/\s+/g, ' ') === ncClean);
-                                if (ncHasRoutes || ncHasSubBom || !ncInSklad) {
+                                const ncSubBoms = findBomsFor(ncUpper, ncUpper);
+                                const ncHasSubBom = ncSubBoms.length > 0;
+                                const ncNom = findNomFor(ncUpper, ncUpper);
+                                const ncHasNomParent = !!(ncNom && String(ncNom['ID Родител'] || '').trim());
+                                const ncSkladEntry = resolveSkladEntry(nc);
+                                const ncIsMatNom = isRawMaterialNom(nc);
+                                const ncUnit = (ncNom && ncNom['Единици']) ? String(ncNom['Единици']).trim() : 'бр.';
+
+                                if (ncHasRoutes || ncHasSubBom) {
                                     explodeSubBom(ncUpper, ncNeeded, nextVis);
-                                } else {
-                                    const ncStock = getSkladStock(nc);
-                                    if (ncStock < ncNeeded) {
-                                        const def = ncNeeded - ncStock;
-                                        materialDeficits.push({ code: nc, needed: ncNeeded, available: ncStock, unit: 'бр.', deficit: def });
+                                } else if (ncSkladEntry || ncIsMatNom) {
+                                    const res = consumeSkladMaterial(nc, ncNeeded, ncUnit);
+                                    if (res.deficit > 0) {
+                                        materialDeficits.push({ code: nc, needed: ncNeeded, available: res.available, unit: ncUnit, deficit: res.deficit });
                                         errors.push({
                                             type: 'material_deficit',
-                                            title: `Дефицит в Склад Материали (под-възел ${subCode}): ${nc}`,
-                                            desc: `Нужни: ${ncNeeded} бр. | На склад: ${ncStock} бр. (Недостигат: ${def} бр.)`
+                                            title: res.tracked
+                                                ? `Дефицит в Склад Материали (под-възел ${subCode}): ${nc}`
+                                                : `Липсващ материал в Склад Материали (под-възел ${subCode}): ${nc}`,
+                                            desc: res.tracked
+                                                ? `Нужни: ${ncNeeded} ${ncUnit} | Свободни: ${res.available} ${ncUnit} (Недостигат: ${res.deficit} ${ncUnit})`
+                                                : `Нужни: ${ncNeeded} ${ncUnit} | Материалът няма запис в Склад Материали!`
                                         });
+                                    } else {
+                                        warehouseMaterialsOk.push({ code: nc, needed: ncNeeded, available: res.available, unit: ncUnit });
                                     }
+                                } else if (ncHasNomParent) {
+                                    explodeSubBom(ncUpper, ncNeeded, nextVis);
+                                } else {
+                                    warnings.push({
+                                        type: 'missing_child_route',
+                                        title: `Съставен детайл (под-възел ${subCode}): ${nc}`,
+                                        desc: `Няма маршрутна карта и липсва запис в Склад Материали.`
+                                    });
                                 }
                             });
+
+                            const subNom = findNomFor(subUpper, subUpper);
+                            const subNomParent = subNom ? String(subNom['ID Родител'] || '').trim() : '';
+                            if (subNomParent && !seenNestedUpper.has(subNomParent.toUpperCase())) {
+                                const subNorm = parseFloat(subNom['Разходна норма']) || 0;
+                                const subUnit = String(subNom['Единици'] || 'бр.').trim();
+                                const blankNeeded = Math.ceil(subNeeded * (subNorm > 0 ? subNorm : 1));
+                                const res = consumeSkladMaterial(subNomParent, blankNeeded, subUnit);
+                                if (res.deficit > 0) {
+                                    materialDeficits.push({ code: subNomParent, needed: blankNeeded, available: res.available, unit: subUnit, deficit: res.deficit });
+                                    errors.push({
+                                        type: 'material_deficit',
+                                        title: res.tracked
+                                            ? `Дефицит на заготовка (под-възел ${subCode}): ${subNomParent}`
+                                            : `Липсваща заготовка в Склад Материали (под-възел ${subCode}): ${subNomParent}`,
+                                        desc: res.tracked
+                                            ? `Нужни: ${blankNeeded} ${subUnit} | Свободни: ${res.available} ${subUnit} (Недостигат: ${res.deficit} ${subUnit})`
+                                            : `Нужни: ${blankNeeded} ${subUnit} | Заготовката няма запис в Склад Материали!`
+                                    });
+                                } else {
+                                    warehouseMaterialsOk.push({ code: subNomParent, needed: blankNeeded, available: res.available, unit: subUnit });
+                                }
+                            }
                         };
-                        if (hasSubBom) {
+                        if (hasSubBom || compHasNomParent) {
                             explodeSubBom(compUpper, needed, new Set([upperCode, compUpper]));
                         }
                     } else {
                         // Purchased material / standard component from warehouse
-                        if (skladStock < needed) {
-                            const def = needed - skladStock;
+                        const compUnit = (compNom && compNom['Единици']) ? String(compNom['Единици']).trim() : 'бр.';
+                        const res = consumeSkladMaterial(compCode, needed, compUnit);
+                        if (res.deficit > 0) {
                             materialDeficits.push({
                                 code: compCode,
                                 needed,
-                                available: skladStock,
-                                unit: 'бр.',
-                                deficit: def
+                                available: res.available,
+                                unit: compUnit,
+                                deficit: res.deficit
                             });
                             errors.push({
                                 type: 'material_deficit',
-                                title: `Дефицит в Склад Материали: ${compCode}`,
-                                desc: `Нужни: ${needed} бр. | На склад: ${skladStock} бр. (Недостигат: ${def} бр.)`
+                                title: res.tracked
+                                    ? `Дефицит в Склад Материали: ${compCode}`
+                                    : `Липсващ материал в Склад Материали: ${compCode}`,
+                                desc: res.tracked
+                                    ? `Нужни: ${needed} ${compUnit} | Свободни: ${res.available} ${compUnit} (Недостигат: ${res.deficit} ${compUnit})`
+                                    : `Нужни: ${needed} ${compUnit} | Материалът няма запис в Склад Материали!`
                             });
                         } else {
                             warehouseMaterialsOk.push({
                                 code: compCode,
                                 needed,
-                                available: skladStock,
-                                unit: 'бр.'
+                                available: res.available,
+                                unit: compUnit
                             });
                         }
                     }
@@ -417,27 +527,30 @@ window.runPlanValidation = async function() {
                 // Source material (заготовка / родител) and consumption norm are defined in Nomenclature!
                 recipeType = 'nom';
                 const totalMatNeeded = Math.ceil(targetQty * (norm > 0 ? norm : 1));
-                const skladStock = getSkladStock(nomParent);
+                const res = consumeSkladMaterial(nomParent, totalMatNeeded, unit);
 
-                if (skladStock < totalMatNeeded) {
-                    const def = totalMatNeeded - skladStock;
+                if (res.deficit > 0) {
                     materialDeficits.push({
                         code: nomParent,
                         needed: totalMatNeeded,
-                        available: skladStock,
+                        available: res.available,
                         unit: unit,
-                        deficit: def
+                        deficit: res.deficit
                     });
                     errors.push({
                         type: 'material_deficit',
-                        title: `Дефицит на заготовка: ${nomParent}`,
-                        desc: `Нужни за плана: ${totalMatNeeded} ${unit} | На склад: ${skladStock} ${unit} (Недостигат: ${def} ${unit})`
+                        title: res.tracked
+                            ? `Дефицит на заготовка: ${nomParent}`
+                            : `Липсваща заготовка в Склад Материали: ${nomParent}`,
+                        desc: res.tracked
+                            ? `Нужни за плана: ${totalMatNeeded} ${unit} | Свободни: ${res.available} ${unit} (Недостигат: ${res.deficit} ${unit})`
+                            : `Нужни за плана: ${totalMatNeeded} ${unit} | Заготовката няма запис в Склад Материали!`
                     });
                 } else {
                     warehouseMaterialsOk.push({
                         code: nomParent,
                         needed: totalMatNeeded,
-                        available: skladStock,
+                        available: res.available,
                         unit: unit
                     });
                 }
@@ -477,6 +590,14 @@ window.runPlanValidation = async function() {
                 rating
             };
         });
+
+        validatorAggregatedDeficits = Object.values(aggregatedDemandMap)
+            .map(m => ({
+                ...m,
+                deficit: Math.max(0, m.needed - m.initialStock)
+            }))
+            .filter(m => m.deficit > 0)
+            .sort((a, b) => b.deficit - a.deficit);
 
         // Render UI
         renderValidatorResults();
@@ -576,6 +697,19 @@ function renderValidatorResults() {
             <button type="button" onclick="filterValidatorList('warn')" style="padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 0.85em; cursor: pointer; border: 1px solid ${currentValidatorFilter === 'warn' ? '#f59e0b' : '#cbd5e1'}; background: ${currentValidatorFilter === 'warn' ? '#fffbeb' : 'white'}; color: ${currentValidatorFilter === 'warn' ? '#b45309' : '#64748b'};">Препоръки (${warnsCount})</button>
             <button type="button" onclick="filterValidatorList('ok')" style="padding: 6px 14px; border-radius: 6px; font-weight: 700; font-size: 0.85em; cursor: pointer; border: 1px solid ${currentValidatorFilter === 'ok' ? '#10b981' : '#cbd5e1'}; background: ${currentValidatorFilter === 'ok' ? '#f0fdf4' : 'white'}; color: ${currentValidatorFilter === 'ok' ? '#15803d' : '#64748b'};">Напълно готови (${okCount})</button>
         </div>
+
+        ${validatorAggregatedDeficits.length > 0 ? `
+            <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px 16px; margin-bottom: 15px;">
+                <div style="font-weight: 800; color: #991b1b; font-size: 0.92em; margin-bottom: 6px;">📦 Обобщен месечен дефицит по материали (${validatorAggregatedDeficits.length} позиции):</div>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 0.82em;">
+                    ${validatorAggregatedDeficits.map(d => `
+                        <span style="background: #ffffff; border: 1px solid #fca5a5; border-radius: 6px; padding: 4px 8px; color: #7f1d1d;">
+                            <b>${escapeValidatorHtml(d.code)}</b>: нужни ${d.needed} ${escapeValidatorHtml(d.unit)}, ${d.tracked ? `налични ${d.initialStock}` : 'липсва в Склад'} → <b style="color:#dc2626;">-${d.deficit} ${escapeValidatorHtml(d.unit)}</b>
+                        </span>
+                    `).join('')}
+                </div>
+            </div>
+        ` : ''}
 
         <!-- Detail Cards List -->
         <div style="display: flex; flex-direction: column; gap: 12px;">

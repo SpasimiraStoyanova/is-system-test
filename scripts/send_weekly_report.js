@@ -8,39 +8,97 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const RECIPIENT_EMAIL = process.env.RECIPIENT_EMAIL || 'sstoyanova.amci@gmail.com';
 
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function isSystemOperator(opName) {
+    const op = String(opName || '').trim().toUpperCase();
+    return op === 'СИСТЕМА' || op.startsWith('СИСТЕМА ') || op.startsWith('СИСТЕМА(') || op.includes('СИСТЕМА (');
+}
+
+function getSofiaYmd(date) {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Sofia',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(date);
+}
+
+function getSofiaMidnightUtcIso(ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const probeUtc = new Date(Date.UTC(y, m - 1, d, 0, 0, 0));
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Europe/Sofia',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false
+    }).formatToParts(probeUtc);
+    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    const sofiaAtUtcMidnight = Date.UTC(
+        Number(map.year), Number(map.month) - 1, Number(map.day),
+        Number(map.hour) === 24 ? 0 : Number(map.hour), Number(map.minute), Number(map.second)
+    );
+    const offsetMs = sofiaAtUtcMidnight - probeUtc.getTime();
+    return new Date(probeUtc.getTime() - offsetMs).toISOString();
+}
+
 async function fetchSupabase(table, query = '') {
-    const url = `${SUPABASE_URL}/rest/v1/${table}?${query}`;
-    const res = await fetch(url, {
-        headers: {
-            'apikey': SUPABASE_ANON_KEY,
-            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-            'Content-Type': 'application/json'
+    const pageSize = 1000;
+    const allRows = [];
+    let start = 0;
+
+    while (true) {
+        const url = query ? `${SUPABASE_URL}/rest/v1/${table}?${query}` : `${SUPABASE_URL}/rest/v1/${table}`;
+        const res = await fetch(url, {
+            headers: {
+                'apikey': SUPABASE_ANON_KEY,
+                'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+                'Content-Type': 'application/json',
+                'Range-Unit': 'items',
+                'Range': `${start}-${start + pageSize - 1}`
+            }
+        });
+        if (res.status === 416) break;
+        if (!res.ok) {
+            throw new Error(`Failed to fetch ${table}: ${res.status} ${res.statusText}`);
         }
-    });
-    if (!res.ok) {
-        throw new Error(`Failed to fetch ${table}: ${res.statusText}`);
+        const batch = await res.json();
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        allRows.push(...batch);
+        if (batch.length < pageSize) break;
+        start += pageSize;
     }
-    return res.json();
+
+    return allRows;
 }
 
 async function run() {
     console.log('Generating AMCI Weekly Executive Report...');
     const now = new Date();
-    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    sevenDaysAgo.setHours(0, 0, 0, 0);
+    const todayStr = getSofiaYmd(now);
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const sevenDaysAgoYmd = new Date(Date.UTC(ty, tm - 1, td - 7)).toISOString().slice(0, 10);
+    const next7DaysIso = new Date(Date.UTC(ty, tm - 1, td + 7)).toISOString().slice(0, 10);
 
-    const startIso = sevenDaysAgo.toISOString();
+    const startIso = getSofiaMidnightUtcIso(sevenDaysAgoYmd);
     const endIso = now.toISOString();
-    const next7DaysIso = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const todayStr = now.toISOString().split('T')[0];
 
     // Fetch data in parallel
-    const [otcheti, sklad, inventory, events, personal] = await Promise.all([
-        fetchSupabase('otcheti', `Дата=gte.${startIso}&Дата=lte.${endIso}&limit=20000&order=Дата.desc`),
-        fetchSupabase('sklad', `limit=20000`),
-        fetchSupabase('inventory', `limit=20000`),
-        fetchSupabase('factory_events', `limit=20000`),
-        fetchSupabase('personal', `limit=500`)
+    const [otcheti, sklad, inventory, skladBufferi, events, personal] = await Promise.all([
+        fetchSupabase('otcheti', `Дата=gte.${startIso}&Дата=lte.${endIso}&order=Дата.desc,id.desc`),
+        fetchSupabase('sklad', ''),
+        fetchSupabase('inventory', ''),
+        fetchSupabase('sklad_bufferi', ''),
+        fetchSupabase('factory_events', ''),
+        fetchSupabase('personal', '')
     ]);
 
     // 1. Calculate Production KPIs
@@ -54,23 +112,36 @@ async function run() {
         const qty = parseFloat(r['Количество']) || 0;
         const status = String(r['Статус'] || '').trim();
         const opName = String(r['Оператор'] || 'Неизвестен').trim();
-        const isScrap = status === 'Брак' || String(r['Операция'] || '').toLowerCase().includes('брак');
 
-        if (isScrap) {
-            totalScrap += qty;
-        } else {
-            totalProduced += qty;
+        if (isSystemOperator(opName)) return;
+        if (status !== 'Отчетено' && status !== 'Брак') return;
+
+        if (status === 'Брак') {
+            const scrapQty = Math.abs(qty);
+            if (scrapQty <= 0) return;
+            totalScrap += scrapQty;
+
+            if (!itemMap[part]) itemMap[part] = { code: part, produced: 0, scrap: 0, ops: new Set() };
+            itemMap[part].scrap += scrapQty;
+            if (r['Операция']) itemMap[part].ops.add(r['Операция']);
+
+            if (!operatorMap[opName]) operatorMap[opName] = { name: opName, produced: 0, scrap: 0, count: 0 };
+            operatorMap[opName].count += 1;
+            operatorMap[opName].scrap += scrapQty;
+            return;
         }
 
+        // status === 'Отчетено': count only positive quantities
+        if (qty <= 0) return;
+        totalProduced += qty;
+
         if (!itemMap[part]) itemMap[part] = { code: part, produced: 0, scrap: 0, ops: new Set() };
-        if (isScrap) itemMap[part].scrap += qty;
-        else itemMap[part].produced += qty;
+        itemMap[part].produced += qty;
         if (r['Операция']) itemMap[part].ops.add(r['Операция']);
 
         if (!operatorMap[opName]) operatorMap[opName] = { name: opName, produced: 0, scrap: 0, count: 0 };
         operatorMap[opName].count += 1;
-        if (isScrap) operatorMap[opName].scrap += qty;
-        else operatorMap[opName].produced += qty;
+        operatorMap[opName].produced += qty;
     });
 
     const totalWork = totalProduced + totalScrap;
@@ -92,16 +163,44 @@ async function run() {
         }
     });
 
-    const criticalParts = [];
+    const invStockByKey = {};
+    const invDisplayCodeByNorm = {};
     inventory.forEach(inv => {
-        const stock = parseFloat(inv['Общо']) || 0;
-        const minStock = parseFloat(inv['Минимално количество/Буфер']) || 0;
-        if (minStock > 0 && stock < minStock) {
+        const rawCode = String(inv['ID Детайл'] || '').trim();
+        const code = rawCode.toLowerCase();
+        if (!code) return;
+        if (!invDisplayCodeByNorm[code]) invDisplayCodeByNorm[code] = rawCode;
+        const opKey = String(inv['Операция'] || '').trim().toLowerCase() || 'готов продукт';
+        const qty = parseFloat(inv['Количество']) || 0;
+        const key = `${code}||${opKey}`;
+        invStockByKey[key] = (invStockByKey[key] || 0) + qty;
+    });
+
+    const bufferMap = {};
+    skladBufferi.forEach(b => {
+        const rawCode = String(b['ID Детайл'] || '').trim();
+        const code = rawCode.toLowerCase();
+        if (!code) return;
+        const opRaw = String(b['Операция'] || '').trim();
+        const opKey = opRaw ? opRaw.toLowerCase() : 'готов продукт';
+        const minStock = parseFloat(b['Буфер']) || 0;
+        bufferMap[`${code}||${opKey}`] = {
+            code: invDisplayCodeByNorm[code] || rawCode,
+            opKey,
+            minStock
+        };
+    });
+
+    const criticalParts = [];
+    Object.values(bufferMap).forEach(buf => {
+        if (buf.minStock <= 0) return;
+        const stock = invStockByKey[`${buf.code.toLowerCase()}||${buf.opKey}`] || 0;
+        if (stock < buf.minStock) {
             criticalParts.push({
-                code: inv['ID Детайл'],
+                code: buf.code,
                 stock,
-                minStock,
-                deficit: Math.max(0, minStock - stock),
+                minStock: buf.minStock,
+                deficit: Math.max(0, buf.minStock - stock),
                 unit: 'бр.'
             });
         }
@@ -119,8 +218,8 @@ async function run() {
     const topItems = Object.values(itemMap).sort((a, b) => b.produced - a.produced).slice(0, 8);
     const topOperators = Object.values(operatorMap).sort((a, b) => b.produced - a.produced);
 
-    const startBg = sevenDaysAgo.toLocaleDateString('bg-BG');
-    const endBg = now.toLocaleDateString('bg-BG');
+    const startBg = new Date(startIso).toLocaleDateString('bg-BG', { timeZone: 'Europe/Sofia' });
+    const endBg = now.toLocaleDateString('bg-BG', { timeZone: 'Europe/Sofia' });
 
     // Build Executive HTML Email
     const html = `
@@ -219,7 +318,7 @@ async function run() {
                     const itPct = itTotal > 0 ? ((it.scrap / itTotal) * 100).toFixed(1) : '0';
                     return `
                       <tr style="border-bottom:1px solid #f1f5f9;">
-                        <td style="font-weight:700; color:#1e293b;">${it.code}</td>
+                        <td style="font-weight:700; color:#1e293b;">${escapeHtml(it.code)}</td>
                         <td style="text-align:center; font-weight:800; color:#047857;">${it.produced.toLocaleString('bg-BG')} бр.</td>
                         <td style="text-align:center; color:${it.scrap > 0 ? '#b91c1c' : '#94a3b8'}; font-weight:bold;">${it.scrap} бр.</td>
                         <td style="text-align:center; color:${parseFloat(itPct) > 2 ? '#b91c1c' : '#64748b'}; font-weight:bold;">${itPct}%</td>
@@ -246,10 +345,10 @@ async function run() {
                 </tr>
                 ${criticalMaterials.slice(0, 6).map(m => `
                   <tr style="border-bottom:1px solid #fef3c7;">
-                    <td style="font-weight:700; color:#1e293b;">${m.code}</td>
-                    <td style="text-align:center; font-weight:800; color:#b91c1c;">${m.stock.toLocaleString('bg-BG')} ${m.unit}</td>
-                    <td style="text-align:center; color:#64748b;">${m.minStock.toLocaleString('bg-BG')} ${m.unit}</td>
-                    <td style="text-align:center; font-weight:bold; color:#b91c1c;">-${m.deficit.toLocaleString('bg-BG')} ${m.unit}</td>
+                    <td style="font-weight:700; color:#1e293b;">${escapeHtml(m.code)}</td>
+                    <td style="text-align:center; font-weight:800; color:#b91c1c;">${m.stock.toLocaleString('bg-BG')} ${escapeHtml(m.unit)}</td>
+                    <td style="text-align:center; color:#64748b;">${m.minStock.toLocaleString('bg-BG')} ${escapeHtml(m.unit)}</td>
+                    <td style="text-align:center; font-weight:bold; color:#b91c1c;">-${m.deficit.toLocaleString('bg-BG')} ${escapeHtml(m.unit)}</td>
                   </tr>
                 `).join('')}
               </table>
@@ -273,10 +372,10 @@ async function run() {
                 </tr>
                 ${upcomingEvents.slice(0, 4).map(e => `
                   <tr style="border-bottom:1px solid #cffafe;">
-                    <td style="font-weight:700; color:${e.event_date < todayStr ? '#b91c1c' : '#1e293b'};">${e.event_date || '—'}</td>
-                    <td style="font-weight:700; color:#4338ca;">${e.machine_name}</td>
-                    <td>${e.title}</td>
-                    <td style="text-align:right; font-weight:bold; color:#b91c1c;">${e.priority || 'Нормален'}</td>
+                    <td style="font-weight:700; color:${e.event_date < todayStr ? '#b91c1c' : '#1e293b'};">${escapeHtml(e.event_date || '—')}</td>
+                    <td style="font-weight:700; color:#4338ca;">${escapeHtml(e.machine_name)}</td>
+                    <td>${escapeHtml(e.title)}</td>
+                    <td style="text-align:right; font-weight:bold; color:#b91c1c;">${escapeHtml(e.priority || 'Нормален')}</td>
                   </tr>
                 `).join('')}
               </table>

@@ -101,9 +101,12 @@ async function initTerminal() {
     } else { 
         document.getElementById('uiOperatorName').innerText = currentOperator; 
         OneSignalDeferred.push(function(OneSignal) { 
-            OneSignal.login(currentEmail); 
-            if (currentOperator) OneSignal.User.addTag("operator_name", currentOperator);
-            if (currentMachine) OneSignal.User.addTag("machine", currentMachine);
+            try {
+                if (OneSignal.User && typeof OneSignal.User.addTag === 'function') {
+                    if (currentOperator) OneSignal.User.addTag("operator_name", currentOperator);
+                    if (currentMachine) OneSignal.User.addTag("machine", currentMachine);
+                }
+            } catch(e) {}
         });
     }
     let loadedViaMachine = false;
@@ -307,18 +310,23 @@ function triggerPushPrompt() {
     OneSignalDeferred.push(async function(OneSignal) { try { Swal.close(); await OneSignal.Notifications.requestPermission(); } catch(e) { console.error("Грешка:", e); } });
 }
 
+let _openingDossierFromProfile = false;
+
 function openWorkerDossierFromProfile() {
     const emailInput = document.getElementById('swal-email');
     const enteredEmail = (emailInput && emailInput.value.trim()) || currentEmail || localStorage.getItem('mes_email');
+    _openingDossierFromProfile = true;
     Swal.close();
     if (typeof openTerminalDossier === 'function') {
         openTerminalDossier(enteredEmail);
     } else {
+        _openingDossierFromProfile = false;
         console.error("openTerminalDossier is not available");
     }
 }
 
 async function setupProfile() {
+    _openingDossierFromProfile = false;
     const unreadBadgeHtml = (typeof window.latestDossierUnreadCount === 'number' && window.latestDossierUnreadCount > 0)
         ? ' <span style="background:#ef4444; color:#fff; border-radius:9999px; min-width:18px; height:18px; padding:0 5px; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:900;">' + window.latestDossierUnreadCount + '</span>'
         : '';
@@ -370,6 +378,9 @@ async function setupProfile() {
             if (typeof loadTasks === 'function') loadTasks(false, true);
         }
         Swal.fire({icon: 'success', title: 'Профилът е одобрен!', timer: 1500, showConfirmButton: false});
+    } else if (_openingDossierFromProfile) {
+        _openingDossierFromProfile = false;
+        return;
     } else if (!currentOperator) { Swal.fire('Внимание', 'Имейлът е задължителен!', 'error').then(() => location.reload()); }
 }
 
@@ -552,6 +563,23 @@ async function promptLocationResolution(geoInfo, getLocationFn) {
     return currentGeo;
 }
 
+function resetTerminalStateOnClockOut() {
+    try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
+    activeTaskId = null;
+    if (Array.isArray(globalTasks)) {
+        globalTasks.forEach(t => { t.isTaken = false; });
+    }
+    isUserCheckedIn = false;
+    currentTaskFilter = 'ready';
+    const readyFilterBtn = document.getElementById('filter_ready');
+    if (readyFilterBtn) {
+        document.querySelectorAll('.t-filter-btn').forEach(btn => btn.classList.remove('active'));
+        readyFilterBtn.classList.add('active');
+    } else if (typeof switchPackingTab === 'function') {
+        switchPackingTab('tasks');
+    }
+}
+
 async function processCheckIn(actionType) {
     if (_isCheckingIn) return;
     if (!currentEmail) { Swal.fire('Внимание', 'Моля, въведете вашия имейл в настройките на профила (⚙️).', 'warning'); return; }
@@ -585,14 +613,9 @@ async function processCheckIn(actionType) {
                     await client.from('otcheti').delete().eq('Оператор', currentOperator).eq('Статус', 'Започната');
                 }
                 if (actionType === 'Излизане') {
-                    try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
-                    activeTaskId = null;
-                    if (Array.isArray(globalTasks)) {
-                        globalTasks.forEach(t => { t.isTaken = false; });
-                    }
-                    isUserCheckedIn = false;
+                    resetTerminalStateOnClockOut();
                     await Swal.fire('Информация', 'Предишната ви смяна беше приключена автоматично. Нямате регистрирано влизане за днес.', 'info');
-                    if (typeof loadTasks === 'function') loadTasks(true);
+                    if (typeof loadTasks === 'function') loadTasks(false);
                     return;
                 }
             } else {
@@ -623,11 +646,7 @@ async function processCheckIn(actionType) {
         if (insertErr) throw insertErr;
         
         if (actionType === 'Излизане') {
-            try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
-            activeTaskId = null;
-            if (Array.isArray(globalTasks)) {
-                globalTasks.forEach(t => { t.isTaken = false; });
-            }
+            resetTerminalStateOnClockOut();
             if (currentOperator) {
                 await client.from('otcheti').delete().eq('Оператор', currentOperator).eq('Статус', 'Започната');
             }
@@ -636,7 +655,7 @@ async function processCheckIn(actionType) {
         if (actionType === 'Влизане') {
             try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
             let now = new Date();
-            if (now.getHours() >= 8 && 'speechSynthesis' in window) {
+            if ((now.getHours() > 8 || (now.getHours() === 8 && now.getMinutes() > 0)) && 'speechSynthesis' in window) {
                 window.speechSynthesis.cancel(); let msg = new SpeechSynthesisUtterance("Регистрирано е закъснение."); msg.lang = 'bg-BG'; msg.rate = 1.0; msg.pitch = 1.1; window.speechSynthesis.speak(msg);
             }
         }
@@ -647,7 +666,7 @@ async function processCheckIn(actionType) {
             timer: geoInfo.forcedWithoutLocation ? 3000 : 2000, 
             showConfirmButton: false 
         }).then(() => { 
-            loadTasks(true); 
+            loadTasks(false); 
         });
     } catch (err) { 
         console.error("Check-in error:", err); 

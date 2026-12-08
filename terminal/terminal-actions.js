@@ -1445,8 +1445,9 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
         // 2. Лично известие в chekiraniya
         let targetEmail = 'ALL';
         try {
-            if (isPrevOp && taskData.prevOperator) {
-                const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', `%${taskData.prevOperator.trim()}%`).limit(1);
+            const escapedPrevOp = taskData.prevOperator ? _escapeActionIlike(taskData.prevOperator) : '';
+            if (isPrevOp && escapedPrevOp) {
+                const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', `%${escapedPrevOp}%`).limit(1);
                 if (pData && pData.length > 0 && pData[0]['Имейл']) {
                     targetEmail = pData[0]['Имейл'].trim().toLowerCase();
                 }
@@ -1486,8 +1487,9 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
         if (intermediateOp && intermediateOp.part !== targetPart) {
             try {
                 let intermEmail = 'ALL';
-                if (taskData.prevOperator) {
-                    const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', `%${taskData.prevOperator.trim()}%`).limit(1);
+                const escapedPrevOp = taskData.prevOperator ? _escapeActionIlike(taskData.prevOperator) : '';
+                if (escapedPrevOp) {
+                    const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', `%${escapedPrevOp}%`).limit(1);
                     if (pData && pData.length > 0 && pData[0]['Имейл']) intermEmail = pData[0]['Имейл'].trim().toLowerCase();
                 }
                 const intermTitle = `ℹ️ Инфо: Транзитни бройки за ${taskData.name}`;
@@ -1901,45 +1903,52 @@ function saveToOfflineQueue(insertsArray, taskId, successMsg, keepTaken = false)
     });
 }
 
+let isSyncingOfflineReports = false;
+
 async function syncOfflineReports() {
-    if (!navigator.onLine) return;
+    if (isSyncingOfflineReports || !navigator.onLine) return;
     let queue = getOfflineQueue();
     if (queue.length === 0) return;
 
-    let newQueue = [];
-    let hasSynced = false;
+    isSyncingOfflineReports = true;
+    try {
+        let newQueue = [];
+        let hasSynced = false;
 
-    for (let i = 0; i < queue.length; i++) {
-        let item = queue[i];
-        let success = true;
+        for (let i = 0; i < queue.length; i++) {
+            let item = queue[i];
+            let success = true;
 
-        if (item.inserts && item.inserts.length > 0) {
-            let firstInsert = item.inserts[0];
-            try {
-                const { data, error } = await client.from('otcheti').select('id').eq('Дата', firstInsert['Дата']).eq('Оператор', firstInsert['Оператор']).limit(1);
-                if (error) throw error;
-                if (data && data.length > 0) {
+            if (item.inserts && item.inserts.length > 0) {
+                let firstInsert = item.inserts[0];
+                try {
+                    const { data, error } = await client.from('otcheti').select('id').eq('Дата', firstInsert['Дата']).eq('Оператор', firstInsert['Оператор']).limit(1);
+                    if (error) throw error;
+                    if (data && data.length > 0) {
+                        hasSynced = true;
+                        continue;
+                    }
+                    const { error: insErr } = await client.from('otcheti').insert(item.inserts);
+                    if (insErr) throw insErr;
                     hasSynced = true;
-                    continue;
+                    // if (typeof executeSkladUpdates === 'function') await executeSkladUpdates(item.inserts);
+                } catch (err) {
+                    console.error("Грешка при офлайн синхронизация", err);
+                    success = false;
                 }
-                const { error: insErr } = await client.from('otcheti').insert(item.inserts);
-                if (insErr) throw insErr;
-                hasSynced = true;
-                // if (typeof executeSkladUpdates === 'function') await executeSkladUpdates(item.inserts);
-            } catch (err) {
-                console.error("Грешка при офлайн синхронизация", err);
-                success = false;
+            }
+            if (!success) {
+                newQueue.push(item);
             }
         }
-        if (!success) {
-            newQueue.push(item);
-        }
-    }
 
-    localStorage.setItem('offlineReportsQueue', JSON.stringify(newQueue));
-    if (hasSynced && newQueue.length === 0) {
-        Swal.fire({ toast: true, position: 'bottom-end', icon: 'success', title: 'Офлайн отчетите бяха изпратени!', showConfirmButton: false, timer: 3000 });
-        loadTasks(true);
+        localStorage.setItem('offlineReportsQueue', JSON.stringify(newQueue));
+        if (hasSynced && newQueue.length === 0) {
+            Swal.fire({ toast: true, position: 'bottom-end', icon: 'success', title: 'Офлайн отчетите бяха изпратени!', showConfirmButton: false, timer: 3000 });
+            loadTasks(true);
+        }
+    } finally {
+        isSyncingOfflineReports = false;
     }
 }
 

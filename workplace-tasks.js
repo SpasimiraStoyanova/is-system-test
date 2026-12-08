@@ -23,6 +23,13 @@ function isTransferAllowed(machineName) {
     return TRANSFER_MACHINES.some(tm => norm === tm || norm.replace(/\s+/g, '') === tm.replace(/\s+/g, ''));
 }
 
+function resolveMachineCanonicalName(machineName) {
+    if (!machineName) return '';
+    const targetCompact = normalize(machineName).replace(/\s+/g, '');
+    const matched = allUniqueMachines.find(m => normalize(m).replace(/\s+/g, '') === targetCompact);
+    return matched || String(machineName).trim();
+}
+
 // Global Data
 let rawPlans = [];
 let rawBom = [];
@@ -584,6 +591,18 @@ function calculateAllMachineTasks() {
         return pYear === selectedYear && pMonth.toLowerCase() === selectedMonth.toLowerCase();
     });
 
+    let activePlanPeriodKeys = new Set();
+    let activePlanPeriodsMap = new Map();
+    filteredPlans.forEach(p => {
+        let pY = parseInt(p['Година'], 10);
+        let pM = String(p['Месец'] || '').trim();
+        if (pY && !isNaN(pY) && pM && pM.toUpperCase() !== 'ALL') {
+            let pk = `${pY}___${normalize(pM)}`;
+            activePlanPeriodKeys.add(pk);
+            if (!activePlanPeriodsMap.has(pk)) activePlanPeriodsMap.set(pk, { year: pY, month: pM });
+        }
+    });
+
     let activePeriodNorms = [...new Set(filteredPlans.map(p => {
         let pm = (p['Месец'] && p['Година'])
             ? `${p['Месец']} ${p['Година']}`.trim()
@@ -606,11 +625,19 @@ function calculateAllMachineTasks() {
     filteredPlans.forEach(plan => {
         let planItemName = String(plan['Вътрешно име'] || '').trim();
         let planQty = parseFloat(plan['Целево количество']) || 0;
+        let planYear = parseInt(plan['Година'], 10);
+        let planMonth = String(plan['Месец'] || '').trim();
+        let planPeriodKey = (planYear && !isNaN(planYear) && planMonth && planMonth.toUpperCase() !== 'ALL')
+            ? `${planYear}___${normalize(planMonth)}`
+            : '';
         let rootCode = codeByName[normalize(planItemName)] || normalize(planItemName);
 
-        if (!neededDetails[rootCode]) neededDetails[rootCode] = { targetQty: 0, planSources: new Set() };
+        if (!neededDetails[rootCode]) neededDetails[rootCode] = { targetQty: 0, planSources: new Set(), planPeriods: new Map() };
         neededDetails[rootCode].targetQty += planQty;
         neededDetails[rootCode].planSources.add(planItemName);
+        if (planPeriodKey && !neededDetails[rootCode].planPeriods.has(planPeriodKey)) {
+            neededDetails[rootCode].planPeriods.set(planPeriodKey, { year: planYear, month: planMonth });
+        }
 
         function expandChildren(parentCode, currentQty, visited = new Set([rootCode])) {
             let children = rawBom.filter(b => normalize(b['ID Родител'] || b['ID Детайл']) === parentCode);
@@ -620,9 +647,12 @@ function calculateAllMachineTasks() {
                 let mult = parseFloat(c['Количество']) || 1;
                 let childQty = currentQty * mult;
 
-                if (!neededDetails[childCode]) neededDetails[childCode] = { targetQty: 0, planSources: new Set() };
+                if (!neededDetails[childCode]) neededDetails[childCode] = { targetQty: 0, planSources: new Set(), planPeriods: new Map() };
                 neededDetails[childCode].targetQty += childQty;
                 neededDetails[childCode].planSources.add(planItemName);
+                if (planPeriodKey && !neededDetails[childCode].planPeriods.has(planPeriodKey)) {
+                    neededDetails[childCode].planPeriods.set(planPeriodKey, { year: planYear, month: planMonth });
+                }
 
                 let nextVisited = new Set(visited);
                 nextVisited.add(childCode);
@@ -653,17 +683,22 @@ function calculateAllMachineTasks() {
     let transferMap = {}; // detailId||opNum -> { assignedMachine, originalMachine, order, notes }
 
     let sortedPriorities = [...rawPriorities].sort((a, b) => {
+        let aIsAll = normalize(a.plan_month) === 'all' ? 0 : 1;
+        let bIsAll = normalize(b.plan_month) === 'all' ? 0 : 1;
+        if (aIsAll !== bIsAll) return aIsAll - bIsAll;
         let da = new Date(a.updated_at || a.created_at || 0).getTime();
         let db = new Date(b.updated_at || b.created_at || 0).getTime();
         return da - db || (a.id - b.id);
     });
 
     sortedPriorities.forEach(p => {
-        let pMachine = String(p.machine || '').trim();
+        let pMachine = resolveMachineCanonicalName(p.machine);
         let pMonth = String(p.plan_month || '').trim();
         let pYear = parseInt(p.plan_year);
 
-        let matchesPeriod = (selectedMonth === 'ALL') ? true : (pYear === selectedYear && pMonth.toLowerCase() === selectedMonth.toLowerCase());
+        let matchesPeriod = (selectedMonth === 'ALL')
+            ? (normalize(pMonth) === 'all' || activePlanPeriodKeys.has(`${pYear}___${normalize(pMonth)}`))
+            : (pYear === selectedYear && pMonth.toLowerCase() === selectedMonth.toLowerCase());
 
         if (matchesPeriod) {
             let detailCode = normalize(p.detail_id);
@@ -672,29 +707,29 @@ function calculateAllMachineTasks() {
             let rawNotes = p.notes || '';
 
             // Check original_machine from column or from [ORIG:...] in notes
-            let origM = p.original_machine || null;
+            let origM = p.original_machine ? resolveMachineCanonicalName(p.original_machine) : null;
             if (!origM && rawNotes.includes('[ORIG:')) {
                 let match = rawNotes.match(/\[ORIG:(.*?)\]/);
-                if (match) origM = match[1].trim();
+                if (match) origM = resolveMachineCanonicalName(match[1].trim());
             }
 
             let cleanNotes = rawNotes.replace(/\[ORIG:.*?\]\s*/g, '').trim();
 
             priorityMap[key] = {
-                order: parseInt(p.priority_order) || 100,
+                order: parseInt(p.priority_order) || 999,
                 score: parseFloat(p.priority_score) || 0,
                 notes: cleanNotes,
                 original_machine: origM
             };
 
-            if (origM && normalize(origM) !== normalize(pMachine)) {
+            if (origM && normalize(origM).replace(/\s+/g, '') !== normalize(pMachine).replace(/\s+/g, '')) {
                 transferMap[detailCode + '||' + opNum] = {
                     assignedMachine: pMachine,
                     originalMachine: origM,
-                    order: parseInt(p.priority_order) || 100,
+                    order: parseInt(p.priority_order) || 999,
                     notes: cleanNotes
                 };
-            } else if (origM && normalize(origM) === normalize(pMachine)) {
+            } else if (origM && normalize(origM).replace(/\s+/g, '') === normalize(pMachine).replace(/\s+/g, '')) {
                 delete transferMap[detailCode + '||' + opNum];
             }
         }
@@ -748,8 +783,8 @@ function calculateAllMachineTasks() {
             let isTransferred = false;
 
             if (transferInfo && isTransferAllowed(origMachine) && isTransferAllowed(transferInfo.assignedMachine)) {
-                effectiveMachine = transferInfo.assignedMachine;
-                isTransferred = true;
+                effectiveMachine = resolveMachineCanonicalName(transferInfo.assignedMachine);
+                isTransferred = (normalize(effectiveMachine).replace(/\s+/g, '') !== normalize(origMachine).replace(/\s+/g, ''));
             }
 
             if (!machineTasksMap[effectiveMachine]) machineTasksMap[effectiveMachine] = [];
@@ -860,7 +895,7 @@ function calculateAllMachineTasks() {
             // Check saved priority
             let prioKey = normalize(effectiveMachine) + '||' + detailCode + '||' + opNum;
             let savedPrio = priorityMap[prioKey];
-            let priorityOrder = (savedPrio && savedPrio.order <= 10) ? savedPrio.order : null;
+            let priorityOrder = (savedPrio && savedPrio.order > 0 && savedPrio.order < 999) ? savedPrio.order : null;
             let notes = savedPrio ? savedPrio.notes : (transferInfo ? transferInfo.notes : '');
 
             machineTasksMap[effectiveMachine].push({
@@ -874,6 +909,7 @@ function calculateAllMachineTasks() {
                 op_name: opName,
                 op_desc: String(route['Описание'] || route['Инструкция за оставяне'] || '').trim(),
                 plan_sources: Array.from(needInfo.planSources).join(', '),
+                plan_periods: needInfo.planPeriods ? Array.from(needInfo.planPeriods.values()) : [],
                 target_qty: targetQty,
                 done_qty: doneQty,
                 remain_qty: remainQty,
@@ -1058,7 +1094,7 @@ function renderAllMachines() {
             `;
         } else {
             visibleTasks.forEach(t => {
-                let hasPrio = (t.priority_order !== null && t.priority_order !== undefined && t.priority_order <= 10);
+                let hasPrio = (t.priority_order !== null && t.priority_order !== undefined && t.priority_order > 0 && t.priority_order < 999);
                 let isTop3 = hasPrio && (t.priority_order <= 3);
                 let statusClass = `status-${t.status}`;
                 let statusPill = '';
@@ -1312,8 +1348,10 @@ function initAllSortables() {
                 let op = parseInt(evt.item.getAttribute('data-op'));
                 handleTaskTransferred(detail, op, fromMachine, toMachine);
             },
-            onEnd: function () {
-                reindexMachineTasks(machineName, listEl);
+            onEnd: function (evt) {
+                if (evt.from === evt.to && evt.oldIndex !== evt.newIndex) {
+                    reindexMachineTasks(machineName, listEl);
+                }
             }
         });
         sortableInstances.push(sortable);
@@ -1321,6 +1359,9 @@ function initAllSortables() {
 }
 
 function handleTaskTransferred(detailId, opNum, fromMachine, toMachine) {
+    fromMachine = resolveMachineCanonicalName(fromMachine);
+    toMachine = resolveMachineCanonicalName(toMachine);
+
     if (!isTransferAllowed(fromMachine) || !isTransferAllowed(toMachine)) {
         Swal.fire('Непозволено прехвърляне', 'Прехвърляне на операции е разрешено единствено между: EMCO (стар), EMCO и HAAS ST 10.', 'warning');
         renderAllMachines();
@@ -1328,7 +1369,8 @@ function handleTaskTransferred(detailId, opNum, fromMachine, toMachine) {
     }
 
     let fromList = machineTasksMap[fromMachine] || [];
-    let toList = machineTasksMap[toMachine] || [];
+    if (!machineTasksMap[toMachine]) machineTasksMap[toMachine] = [];
+    let toList = machineTasksMap[toMachine];
 
     let taskIdx = fromList.findIndex(t => t.detail_id === detailId && t.op_num === opNum);
     if (taskIdx === -1) {
@@ -1338,7 +1380,7 @@ function handleTaskTransferred(detailId, opNum, fromMachine, toMachine) {
 
     let task = fromList.splice(taskIdx, 1)[0];
     task.machine = toMachine;
-    task.is_transferred = (normalize(task.machine) !== normalize(task.original_machine));
+    task.is_transferred = (normalize(task.machine).replace(/\s+/g, '') !== normalize(task.original_machine).replace(/\s+/g, ''));
     if (!task.is_transferred && task.notes) {
         task.notes = task.notes.replace(/\[ORIG:.*?\]\s*/g, '').trim();
     }
@@ -1367,7 +1409,17 @@ function openTransferDialog(currentMachine, detailId, opNum) {
     const task = list.find(t => t.detail_id === detailId && t.op_num === opNum);
     if (!task) return;
 
-    const targets = ['EMCO (стар)', 'EMCO', 'HAAS ST 10'].filter(m => normalize(m) !== normalize(currentMachine));
+    const currentCompact = normalize(currentMachine).replace(/\s+/g, '');
+    const targets = [];
+    const seenTargets = new Set();
+    ['EMCO (стар)', 'EMCO', 'HAAS ST 10'].forEach(candidate => {
+        const canonical = resolveMachineCanonicalName(candidate);
+        const compact = normalize(canonical).replace(/\s+/g, '');
+        if (compact && compact !== currentCompact && !seenTargets.has(compact)) {
+            seenTargets.add(compact);
+            targets.push(canonical);
+        }
+    });
 
     let optionsHtml = targets.map(m => `<button class="swal2-confirm swal2-styled" data-from="${escapeHtml(currentMachine)}" data-to="${escapeHtml(m)}" data-detail="${escapeHtml(detailId)}" data-op="${opNum}" onclick="confirmQuickTransfer(this.dataset.from, this.dataset.to, this.dataset.detail, Number(this.dataset.op))" style="background-color:#7e22ce; width:100%; margin:8px 0; font-size:1.05em;">🏭 Прехвърли на ${escapeHtml(m)}</button>`).join('');
 
@@ -1407,7 +1459,7 @@ function reindexMachineTasks(machineName, listEl) {
 
     let newOrderList = [];
     const itemEls = listEl.querySelectorAll('.task-item[data-detail]');
-    itemEls.forEach((el, index) => {
+    itemEls.forEach((el) => {
         let detail = el.getAttribute('data-detail');
         let op = parseInt(el.getAttribute('data-op'));
         let task = machineTasks.find(t => t.detail_id === detail && t.op_num === op);
@@ -1419,6 +1471,27 @@ function reindexMachineTasks(machineName, listEl) {
     machineTasks.forEach(t => {
         if (!newOrderList.includes(t)) {
             newOrderList.push(t);
+        }
+    });
+
+    newOrderList.forEach((task, index) => {
+        task.priority_order = Math.min(index + 1, 998);
+        task.has_custom_priority = true;
+    });
+
+    itemEls.forEach((el) => {
+        let detail = el.getAttribute('data-detail');
+        let op = parseInt(el.getAttribute('data-op'));
+        let task = newOrderList.find(t => t.detail_id === detail && t.op_num === op);
+        const badge = el.querySelector('.prio-badge');
+        if (task && badge) {
+            badge.classList.add('top-3');
+            badge.style.opacity = '';
+            badge.style.background = '';
+            badge.style.cursor = 'pointer';
+            badge.textContent = `⭐ ${task.priority_order}`;
+            badge.title = `Приоритет #${task.priority_order} (Кликнете за премахване)`;
+            badge.setAttribute('onclick', "var el=this.closest('.task-item'); clearTaskPriority(el.dataset.machine, el.dataset.detail, Number(el.dataset.op))");
         }
     });
 
@@ -1566,6 +1639,27 @@ function setSaveStatus(hasChanges) {
 async function saveAllPriorities() {
     const selectedYear = parseInt(document.getElementById('selectYear').value) || 2026;
     const selectedMonth = document.getElementById('selectMonth').value;
+    const isAllMonths = (selectedMonth === 'ALL');
+
+    const targetPeriodsMap = new Map();
+    if (!isAllMonths) {
+        targetPeriodsMap.set(`${selectedYear}___${normalize(selectedMonth)}`, { year: selectedYear, month: selectedMonth });
+    } else {
+        Object.keys(machineTasksMap).forEach(m => {
+            (machineTasksMap[m] || []).forEach(t => {
+                (t.plan_periods || []).forEach(pp => {
+                    if (pp && pp.year && pp.month && pp.month.toUpperCase() !== 'ALL') {
+                        targetPeriodsMap.set(`${pp.year}___${normalize(pp.month)}`, { year: pp.year, month: pp.month });
+                    }
+                });
+            });
+        });
+        if (targetPeriodsMap.size === 0) {
+            Swal.fire('Изберете месец', 'Моля, изберете конкретен месец от падащото меню, преди да запазите приоритетите.', 'warning');
+            return;
+        }
+    }
+    const targetPeriods = Array.from(targetPeriodsMap.values());
 
     let allTasksToSave = [];
     let machinesToCleanForTask = [];
@@ -1574,7 +1668,7 @@ async function saveAllPriorities() {
         let tasks = machineTasksMap[m] || [];
         tasks.forEach(t => {
             let noteContent = t.notes || '';
-            let hasPriority = (t.priority_order !== null && t.priority_order !== undefined && t.priority_order <= 10);
+            let hasPriority = (t.priority_order !== null && t.priority_order !== undefined && t.priority_order > 0 && t.priority_order < 999);
             let isTransferred = t.is_transferred;
             let hasNote = !!noteContent.trim();
 
@@ -1582,12 +1676,18 @@ async function saveAllPriorities() {
                 return; // Do NOT save default unprioritized tasks
             }
 
+            const taskPeriods = isAllMonths
+                ? (t.plan_periods || []).filter(pp => pp && pp.year && pp.month && pp.month.toUpperCase() !== 'ALL')
+                : [{ year: selectedYear, month: selectedMonth }];
+            if (taskPeriods.length === 0) return;
+
             if (t.is_transferred && t.original_machine) {
                 noteContent = `[ORIG:${t.original_machine}] ` + noteContent.replace(/\[ORIG:.*?\]\s*/g, '').trim();
                 machinesToCleanForTask.push({
                     machineToDelete: t.original_machine,
                     detail_id: t.detail_id,
-                    op_num: t.op_num
+                    op_num: t.op_num,
+                    periods: taskPeriods
                 });
             } else {
                 noteContent = noteContent.replace(/\[ORIG:.*?\]\s*/g, '').trim();
@@ -1596,30 +1696,33 @@ async function saveAllPriorities() {
                         machineToDelete: 'OTHER',
                         currentMachine: t.machine,
                         detail_id: t.detail_id,
-                        op_num: t.op_num
+                        op_num: t.op_num,
+                        periods: taskPeriods
                     });
                 }
             }
 
-            let rowObj = {
-                plan_year: selectedYear,
-                plan_month: selectedMonth,
-                machine: t.machine,
-                detail_id: t.detail_id,
-                op_num: t.op_num,
-                op_name: t.op_name,
-                detail_name: t.detail_name,
-                priority_order: hasPriority ? t.priority_order : 999,
-                priority_score: 0,
-                notes: noteContent.trim() || null,
-                updated_at: new Date().toISOString()
-            };
+            taskPeriods.forEach(pp => {
+                let rowObj = {
+                    plan_year: pp.year,
+                    plan_month: pp.month,
+                    machine: t.machine,
+                    detail_id: t.detail_id,
+                    op_num: t.op_num,
+                    op_name: t.op_name,
+                    detail_name: t.detail_name,
+                    priority_order: hasPriority ? t.priority_order : 999,
+                    priority_score: 0,
+                    notes: noteContent.trim() || null,
+                    updated_at: new Date().toISOString()
+                };
 
-            if (hasOriginalMachineColumn) {
-                rowObj.original_machine = t.original_machine;
-            }
+                if (hasOriginalMachineColumn) {
+                    rowObj.original_machine = t.original_machine;
+                }
 
-            allTasksToSave.push(rowObj);
+                allTasksToSave.push(rowObj);
+            });
         });
     });
 
@@ -1628,7 +1731,8 @@ async function saveAllPriorities() {
             machinesToCleanForTask.push({
                 machineToDelete: item.fromMachine,
                 detail_id: item.detail_id,
-                op_num: item.op_num
+                op_num: item.op_num,
+                periods: targetPeriods
             });
         });
     }
@@ -1644,47 +1748,55 @@ async function saveAllPriorities() {
         // 1. Clean up old machine records for transferred or reverted tasks (scoped to period!)
         if (machinesToCleanForTask.length > 0) {
             for (let item of machinesToCleanForTask) {
-                if (item.machineToDelete === 'OTHER') {
-                    await client.from('task_priorities')
-                        .delete()
-                        .eq('plan_year', selectedYear)
-                        .eq('plan_month', selectedMonth)
-                        .eq('detail_id', item.detail_id)
-                        .eq('op_num', item.op_num)
-                        .neq('machine', item.currentMachine);
-                } else if (item.machineToDelete) {
-                    await client.from('task_priorities')
-                        .delete()
-                        .eq('plan_year', selectedYear)
-                        .eq('plan_month', selectedMonth)
-                        .eq('machine', item.machineToDelete)
-                        .eq('detail_id', item.detail_id)
-                        .eq('op_num', item.op_num);
+                const periodsForClean = (item.periods && item.periods.length > 0) ? item.periods : targetPeriods;
+                for (let pp of periodsForClean) {
+                    if (item.machineToDelete === 'OTHER') {
+                        await client.from('task_priorities')
+                            .delete()
+                            .eq('plan_year', pp.year)
+                            .eq('plan_month', pp.month)
+                            .eq('detail_id', item.detail_id)
+                            .eq('op_num', item.op_num)
+                            .neq('machine', item.currentMachine);
+                    } else if (item.machineToDelete) {
+                        await client.from('task_priorities')
+                            .delete()
+                            .eq('plan_year', pp.year)
+                            .eq('plan_month', pp.month)
+                            .eq('machine', item.machineToDelete)
+                            .eq('detail_id', item.detail_id)
+                            .eq('op_num', item.op_num);
+                    }
                 }
             }
         }
         window.tasksMovedLocations = [];
 
-        // 2. Clean up any cleared/removed priorities for this period
+        // 2. Clean up any cleared/removed priorities for this period (never touch 'ALL')
         try {
-            const { data: existingRows } = await client
-                .from('task_priorities')
-                .select('id, machine, detail_id, op_num')
-                .eq('plan_year', selectedYear)
-                .eq('plan_month', selectedMonth);
+            for (let pp of targetPeriods) {
+                const { data: existingRows } = await client
+                    .from('task_priorities')
+                    .select('id, machine, detail_id, op_num')
+                    .eq('plan_year', pp.year)
+                    .eq('plan_month', pp.month);
 
-            if (existingRows && existingRows.length > 0) {
-                let idsToDelete = existingRows.filter(er => {
-                    let stillKept = allTasksToSave.some(ts =>
-                        normalize(ts.machine) === normalize(er.machine) &&
-                        normalize(ts.detail_id) === normalize(er.detail_id) &&
-                        ts.op_num === er.op_num
+                if (existingRows && existingRows.length > 0) {
+                    const periodTasksToSave = allTasksToSave.filter(ts =>
+                        ts.plan_year === pp.year && normalize(ts.plan_month) === normalize(pp.month)
                     );
-                    return !stillKept;
-                }).map(er => er.id);
+                    let idsToDelete = existingRows.filter(er => {
+                        let stillKept = periodTasksToSave.some(ts =>
+                            normalize(ts.machine) === normalize(er.machine) &&
+                            normalize(ts.detail_id) === normalize(er.detail_id) &&
+                            ts.op_num === er.op_num
+                        );
+                        return !stillKept;
+                    }).map(er => er.id);
 
-                if (idsToDelete.length > 0) {
-                    await client.from('task_priorities').delete().in('id', idsToDelete);
+                    if (idsToDelete.length > 0) {
+                        await client.from('task_priorities').delete().in('id', idsToDelete);
+                    }
                 }
             }
         } catch (eClean) {
@@ -2053,24 +2165,23 @@ async function loadCheckedInWorkers() {
         today.setHours(0, 0, 0, 0);
         let todayIso = today.toISOString();
 
-        const [chekiraniyaRes, personalRes] = await Promise.all([
-            client.from('chekiraniya')
-                .select('*')
+        const [chekiraniyaData, personalData] = await Promise.all([
+            fetchAllRows('chekiraniya', '*', q => q
                 .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
                 .gte('Време', todayIso)
-                .order('Време', { ascending: false }),
-            client.from('personal').select('Имейл, Име')
+                .order('Време', { ascending: false })),
+            fetchAllRows('personal', 'Имейл, Име')
         ]);
 
         let emailToName = {};
-        if (personalRes.data) {
-            personalRes.data.forEach(p => {
+        if (personalData) {
+            personalData.forEach(p => {
                 if (p['Имейл'] && p['Име']) emailToName[p['Имейл'].trim().toLowerCase()] = p['Име'].trim();
             });
         }
 
         let latestByWorker = {};
-        (chekiraniyaRes.data || []).forEach(row => {
+        (chekiraniyaData || []).forEach(row => {
             let email = String(row['Имейл'] || '').trim().toLowerCase();
             let name = String(row['Име'] || emailToName[email] || row['Имейл'] || '').trim();
             if (!name) return;
@@ -2904,23 +3015,26 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
             return new Date(s).getTime();
         };
 
-        // 1. Взимаме днешните чекирания + свежи наличности (за да не ползва остаряла карта в паметта)
+        // 1. Взимаме днешните чекирания + свежи наличности (без да презаписваме незапазени промени по таблото!)
+        const boardDirtyAtStart = hasUnsavedChanges;
         const [chekiraniyaRes, remindersRes, workerMacRes, reportsRes, livePlans, liveInv, liveSklad, liveOtcheti] = await Promise.all([
             client.from('chekiraniya').select('Име, Имейл, Действие, Време').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).gte('Време', startOfDay).order('Време', { ascending: false }),
             client.from('task_reminders').select('*').eq('reminder_date', todayStr),
             client.from('worker_machines').select('*'),
             fetchAllRows('otcheti', '"ID Детайл", "Операция", "Оператор", "Статус", "Дата", "ID План"', q => q.gte('Дата', since36hIso).order('Дата', { ascending: false })).catch(() => []),
-            fetchAllRows('plan', '*').catch(() => null),
-            fetchAllRows('inventory', '*').catch(() => null),
-            fetchAllRows('sklad', '*').catch(() => null),
-            fetchAllRows('otcheti', '*', q => q.in('Статус', ['Отчетено', 'Готов продукт'])).catch(() => null)
+            boardDirtyAtStart ? Promise.resolve(null) : fetchAllRows('plan', '*').catch(() => null),
+            boardDirtyAtStart ? Promise.resolve(null) : fetchAllRows('inventory', '*').catch(() => null),
+            boardDirtyAtStart ? Promise.resolve(null) : fetchAllRows('sklad', '*').catch(() => null),
+            boardDirtyAtStart ? Promise.resolve(null) : fetchAllRows('otcheti', '*', q => q.in('Статус', ['Отчетено', 'Готов продукт'])).catch(() => null)
         ]);
 
-        if (Array.isArray(livePlans) && livePlans.length > 0) rawPlans = livePlans;
-        if (Array.isArray(liveInv)) rawInventory = liveInv;
-        if (Array.isArray(liveSklad)) rawSklad = liveSklad;
-        if (Array.isArray(liveOtcheti)) rawReports = liveOtcheti;
-        calculateAllMachineTasks();
+        if (!boardDirtyAtStart && !hasUnsavedChanges) {
+            if (Array.isArray(livePlans) && livePlans.length > 0) rawPlans = livePlans;
+            if (Array.isArray(liveInv)) rawInventory = liveInv;
+            if (Array.isArray(liveSklad)) rawSklad = liveSklad;
+            if (Array.isArray(liveOtcheti)) rawReports = liveOtcheti;
+            calculateAllMachineTasks();
+        }
 
         const chekiraniyaData = chekiraniyaRes.data || [];
         const existingReminders = remindersRes.data || [];
@@ -3259,7 +3373,7 @@ window.showMachineToolingReqAlert = function (machineName) {
     let itemsHtml = reqs.map(r => `
         <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px; margin-bottom:8px; text-align:left;">
             <div style="font-weight:800; color:#b45309;">👉 ${escapeHtml(r.tool_item)}</div>
-            <div style="font-size:0.85em; color:#475569;">Заявил: <b>${escapeHtml(r.operator_name || 'Оператор')}</b> | Спешност: <b style="color:#dc2626;">${r.urgency || 'Спешна'}</b></div>
+            <div style="font-size:0.85em; color:#475569;">Заявил: <b>${escapeHtml(r.operator_name || 'Оператор')}</b> | Спешност: <b style="color:#dc2626;">${escapeHtml(r.urgency || 'Спешна')}</b></div>
             ${r.notes ? `<div style="font-size:0.8em; color:#64748b; margin-top:4px;">Бележка: ${escapeHtml(r.notes)}</div>` : ''}
         </div>
     `).join('');

@@ -29,9 +29,13 @@ function parseToolingLocalNoon(dateStr) {
     return fallback;
 }
 
-async function fetchAllToolingRows(tableName, selectCols = '*') {
-    if (selectCols === '*' && typeof window.fetchAllAdminRows === 'function') {
-        const { data, error } = await window.fetchAllAdminRows(tableName);
+function escapeToolingIlike(val) {
+    return String(val || '').replace(/[\\%_]/g, '\\$&');
+}
+
+async function fetchAllToolingRows(tableName, selectCols = '*', extraFilter = null, orderBy = null) {
+    if (typeof window.fetchAllAdminRows === 'function') {
+        const { data, error } = await window.fetchAllAdminRows(tableName, selectCols, extraFilter, orderBy);
         if (error) throw error;
         return data || [];
     }
@@ -39,7 +43,10 @@ async function fetchAllToolingRows(tableName, selectCols = '*') {
     let from = 0;
     const step = 1000;
     while (true) {
-        const { data, error } = await client.from(tableName).select(selectCols).range(from, from + step - 1);
+        let q = client.from(tableName).select(selectCols);
+        if (typeof extraFilter === 'function') q = extraFilter(q) || q;
+        if (orderBy && orderBy.column) q = q.order(orderBy.column, { ascending: orderBy.ascending !== false });
+        const { data, error } = await q.range(from, from + step - 1);
         if (error) throw error;
         if (data && data.length > 0) all.push(...data);
         if (!data || data.length < step) break;
@@ -51,14 +58,29 @@ async function fetchAllToolingRows(tableName, selectCols = '*') {
 async function findToolingInventoryByItem(toolItem) {
     const cleanTool = String(toolItem || '').split(' - ')[0].trim();
     if (!cleanTool) return null;
+    const escapedExact = escapeToolingIlike(cleanTool);
+
+    const { data: exactCode } = await client.from('tooling_inventory')
+        .select('*')
+        .ilike('item_code', escapedExact)
+        .limit(1);
+    if (exactCode && exactCode.length > 0) return exactCode[0];
+
+    const { data: exactName } = await client.from('tooling_inventory')
+        .select('*')
+        .ilike('name', escapedExact)
+        .limit(1);
+    if (exactName && exactName.length > 0) return exactName[0];
+
     const { data: byCode } = await client.from('tooling_inventory')
         .select('*')
-        .ilike('item_code', `%${cleanTool}%`)
+        .ilike('item_code', `%${escapedExact}%`)
         .limit(1);
     if (byCode && byCode.length > 0) return byCode[0];
+
     const { data: byName } = await client.from('tooling_inventory')
         .select('*')
-        .ilike('name', `%${cleanTool}%`)
+        .ilike('name', `%${escapedExact}%`)
         .limit(1);
     return (byName && byName.length > 0) ? byName[0] : null;
 }
@@ -82,20 +104,7 @@ async function fetchToolingRequests() {
         if (typeof client === 'undefined' || !client) return;
         if (typeof currentAdminUser !== 'undefined' && !currentAdminUser) return;
 
-        const { data, error } = await client
-            .from('tooling_requests')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(100);
-
-        if (error) {
-            // Ако таблицата още не е създадена в базата данни, не чупим интерфейса
-            if (error.code === '42P01' || (error.message && error.message.includes('relation'))) {
-                return;
-            }
-            console.warn('Грешка при извличане на заявки за инструменти:', error.message);
-            return;
-        }
+        const data = await fetchAllToolingRows('tooling_requests', '*', null, { column: 'created_at', ascending: false });
 
         globalToolingRequests = data || [];
         updateToolingReqBadges();
@@ -664,10 +673,16 @@ window.openToolingReceiveModal = async function(reqId) {
     const req = globalToolingRequests.find(r => r.id === reqId);
     if (!req) return;
 
-    let defaultQty = 10;
+    let defaultQty = (req.status === 'Чакаща') ? (parseFloat(req.quantity) || 1) : 10;
     if (req.notes) {
-        const match = req.notes.match(/Поръчано:\s*([\d.]+)\s*бр/i);
-        if (match) defaultQty = parseFloat(match[1]) || 10;
+        const orderMatch = req.notes.match(/Поръчано:\s*([\d.]+)\s*бр/i);
+        const reqMatch = req.notes.match(/\[?Изискани:\s*([\d.]+)\s*бр\.?\]?/i);
+        const numOnlyMatch = req.notes.match(/^\s*([\d.]+)\s*$/);
+        const pcsMatch = req.notes.match(/([\d.]+)\s*бр/i);
+        if (orderMatch) defaultQty = parseFloat(orderMatch[1]) || defaultQty;
+        else if (reqMatch) defaultQty = parseFloat(reqMatch[1]) || defaultQty;
+        else if (numOnlyMatch) defaultQty = parseFloat(numOnlyMatch[1]) || defaultQty;
+        else if (pcsMatch) defaultQty = parseFloat(pcsMatch[1]) || defaultQty;
     }
 
     let invItem = null;
@@ -676,6 +691,9 @@ window.openToolingReceiveModal = async function(reqId) {
     } catch(e) {}
 
     const currentStock = invItem ? (parseFloat(invItem.quantity) || 0) : 0;
+    const invWarningHtml = !invItem
+        ? `<div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:8px 10px; font-size:0.84em; color:#92400e;">⚠️ Артикулът не е намерен в Склад Инструменти — само заявката ще бъде маркирана като „Осигурена“.</div>`
+        : '';
 
     const { value: receiveValues } = await Swal.fire({
         title: '📦 Заприходяване в Склад Инструментална Екипировка',
@@ -684,12 +702,13 @@ window.openToolingReceiveModal = async function(reqId) {
                 <div style="background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 10px 12px;">
                     <div style="font-weight: 800; color: #166534; font-size: 1.05em;">${escapeHtml(req.tool_item)}</div>
                     <div style="font-size: 0.85em; color: #475569; margin-top: 3px;">
-                        Пратката пристигнала ли е в завода?
+                        ${req.status === 'Чакаща' ? 'Осигуряване и заприходяване към наличността в цеха:' : 'Пратката пристигнала ли е в завода?'}
                     </div>
                     <div style="font-size: 0.85em; color: #15803d; margin-top: 3px;">
                         Текуща наличност в склада: <b>${currentStock} бр.</b>
                     </div>
                 </div>
+                ${invWarningHtml}
 
                 <div>
                     <label style="font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Получено количество (+ бр.): *</label>
@@ -727,8 +746,8 @@ window.openToolingReceiveModal = async function(reqId) {
             const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администратор');
             const appendNote = `${req.notes || ''} [Прието: +${receiveValues.qty} бр. ${receiveValues.notes}]`.trim();
 
-            // 1. Обновяваме tooling_requests
-            const { error: reqErr } = await client
+            // 1. Обновяваме tooling_requests с проверка за статус
+            const { data: updatedReqRows, error: reqErr } = await client
                 .from('tooling_requests')
                 .update({
                     status: 'Осигурена',
@@ -736,27 +755,47 @@ window.openToolingReceiveModal = async function(reqId) {
                     resolved_at: new Date().toISOString(),
                     resolved_by: adminActor
                 })
-                .eq('id', req.id);
+                .eq('id', req.id)
+                .neq('status', 'Осигурена')
+                .select('id');
             if (reqErr) throw reqErr;
+            if (!updatedReqRows || updatedReqRows.length === 0) {
+                throw new Error('Тази заявка вече е била отчетена като осигурена.');
+            }
 
-            // 2. Увеличаваме наличността в tooling_inventory (както Склад Материали!)
-            if (invItem) {
-                const newStock = currentStock + receiveValues.qty;
+            // 2. Увеличаваме наличността в tooling_inventory (с откат при грешка)
+            const freshInv = await findToolingInventoryByItem(req.tool_item);
+            let updatedStockVal = null;
+            if (freshInv) {
+                const freshStock = parseFloat(freshInv.quantity) || 0;
+                const newStock = freshStock + receiveValues.qty;
                 const { error: invErr } = await client
                     .from('tooling_inventory')
                     .update({
                         quantity: newStock,
                         order_status: 'Налично'
                     })
-                    .eq('id', invItem.id);
-                if (invErr) throw invErr;
+                    .eq('id', freshInv.id);
+                if (invErr) {
+                    await client
+                        .from('tooling_requests')
+                        .update({
+                            status: req.status,
+                            notes: req.notes || null,
+                            resolved_at: req.resolved_at || null,
+                            resolved_by: req.resolved_by || null
+                        })
+                        .eq('id', req.id);
+                    throw invErr;
+                }
+                updatedStockVal = newStock;
 
                 // Записваме одит лог
                 try {
                     const auditPayload = {
                         table_name: 'tooling_inventory',
                         action_type: 'DELIVERY_RECEIPT',
-                        old_data: { quantity: currentStock },
+                        old_data: { quantity: freshStock },
                         new_data: { quantity: newStock, item: req.tool_item, received_qty: receiveValues.qty }
                     };
                     if (typeof insertAdminAuditLog === 'function') {
@@ -776,8 +815,10 @@ window.openToolingReceiveModal = async function(reqId) {
 
             Swal.fire({
                 icon: 'success',
-                title: 'Успешно заприходено!',
-                html: `Добавени са <b>+${receiveValues.qty} бр.</b> за <b>${escapeHtml(req.tool_item)}</b>.<br>Нова наличност в склада: <b>${currentStock + receiveValues.qty} бр.</b>`,
+                title: updatedStockVal !== null ? 'Успешно заприходено!' : 'Заявката е маркирана като Осигурена',
+                html: updatedStockVal !== null
+                    ? `Добавени са <b>+${receiveValues.qty} бр.</b> за <b>${escapeHtml(req.tool_item)}</b>.<br>Нова наличност в склада: <b>${updatedStockVal} бр.</b>`
+                    : `Заявката за <b>${escapeHtml(req.tool_item)}</b> е затворена (артикулът не е в Склад Инструменти).`,
                 timer: 2500,
                 showConfirmButton: false
             });
@@ -1203,13 +1244,14 @@ window.openToolCalibrationHistoryModal = async function(toolCode, toolName) {
 
         let cardsHtml = '';
         history.forEach(item => {
-            const checkD = item.check_date ? new Date(item.check_date).toLocaleDateString('bg-BG') : '-';
-            const validD = item.valid_until ? new Date(item.valid_until).toLocaleDateString('bg-BG') : '-';
+            const checkD = item.check_date ? parseToolingLocalNoon(item.check_date).toLocaleDateString('bg-BG') : '-';
+            const validD = item.valid_until ? parseToolingLocalNoon(item.valid_until).toLocaleDateString('bg-BG') : '-';
+            const itemResultStr = String(item.result || '');
             
             let statusBadge = '<span style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0; padding:3px 8px; border-radius:6px; font-weight:800;">🟢 Годен</span>';
-            if (item.result === 'Условно годен') {
+            if (itemResultStr === 'Условно годен') {
                 statusBadge = '<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:3px 8px; border-radius:6px; font-weight:800;">🟡 Условно годен</span>';
-            } else if (item.result.includes('Брак') || item.result.includes('Извън')) {
+            } else if (itemResultStr.includes('Брак') || itemResultStr.includes('Извън')) {
                 statusBadge = '<span style="background:#fef2f2; color:#dc2626; border:1px solid #fecaca; padding:3px 8px; border-radius:6px; font-weight:800;">🔴 Брак / Извън допуск</span>';
             }
 
@@ -1276,15 +1318,12 @@ window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null
     let workers = [];
     let existingProtos = [];
     try {
-        const [workersRes, protosRes] = await Promise.all([
-            client.from('personal').select('Име, Имейл').eq('Статус', 'Активен').order('Име'),
-            client.from('equipment_protocols').select('protocol_number').ilike('protocol_number', `${yearPrefix}%`)
+        const [workersList, protosList] = await Promise.all([
+            fetchAllToolingRows('personal', 'Име, Имейл', q => q.eq('Статус', 'Активен'), { column: 'Име', ascending: true }),
+            fetchAllToolingRows('equipment_protocols', 'protocol_number', q => q.ilike('protocol_number', `${yearPrefix}%`))
         ]);
-        if (workersRes.error) throw workersRes.error;
-        workers = workersRes.data || [];
-        if (!protosRes.error && Array.isArray(protosRes.data)) {
-            existingProtos = protosRes.data;
-        }
+        workers = workersList || [];
+        existingProtos = protosList || [];
     } catch(e) {
         console.warn('Error loading workers/protocols:', e);
     }
@@ -1444,7 +1483,7 @@ window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null
                 items: items,
                 status: 'Чака подпис',
                 notes: notes || null,
-                created_at: protoDate ? new Date(protoDate).toISOString() : new Date().toISOString()
+                created_at: protoDate ? parseToolingLocalNoon(protoDate).toISOString() : new Date().toISOString()
             };
         }
     }).then(async (res) => {
@@ -1454,7 +1493,11 @@ window.openCreateEquipmentProtocolModal = async function(preselectedEmail = null
                 const { error } = await client.from('equipment_protocols').insert([res.value]);
                 if (error) throw error;
                 if (window.invalidateAdminCache) window.invalidateAdminCache();
-                if (window.switchTab) switchTab(currentTab, true);
+                if (window.switchTab && currentTab === 'equipment_protocols') switchTab(currentTab, true);
+                const folderModal = document.getElementById('folderModalBackdrop');
+                if (folderModal && folderModal.style.display === 'flex' && typeof loadWorkerEquipmentProtocols === 'function') {
+                    loadWorkerEquipmentProtocols();
+                }
 
                 Swal.fire({
                     icon: 'success',
@@ -1581,7 +1624,11 @@ window.openEquipmentProtocolViewModal = async function(protocolId) {
                     }).eq('id', protocolId);
                     if (retErr) throw retErr;
                     if (window.invalidateAdminCache) window.invalidateAdminCache();
-                    if (window.switchTab) switchTab(currentTab, true);
+                    if (window.switchTab && currentTab === 'equipment_protocols') switchTab(currentTab, true);
+                    const folderModal = document.getElementById('folderModalBackdrop');
+                    if (folderModal && folderModal.style.display === 'flex' && typeof loadWorkerEquipmentProtocols === 'function') {
+                        loadWorkerEquipmentProtocols();
+                    }
                     Swal.fire({ icon: 'success', title: 'Оборудването е отбелязано като върнато в склада!', timer: 2000, showConfirmButton: false });
                 } catch (retEx) {
                     Swal.fire('Грешка', retEx.message, 'error');

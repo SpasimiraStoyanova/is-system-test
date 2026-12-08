@@ -3,6 +3,9 @@
 -- 1. Запазва автоматичното връщане на спасени материали в sklad (без дублиране от клиента)
 -- 2. Поправя изтриването на системни редове ("Експедиция", "СИСТЕМА (Експедиция)", "СИСТЕМА (Спасен)" полуфабрикати) и probi_components
 -- 3. Добавя липсващия AFTER UPDATE тригер при редакция на отчети в Админ панела
+-- 4. Защитава SECURITY DEFINER функциите (search_path + REVOKE на вътрешните помощни функции),
+--    добавя regex защита на числовите конверсии, pg_advisory_xact_lock срещу race conditions,
+--    симетрично салдо без GREATEST(0, ...) изрязване и коректно рутиране на Номенклатура/probi_components
 -- ==============================================================================
 
 CREATE OR REPLACE FUNCTION public._resolve_otchet_op_info(
@@ -16,6 +19,7 @@ CREATE OR REPLACE FUNCTION public._resolve_otchet_op_info(
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     custom_routes_json jsonb := NULL;
@@ -64,9 +68,10 @@ BEGIN
             )
             SELECT op_name INTO prev_op
             FROM parsed_routes
-            WHERE op_name != ''
+            WHERE op_num IS NOT NULL
+              AND op_name != ''
               AND op_num < current_op_num
-            ORDER BY op_num DESC NULLS LAST
+            ORDER BY op_num DESC
             LIMIT 1;
 
             WITH parsed_routes AS (
@@ -80,7 +85,7 @@ BEGIN
             )
             SELECT NOT EXISTS (
                 SELECT 1 FROM parsed_routes
-                WHERE op_num > current_op_num
+                WHERE op_num IS NOT NULL AND op_num > current_op_num
             ) INTO is_last_op;
         ELSE
             prev_op := NULL;
@@ -90,25 +95,55 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Стандартни маршрути от public.marshruti
-    SELECT CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) INTO current_op_num
-    FROM public.marshruti
-    WHERE LOWER(TRIM("Код на детайла")) = p_detail AND LOWER(TRIM("Име на операция")) = p_op
-    ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
-    LIMIT 1;
+    -- Стандартни маршрути от public.marshruti (със защита за нечислови номера на операции)
+    WITH parsed_marshruti AS (
+        SELECT
+            CASE
+                WHEN TRIM(COALESCE("№ Операция"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                THEN CAST(TRIM("№ Операция"::text) AS numeric)
+                ELSE NULL
+            END AS op_num,
+            LOWER(TRIM(COALESCE("Име на операция", ''))) AS op_name
+        FROM public.marshruti
+        WHERE LOWER(TRIM(COALESCE("Код на детайла", ''))) = p_detail
+    )
+    SELECT MAX(op_num) INTO current_op_num
+    FROM parsed_marshruti
+    WHERE op_name = p_op;
 
     IF current_op_num IS NOT NULL THEN
-        SELECT LOWER(TRIM("Име на операция")) INTO prev_op
-        FROM public.marshruti
-        WHERE LOWER(TRIM("Код на детайла")) = p_detail
-          AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) < current_op_num
-        ORDER BY CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) DESC
+        WITH parsed_marshruti AS (
+            SELECT
+                CASE
+                    WHEN TRIM(COALESCE("№ Операция"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                    THEN CAST(TRIM("№ Операция"::text) AS numeric)
+                    ELSE NULL
+                END AS op_num,
+                LOWER(TRIM(COALESCE("Име на операция", ''))) AS op_name
+            FROM public.marshruti
+            WHERE LOWER(TRIM(COALESCE("Код на детайла", ''))) = p_detail
+        )
+        SELECT op_name INTO prev_op
+        FROM parsed_marshruti
+        WHERE op_num IS NOT NULL
+          AND op_name != ''
+          AND op_num < current_op_num
+        ORDER BY op_num DESC
         LIMIT 1;
 
+        WITH parsed_marshruti AS (
+            SELECT
+                CASE
+                    WHEN TRIM(COALESCE("№ Операция"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                    THEN CAST(TRIM("№ Операция"::text) AS numeric)
+                    ELSE NULL
+                END AS op_num
+            FROM public.marshruti
+            WHERE LOWER(TRIM(COALESCE("Код на детайла", ''))) = p_detail
+        )
         SELECT NOT EXISTS (
-            SELECT 1 FROM public.marshruti
-            WHERE LOWER(TRIM("Код на детайла")) = p_detail
-              AND CAST(NULLIF(CAST("№ Операция" AS text), '') AS numeric) > current_op_num
+            SELECT 1 FROM parsed_marshruti
+            WHERE op_num IS NOT NULL AND op_num > current_op_num
         ) INTO is_last_op;
     ELSE
         prev_op := NULL;
@@ -118,10 +153,284 @@ END;
 $$;
 
 
+CREATE OR REPLACE FUNCTION public._adjust_sklad_stock(
+    p_part_id text,
+    p_delta_used numeric
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_key text := LOWER(TRIM(COALESCE(p_part_id, '')));
+BEGIN
+    IF v_key = '' OR COALESCE(p_delta_used, 0) = 0 THEN
+        RETURN;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('sklad|' || v_key));
+
+    UPDATE public.sklad
+    SET "Изразходено" = CAST(
+            GREATEST(
+                0,
+                (CASE
+                    WHEN REPLACE(TRIM(COALESCE("Изразходено"::text, '')), ',', '.') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                    THEN CAST(REPLACE(TRIM("Изразходено"::text), ',', '.') AS numeric)
+                    ELSE 0
+                END) + p_delta_used
+            ) AS text
+        ),
+        "Остатък" = COALESCE("Остатък", 0) - p_delta_used
+    WHERE LOWER(TRIM("ID Детайл")) = v_key;
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION public._adjust_inventory_stock(
+    p_raw_part text,
+    p_op text,
+    p_delta numeric,
+    p_insert_if_missing boolean DEFAULT true
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_part_key text := LOWER(TRIM(COALESCE(p_raw_part, '')));
+    v_op_key text := LOWER(TRIM(COALESCE(p_op, '')));
+    v_raw_part text := COALESCE(NULLIF(TRIM(p_raw_part), ''), v_part_key);
+    v_raw_op text := COALESCE(NULLIF(TRIM(p_op), ''), v_op_key);
+BEGIN
+    IF v_part_key = '' OR v_op_key = '' OR COALESCE(p_delta, 0) = 0 THEN
+        RETURN;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('inv|' || v_part_key || '|' || v_op_key));
+
+    UPDATE public.inventory
+    SET "Количество" = (
+        CASE
+            WHEN TRIM(COALESCE("Количество"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+            THEN CAST(TRIM("Количество"::text) AS numeric)
+            ELSE 0
+        END
+    ) + p_delta
+    WHERE LOWER(TRIM("ID Детайл")) = v_part_key
+      AND LOWER(TRIM("Операция")) = v_op_key;
+
+    IF NOT FOUND AND p_insert_if_missing THEN
+        INSERT INTO public.inventory ("ID Детайл", "Операция", "Количество")
+        VALUES (v_raw_part, v_raw_op, p_delta);
+    END IF;
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION public._adjust_probi_inventory_stock(
+    p_proba_id bigint,
+    p_raw_part text,
+    p_op text,
+    p_delta numeric,
+    p_insert_if_missing boolean DEFAULT true
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_part_key text := LOWER(TRIM(COALESCE(p_raw_part, '')));
+    v_op_key text := LOWER(TRIM(COALESCE(p_op, '')));
+    v_raw_part text := COALESCE(NULLIF(TRIM(p_raw_part), ''), v_part_key);
+    v_raw_op text := COALESCE(NULLIF(TRIM(p_op), ''), v_op_key);
+BEGIN
+    IF p_proba_id IS NULL OR v_part_key = '' OR v_op_key = '' OR COALESCE(p_delta, 0) = 0 THEN
+        RETURN;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('probi_inv|' || p_proba_id::text || '|' || v_part_key || '|' || v_op_key));
+
+    UPDATE public.probi_inventory
+    SET quantity = COALESCE(quantity, 0) + p_delta,
+        updated_at = now()
+    WHERE proba_id = p_proba_id
+      AND LOWER(TRIM(part_code)) = v_part_key
+      AND LOWER(TRIM(operation)) = v_op_key;
+
+    IF NOT FOUND AND p_insert_if_missing THEN
+        INSERT INTO public.probi_inventory (proba_id, part_code, operation, quantity)
+        VALUES (p_proba_id, v_raw_part, v_raw_op, p_delta);
+    END IF;
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION public._get_otchet_child_components(
+    p_detail text,
+    p_current_op_num numeric,
+    p_prev_op text,
+    p_is_proba boolean,
+    p_proba_id bigint
+)
+RETURNS TABLE (
+    child_id text,
+    req_qty numeric,
+    child_type text
+)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    WITH bom_parsed AS (
+        SELECT
+            LOWER(TRIM(COALESCE(b."ID Компонент", ''))) AS child_id,
+            COALESCE(b."Количество", 1) AS req_qty,
+            CASE
+                WHEN TRIM(COALESCE(b."Влага се на Оп. №"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
+                THEN CAST(TRIM(b."Влага се на Оп. №"::text) AS numeric)
+                ELSE NULL
+            END AS bom_op_num,
+            COALESCE(
+                NULLIF(LOWER(TRIM(n."Тип")), ''),
+                CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM public.sklad sk
+                        WHERE LOWER(TRIM(sk."ID Детайл")) = LOWER(TRIM(COALESCE(b."ID Компонент", '')))
+                    ) THEN 'материал'
+                    ELSE ''
+                END
+            ) AS child_type
+        FROM public.bom b
+        LEFT JOIN LATERAL (
+            SELECT n0."Тип"
+            FROM public."Номенклатура" n0
+            WHERE LOWER(TRIM(n0."ID Детайл")) = LOWER(TRIM(COALESCE(b."ID Компонент", '')))
+            LIMIT 1
+        ) n ON true
+        WHERE LOWER(TRIM(COALESCE(b."ID Родител", ''))) = p_detail
+          AND TRIM(COALESCE(b."ID Компонент", '')) != ''
+    ),
+    bom_children AS (
+        SELECT bp.child_id, bp.req_qty, bp.child_type
+        FROM bom_parsed bp
+        WHERE (p_current_op_num IS NOT NULL AND bp.bom_op_num = p_current_op_num)
+           OR (COALESCE(bp.bom_op_num, 0) = 0 AND p_prev_op IS NULL)
+    ),
+    nom_children AS (
+        SELECT
+            LOWER(TRIM(n."ID Родител")) AS child_id,
+            CASE
+                WHEN TRIM(COALESCE(n."Разходна норма"::text, '')) ~ '^[0-9]+(\.[0-9]+)?$'
+                THEN CAST(TRIM(n."Разходна норма"::text) AS numeric)
+                ELSE 1
+            END AS req_qty,
+            COALESCE(
+                NULLIF(LOWER(TRIM(parent_nom."Тип")), ''),
+                CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM public.sklad sk
+                        WHERE LOWER(TRIM(sk."ID Детайл")) = LOWER(TRIM(n."ID Родител"))
+                    ) THEN 'материал'
+                    ELSE ''
+                END
+            ) AS child_type
+        FROM public."Номенклатура" n
+        LEFT JOIN LATERAL (
+            SELECT pn."Тип"
+            FROM public."Номенклатура" pn
+            WHERE LOWER(TRIM(pn."ID Детайл")) = LOWER(TRIM(n."ID Родител"))
+            LIMIT 1
+        ) parent_nom ON true
+        WHERE LOWER(TRIM(COALESCE(n."ID Детайл", ''))) = p_detail
+          AND n."ID Родител" IS NOT NULL
+          AND TRIM(n."ID Родител") != ''
+          AND p_prev_op IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM bom_children bc WHERE bc.child_id = LOWER(TRIM(n."ID Родител"))
+          )
+    ),
+    proba_children AS (
+        SELECT
+            LOWER(TRIM(pc.part_code)) AS child_id,
+            COALESCE(pc.qty_per_unit, 1) AS req_qty,
+            CASE
+                WHEN pc.is_new THEN ''
+                ELSE COALESCE(
+                    NULLIF(LOWER(TRIM(cn."Тип")), ''),
+                    CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM public.sklad sk
+                            WHERE LOWER(TRIM(sk."ID Детайл")) = LOWER(TRIM(pc.part_code))
+                        ) THEN 'материал'
+                        ELSE ''
+                    END
+                )
+            END AS child_type
+        FROM public.probi_components pc
+        LEFT JOIN LATERAL (
+            SELECT cn0."Тип"
+            FROM public."Номенклатура" cn0
+            WHERE LOWER(TRIM(cn0."ID Детайл")) = LOWER(TRIM(pc.part_code))
+            LIMIT 1
+        ) cn ON true
+        WHERE p_is_proba
+          AND p_proba_id IS NOT NULL
+          AND p_prev_op IS NULL
+          AND pc.proba_id = p_proba_id
+          AND LOWER(TRIM(COALESCE(pc.parent_part_code, ''))) = p_detail
+          AND TRIM(COALESCE(pc.part_code, '')) != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM bom_parsed bp WHERE bp.child_id = LOWER(TRIM(pc.part_code))
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM nom_children nc WHERE nc.child_id = LOWER(TRIM(pc.part_code))
+          )
+    ),
+    proba_material AS (
+        SELECT
+            LOWER(TRIM(pc.material_code)) AS child_id,
+            COALESCE(pc.material_norm, 1) AS req_qty,
+            'материал'::text AS child_type
+        FROM public.probi_components pc
+        WHERE p_is_proba
+          AND p_proba_id IS NOT NULL
+          AND p_prev_op IS NULL
+          AND pc.proba_id = p_proba_id
+          AND LOWER(TRIM(COALESCE(pc.part_code, ''))) = p_detail
+          AND pc.material_code IS NOT NULL
+          AND TRIM(pc.material_code) != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM bom_parsed bp WHERE bp.child_id = LOWER(TRIM(pc.material_code))
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM nom_children
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM proba_children prc WHERE prc.child_id = LOWER(TRIM(pc.material_code))
+          )
+        ORDER BY pc.id
+        LIMIT 1
+    )
+    SELECT bc.child_id, bc.req_qty, bc.child_type FROM bom_children bc
+    UNION ALL
+    SELECT nc.child_id, nc.req_qty, nc.child_type FROM nom_children nc
+    UNION ALL
+    SELECT prc.child_id, prc.req_qty, prc.child_type FROM proba_children prc
+    UNION ALL
+    SELECT pm.child_id, pm.req_qty, pm.child_type FROM proba_material pm;
+$$;
+
+
 CREATE OR REPLACE FUNCTION public._apply_otchet_inventory_effect(p_row public.otcheti)
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     new_detail text := LOWER(TRIM(COALESCE(p_row."ID Детайл", '')));
@@ -133,10 +442,10 @@ DECLARE
     child_record RECORD;
     is_last_op boolean := false;
     current_op_num numeric;
-    is_proba boolean := (COALESCE(p_row."ID План", '') ILIKE 'PROBA_%');
+    is_proba boolean := (TRIM(COALESCE(p_row."ID План", '')) ~* '^PROBA_[0-9]+$');
     p_id bigint := CASE
-        WHEN is_proba AND SUBSTRING(p_row."ID План" FROM 7) ~ '^[0-9]+$'
-        THEN CAST(SUBSTRING(p_row."ID План" FROM 7) AS bigint)
+        WHEN TRIM(COALESCE(p_row."ID План", '')) ~* '^PROBA_[0-9]+$'
+        THEN CAST(SUBSTRING(TRIM(p_row."ID План") FROM 7) AS bigint)
         ELSE NULL
     END;
     is_material boolean := false;
@@ -157,10 +466,7 @@ BEGIN
 
     -- АКО Е СПАСЕН МАТЕРИАЛ: Връщаме го в Склад Материали (sklad) и НЕ го слагаме в inventory
     IF new_operator ILIKE '%СИСТЕМА (Спасен)%' AND is_material THEN
-        UPDATE public.sklad
-        SET "Изразходено" = CAST(GREATEST(0, CAST(COALESCE(NULLIF(CAST("Изразходено" AS text), ''), '0') AS numeric) - new_qty) AS text),
-            "Остатък" = COALESCE("Остатък", 0) + new_qty
-        WHERE LOWER(TRIM("ID Детайл")) = new_detail;
+        PERFORM public._adjust_sklad_stock(new_detail, -new_qty);
 
         DELETE FROM public.inventory
         WHERE LOWER(TRIM("ID Детайл")) = new_detail AND LOWER(TRIM("Операция")) IN ('готов продукт', 'готово', 'склад материали');
@@ -170,9 +476,7 @@ BEGIN
 
     IF new_op ILIKE 'Експедиция%' THEN
         IF NOT is_proba AND new_status IN ('отчетено', 'изпратено') THEN
-            UPDATE public.inventory
-            SET "Количество" = GREATEST(0, COALESCE("Количество"::text, '0')::numeric - new_qty)
-            WHERE LOWER(TRIM("ID Детайл")) = new_detail AND LOWER(TRIM("Операция")) = 'готов продукт';
+            PERFORM public._adjust_inventory_stock(p_row."ID Детайл", 'готов продукт', -new_qty, true);
         END IF;
         RETURN;
     END IF;
@@ -186,119 +490,27 @@ BEGIN
         -- СТЪПКА 1: Вадим от предходна операция по маршрут (ако има такава)
         IF prev_op IS NOT NULL THEN
             IF is_proba THEN
-                UPDATE public.probi_inventory
-                SET quantity = quantity - new_qty, updated_at = now()
-                WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = new_detail AND LOWER(TRIM(operation)) = prev_op;
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.probi_inventory (proba_id, part_code, operation, quantity)
-                    VALUES (p_id, p_row."ID Детайл", prev_op, -new_qty);
-                END IF;
+                PERFORM public._adjust_probi_inventory_stock(p_id, p_row."ID Детайл", prev_op, -new_qty, true);
             ELSE
-                UPDATE public.inventory
-                SET "Количество" = COALESCE("Количество"::text, '0')::numeric - new_qty
-                WHERE LOWER(TRIM("ID Детайл")) = new_detail AND LOWER(TRIM("Операция")) = prev_op;
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.inventory ("ID Детайл", "Операция", "Количество")
-                    VALUES (p_row."ID Детайл", prev_op, -new_qty);
-                END IF;
+                PERFORM public._adjust_inventory_stock(p_row."ID Детайл", prev_op, -new_qty, true);
             END IF;
         END IF;
 
-        -- СТЪПКА 1.5: Вадим децата от БОМ (или Номенклатура) за тази операция (или за 1-ва операция)
+        -- СТЪПКА 1.5: Вадим децата от БОМ, Номенклатура и probi_components (без двойно изписване)
         FOR child_record IN
-            WITH bom_children AS (
-                SELECT LOWER(TRIM(b."ID Компонент")) AS child_id,
-                       COALESCE(b."Количество", 1) AS req_qty,
-                       COALESCE(LOWER(TRIM(n."Тип")), '') AS child_type
-                FROM public.bom b
-                LEFT JOIN public."Номенклатура" n ON LOWER(TRIM(n."ID Детайл")) = LOWER(TRIM(b."ID Компонент"))
-                WHERE LOWER(TRIM(b."ID Родител")) = new_detail
-                  AND (
-                      (current_op_num IS NOT NULL AND CAST(NULLIF(CAST(b."Влага се на Оп. №" AS text), '') AS numeric) = current_op_num)
-                      OR
-                      (COALESCE(CAST(NULLIF(CAST(b."Влага се на Оп. №" AS text), '') AS numeric), 0) = 0 AND prev_op IS NULL)
-                  )
-            ),
-            nom_children AS (
-                SELECT LOWER(TRIM("ID Родител")) AS child_id,
-                       COALESCE(CAST(NULLIF(CAST("Разходна норма" AS text), '') AS numeric), 1) AS req_qty,
-                       'материал' AS child_type
-                FROM public."Номенклатура"
-                WHERE LOWER(TRIM("ID Детайл")) = new_detail
-                  AND "ID Родител" IS NOT NULL AND TRIM("ID Родител") != ''
-                  AND prev_op IS NULL
-            )
-            SELECT * FROM bom_children
-            UNION ALL
-            SELECT * FROM nom_children WHERE child_id NOT IN (SELECT child_id FROM bom_children)
+            SELECT c.child_id, c.req_qty, c.child_type
+            FROM public._get_otchet_child_components(new_detail, current_op_num, prev_op, is_proba, p_id) AS c
         LOOP
             IF child_record.child_type ILIKE '%материал%' THEN
-                UPDATE public.sklad
-                SET "Изразходено" = CAST(CAST(COALESCE(NULLIF(CAST("Изразходено" AS text), ''), '0') AS numeric) + (new_qty * child_record.req_qty) AS text),
-                    "Остатък" = GREATEST(0, COALESCE("Остатък", 0) - (new_qty * child_record.req_qty))
-                WHERE LOWER(TRIM("ID Детайл")) = child_record.child_id;
+                PERFORM public._adjust_sklad_stock(child_record.child_id, new_qty * child_record.req_qty);
             ELSE
                 IF is_proba THEN
-                    UPDATE public.probi_inventory
-                    SET quantity = quantity - (new_qty * child_record.req_qty), updated_at = now()
-                    WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = child_record.child_id AND LOWER(TRIM(operation)) = 'готов продукт';
-
-                    IF NOT FOUND THEN
-                        INSERT INTO public.probi_inventory (proba_id, part_code, operation, quantity)
-                        VALUES (p_id, child_record.child_id, 'готов продукт', -(new_qty * child_record.req_qty));
-                    END IF;
+                    PERFORM public._adjust_probi_inventory_stock(p_id, child_record.child_id, 'готов продукт', -(new_qty * child_record.req_qty), true);
                 ELSE
-                    UPDATE public.inventory
-                    SET "Количество" = COALESCE("Количество"::text, '0')::numeric - (new_qty * child_record.req_qty)
-                    WHERE LOWER(TRIM("ID Детайл")) = child_record.child_id AND LOWER(TRIM("Операция")) = 'готов продукт';
-
-                    IF NOT FOUND THEN
-                        INSERT INTO public.inventory ("ID Детайл", "Операция", "Количество")
-                        VALUES (child_record.child_id, 'готов продукт', -(new_qty * child_record.req_qty));
-                    END IF;
+                    PERFORM public._adjust_inventory_stock(child_record.child_id, 'готов продукт', -(new_qty * child_record.req_qty), true);
                 END IF;
             END IF;
         END LOOP;
-
-        -- Специална обработка за Проби (нови пробни компоненти от probi_components)
-        IF is_proba THEN
-            DECLARE
-                p_mat text;
-                p_norm numeric;
-            BEGIN
-                IF prev_op IS NULL THEN
-                    SELECT LOWER(TRIM(material_code)), COALESCE(material_norm, 1) INTO p_mat, p_norm
-                    FROM public.probi_components
-                    WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = new_detail AND material_code IS NOT NULL AND TRIM(material_code) != ''
-                    LIMIT 1;
-
-                    IF p_mat IS NOT NULL AND p_mat != '' THEN
-                        UPDATE public.sklad
-                        SET "Изразходено" = CAST(CAST(COALESCE(NULLIF(CAST("Изразходено" AS text), ''), '0') AS numeric) + (new_qty * p_norm) AS text),
-                            "Остатък" = GREATEST(0, COALESCE("Остатък", 0) - (new_qty * p_norm))
-                        WHERE LOWER(TRIM("ID Детайл")) = p_mat;
-                    END IF;
-                END IF;
-            END;
-
-            FOR child_record IN
-                SELECT LOWER(TRIM(part_code)) AS child_id,
-                       COALESCE(qty_per_unit, 1) AS req_qty
-                FROM public.probi_components
-                WHERE proba_id = p_id AND LOWER(TRIM(parent_part_code)) = new_detail AND prev_op IS NULL
-            LOOP
-                UPDATE public.probi_inventory
-                SET quantity = quantity - (new_qty * child_record.req_qty), updated_at = now()
-                WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = child_record.child_id AND LOWER(TRIM(operation)) = 'готов продукт';
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.probi_inventory (proba_id, part_code, operation, quantity)
-                    VALUES (p_id, child_record.child_id, 'готов продукт', -(new_qty * child_record.req_qty));
-                END IF;
-            END LOOP;
-        END IF;
     END IF;
 
     -- СТЪПКА 2: Добавяме в текущата операция
@@ -311,23 +523,9 @@ BEGIN
             END;
         BEGIN
             IF is_proba THEN
-                UPDATE public.probi_inventory
-                SET quantity = quantity + new_qty, updated_at = now()
-                WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = new_detail AND LOWER(TRIM(operation)) = target_op;
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.probi_inventory (proba_id, part_code, operation, quantity)
-                    VALUES (p_id, p_row."ID Детайл", target_op, new_qty);
-                END IF;
+                PERFORM public._adjust_probi_inventory_stock(p_id, p_row."ID Детайл", target_op, new_qty, true);
             ELSE
-                UPDATE public.inventory
-                SET "Количество" = COALESCE("Количество"::text, '0')::numeric + new_qty
-                WHERE LOWER(TRIM("ID Детайл")) = new_detail AND LOWER(TRIM("Операция")) = target_op;
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.inventory ("ID Детайл", "Операция", "Количество")
-                    VALUES (p_row."ID Детайл", target_op, new_qty);
-                END IF;
+                PERFORM public._adjust_inventory_stock(p_row."ID Детайл", target_op, new_qty, true);
             END IF;
         END;
     END IF;
@@ -339,6 +537,7 @@ CREATE OR REPLACE FUNCTION public._revert_otchet_inventory_effect(p_row public.o
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     old_detail text := LOWER(TRIM(COALESCE(p_row."ID Детайл", '')));
@@ -350,10 +549,10 @@ DECLARE
     child_record RECORD;
     is_last_op boolean := false;
     current_op_num numeric;
-    is_proba boolean := (COALESCE(p_row."ID План", '') ILIKE 'PROBA_%');
+    is_proba boolean := (TRIM(COALESCE(p_row."ID План", '')) ~* '^PROBA_[0-9]+$');
     p_id bigint := CASE
-        WHEN is_proba AND SUBSTRING(p_row."ID План" FROM 7) ~ '^[0-9]+$'
-        THEN CAST(SUBSTRING(p_row."ID План" FROM 7) AS bigint)
+        WHEN TRIM(COALESCE(p_row."ID План", '')) ~* '^PROBA_[0-9]+$'
+        THEN CAST(SUBSTRING(TRIM(p_row."ID План") FROM 7) AS bigint)
         ELSE NULL
     END;
     is_material boolean := false;
@@ -373,10 +572,7 @@ BEGIN
 
     -- Ако се изтрие отчет за спасен материал, връщаме изписването в sklad
     IF old_operator ILIKE '%СИСТЕМА (Спасен)%' AND is_material THEN
-        UPDATE public.sklad
-        SET "Изразходено" = CAST(CAST(COALESCE(NULLIF(CAST("Изразходено" AS text), ''), '0') AS numeric) + old_qty AS text),
-            "Остатък" = GREATEST(0, COALESCE("Остатък", 0) - old_qty)
-        WHERE LOWER(TRIM("ID Детайл")) = old_detail;
+        PERFORM public._adjust_sklad_stock(old_detail, old_qty);
         RETURN;
     END IF;
 
@@ -384,14 +580,7 @@ BEGIN
     -- проверяваме ПРЕДИ всякакво прескачане за 'СИСТЕМА'!
     IF old_op ILIKE 'Експедиция%' THEN
         IF NOT is_proba AND old_status IN ('отчетено', 'изпратено') THEN
-            UPDATE public.inventory
-            SET "Количество" = COALESCE("Количество"::text, '0')::numeric + old_qty
-            WHERE LOWER(TRIM("ID Детайл")) = old_detail AND LOWER(TRIM("Операция")) = 'готов продукт';
-
-            IF NOT FOUND THEN
-                INSERT INTO public.inventory ("ID Детайл", "Операция", "Количество")
-                VALUES (p_row."ID Детайл", 'готов продукт', old_qty);
-            END IF;
+            PERFORM public._adjust_inventory_stock(p_row."ID Детайл", 'готов продукт', old_qty, true);
         END IF;
         RETURN;
     END IF;
@@ -410,13 +599,9 @@ BEGIN
             END;
         BEGIN
             IF is_proba THEN
-                UPDATE public.probi_inventory
-                SET quantity = quantity - old_qty, updated_at = now()
-                WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = old_detail AND LOWER(TRIM(operation)) = target_op;
+                PERFORM public._adjust_probi_inventory_stock(p_id, p_row."ID Детайл", target_op, -old_qty, true);
             ELSE
-                UPDATE public.inventory
-                SET "Количество" = COALESCE("Количество"::text, '0')::numeric - old_qty
-                WHERE LOWER(TRIM("ID Детайл")) = old_detail AND LOWER(TRIM("Операция")) = target_op;
+                PERFORM public._adjust_inventory_stock(p_row."ID Детайл", target_op, -old_qty, true);
             END IF;
         END;
     END IF;
@@ -425,104 +610,27 @@ BEGIN
         -- Връщаме в предходната операция
         IF prev_op IS NOT NULL THEN
             IF is_proba THEN
-                UPDATE public.probi_inventory
-                SET quantity = quantity + old_qty, updated_at = now()
-                WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = old_detail AND LOWER(TRIM(operation)) = prev_op;
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.probi_inventory (proba_id, part_code, operation, quantity)
-                    VALUES (p_id, p_row."ID Детайл", prev_op, old_qty);
-                END IF;
+                PERFORM public._adjust_probi_inventory_stock(p_id, p_row."ID Детайл", prev_op, old_qty, true);
             ELSE
-                UPDATE public.inventory
-                SET "Количество" = COALESCE("Количество"::text, '0')::numeric + old_qty
-                WHERE LOWER(TRIM("ID Детайл")) = old_detail AND LOWER(TRIM("Операция")) = prev_op;
-
-                IF NOT FOUND THEN
-                    INSERT INTO public.inventory ("ID Детайл", "Операция", "Количество")
-                    VALUES (p_row."ID Детайл", prev_op, old_qty);
-                END IF;
+                PERFORM public._adjust_inventory_stock(p_row."ID Детайл", prev_op, old_qty, true);
             END IF;
         END IF;
 
-        -- Връщаме децата от БОМ / Номенклатура
+        -- Връщаме децата от БОМ, Номенклатура и probi_components
         FOR child_record IN
-            WITH bom_children AS (
-                SELECT LOWER(TRIM(b."ID Компонент")) AS child_id,
-                       COALESCE(b."Количество", 1) AS req_qty,
-                       COALESCE(LOWER(TRIM(n."Тип")), '') AS child_type
-                FROM public.bom b
-                LEFT JOIN public."Номенклатура" n ON LOWER(TRIM(n."ID Детайл")) = LOWER(TRIM(b."ID Компонент"))
-                WHERE LOWER(TRIM(b."ID Родител")) = old_detail
-                  AND (
-                      (current_op_num IS NOT NULL AND CAST(NULLIF(CAST(b."Влага се на Оп. №" AS text), '') AS numeric) = current_op_num)
-                      OR
-                      (COALESCE(CAST(NULLIF(CAST(b."Влага се на Оп. №" AS text), '') AS numeric), 0) = 0 AND prev_op IS NULL)
-                  )
-            ),
-            nom_children AS (
-                SELECT LOWER(TRIM("ID Родител")) AS child_id,
-                       COALESCE(CAST(NULLIF(CAST("Разходна норма" AS text), '') AS numeric), 1) AS req_qty,
-                       'материал' AS child_type
-                FROM public."Номенклатура"
-                WHERE LOWER(TRIM("ID Детайл")) = old_detail
-                  AND "ID Родител" IS NOT NULL AND TRIM("ID Родител") != ''
-                  AND prev_op IS NULL
-            )
-            SELECT * FROM bom_children
-            UNION ALL
-            SELECT * FROM nom_children WHERE child_id NOT IN (SELECT child_id FROM bom_children)
+            SELECT c.child_id, c.req_qty, c.child_type
+            FROM public._get_otchet_child_components(old_detail, current_op_num, prev_op, is_proba, p_id) AS c
         LOOP
             IF child_record.child_type ILIKE '%материал%' THEN
-                UPDATE public.sklad
-                SET "Изразходено" = CAST(GREATEST(0, CAST(COALESCE(NULLIF(CAST("Изразходено" AS text), ''), '0') AS numeric) - (old_qty * child_record.req_qty)) AS text),
-                    "Остатък" = COALESCE("Остатък", 0) + (old_qty * child_record.req_qty)
-                WHERE LOWER(TRIM("ID Детайл")) = child_record.child_id;
+                PERFORM public._adjust_sklad_stock(child_record.child_id, -(old_qty * child_record.req_qty));
             ELSE
                 IF is_proba THEN
-                    UPDATE public.probi_inventory
-                    SET quantity = quantity + (old_qty * child_record.req_qty), updated_at = now()
-                    WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = child_record.child_id AND LOWER(TRIM(operation)) = 'готов продукт';
+                    PERFORM public._adjust_probi_inventory_stock(p_id, child_record.child_id, 'готов продукт', old_qty * child_record.req_qty, true);
                 ELSE
-                    UPDATE public.inventory
-                    SET "Количество" = COALESCE("Количество"::text, '0')::numeric + (old_qty * child_record.req_qty)
-                    WHERE LOWER(TRIM("ID Детайл")) = child_record.child_id AND LOWER(TRIM("Операция")) = 'готов продукт';
+                    PERFORM public._adjust_inventory_stock(child_record.child_id, 'готов продукт', old_qty * child_record.req_qty, true);
                 END IF;
             END IF;
         END LOOP;
-
-        -- Връщаме probi_components при изтриване на отчет по проба
-        IF is_proba THEN
-            DECLARE
-                p_mat text;
-                p_norm numeric;
-            BEGIN
-                IF prev_op IS NULL THEN
-                    SELECT LOWER(TRIM(material_code)), COALESCE(material_norm, 1) INTO p_mat, p_norm
-                    FROM public.probi_components
-                    WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = old_detail AND material_code IS NOT NULL AND TRIM(material_code) != ''
-                    LIMIT 1;
-
-                    IF p_mat IS NOT NULL AND p_mat != '' THEN
-                        UPDATE public.sklad
-                        SET "Изразходено" = CAST(GREATEST(0, CAST(COALESCE(NULLIF(CAST("Изразходено" AS text), ''), '0') AS numeric) - (old_qty * p_norm)) AS text),
-                            "Остатък" = COALESCE("Остатък", 0) + (old_qty * p_norm)
-                        WHERE LOWER(TRIM("ID Детайл")) = p_mat;
-                    END IF;
-                END IF;
-            END;
-
-            FOR child_record IN
-                SELECT LOWER(TRIM(part_code)) AS child_id,
-                       COALESCE(qty_per_unit, 1) AS req_qty
-                FROM public.probi_components
-                WHERE proba_id = p_id AND LOWER(TRIM(parent_part_code)) = old_detail AND prev_op IS NULL
-            LOOP
-                UPDATE public.probi_inventory
-                SET quantity = quantity + (old_qty * child_record.req_qty), updated_at = now()
-                WHERE proba_id = p_id AND LOWER(TRIM(part_code)) = child_record.child_id AND LOWER(TRIM(operation)) = 'готов продукт';
-            END LOOP;
-        END IF;
     END IF;
 END;
 $$;
@@ -532,6 +640,7 @@ CREATE OR REPLACE FUNCTION public.process_inventory_on_otchet()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 BEGIN
     PERFORM public._apply_otchet_inventory_effect(NEW);
@@ -544,6 +653,7 @@ CREATE OR REPLACE FUNCTION public.process_inventory_on_delete_otchet()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 BEGIN
     PERFORM public._revert_otchet_inventory_effect(OLD);
@@ -556,6 +666,7 @@ CREATE OR REPLACE FUNCTION public.process_inventory_on_update_otchet()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 BEGIN
     IF (
@@ -574,11 +685,23 @@ END;
 $$;
 
 
--- Свързване на тригерите
+-- Заключване на директния достъп до вътрешните помощни функции (изпълняват се само от тригерите)
+REVOKE ALL ON FUNCTION public._resolve_otchet_op_info(text, text, boolean, bigint) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._adjust_sklad_stock(text, numeric) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._adjust_inventory_stock(text, text, numeric, boolean) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._adjust_probi_inventory_stock(bigint, text, text, numeric, boolean) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._get_otchet_child_components(text, numeric, text, boolean, bigint) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._apply_otchet_inventory_effect(public.otcheti) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._revert_otchet_inventory_effect(public.otcheti) FROM PUBLIC, anon, authenticated;
+
+
+-- Свързване на тригерите (премахване на всякакви стари или дублирани имена)
 DROP TRIGGER IF EXISTS trg_otcheti_insert ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_otcheti_delete ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_otcheti_update ON public.otcheti;
+DROP TRIGGER IF EXISTS trg_inventory_on_otchet ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_inventory_on_delete_otchet ON public.otcheti;
+DROP TRIGGER IF EXISTS trg_inventory_on_update_otchet ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_otcheti_inventory_insert ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_otcheti_inventory_delete ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_otcheti_inventory_update ON public.otcheti;

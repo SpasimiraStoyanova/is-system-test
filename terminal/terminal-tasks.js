@@ -811,13 +811,14 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
           let pSt = String(plan['\u0421\u0442\u0430\u0442\u0443\u0441'] || '').trim();
           if (pSt.includes('\u0418\u0437\u043f\u0440\u0430\u0442\u0435\u043d') || pSt.includes('\u041e\u043f\u0430\u043a\u043e\u0432\u0430\u043d')) return;
           let planId = String(plan.id).trim(); 
-          let rootItem = String(plan['\u0412\u044a\u0442\u0440\u0435\u0448\u043d\u043e \u0438\u043c\u0435']).trim(); 
+          let rootItem = String(plan['\u0412\u044a\u0442\u0440\u0435\u0448\u043d\u043e \u0438\u043c\u0435'] || '').trim(); 
           let targetQty = parseFloat(plan['\u0426\u0435\u043b\u0435\u0432\u043e \u043a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u043e']) || 0;
           let monthYear = (plan['\u041c\u0435\u0441\u0435\u0446'] && plan['\u0413\u043e\u0434\u0438\u043d\u0430']) ? (plan['\u041c\u0435\u0441\u0435\u0446'] + ' ' + plan['\u0413\u043e\u0434\u0438\u043d\u0430']).trim() : '';
           let grpKey = monthYear || planId;
 
-          if (nomRes.data) {
-              let translated = nomRes.data.find(n => String(n['\u0412\u044a\u0442\u0440\u0435\u0448\u043d\u043e \u0438\u043c\u0435']).trim() === rootItem);
+          if (nomRes.data && rootItem) {
+              const rootLower = rootItem.toLowerCase();
+              let translated = nomRes.data.find(n => String(n['\u0412\u044a\u0442\u0440\u0435\u0448\u043d\u043e \u0438\u043c\u0435'] || '').trim().toLowerCase() === rootLower);
               if (translated && translated['ID \u0414\u0435\u0442\u0430\u0439\u043b']) rootItem = String(translated['ID \u0414\u0435\u0442\u0430\u0439\u043b']).trim();
           }
           addBomTargetReq(grpKey, rootItem, targetQty);
@@ -1213,12 +1214,14 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                           let nextOpStr = i < routes.length - 1 ? String(routes[i+1]['Име на операция']).trim() : "Готово";
                           let typeStr = i === routes.length - 1 ? "ЗЕЛЕНА" : "СИНЯ";
                           
-                          let claimedKeyForOp = `${String(pIdForCard || '').trim()}|${normalizeStr(displayName)}|${normalizeStr(displayOpName)}`;
-                          let rememberedClaimedId = (window._claimedCardIdByOp && window._claimedCardIdByOp[claimedKeyForOp]) || '';
+                          const normClaimPart = (typeof _norm === 'function') ? _norm : normalizeStr;
+                          let claimedKeyForOp = `${String(pIdForCard || '').trim()}|${normClaimPart(displayName)}|${normClaimPart(displayOpName)}`;
+                          let fallbackClaimedKeyForOp = `${String(pIdForCard || '').trim()}|${normalizeStr(displayName)}|${normalizeStr(displayOpName)}`;
+                          let rememberedClaimedId = (window._claimedCardIdByOp && (window._claimedCardIdByOp[claimedKeyForOp] || window._claimedCardIdByOp[fallbackClaimedKeyForOp])) || '';
                           if (!rememberedClaimedId) {
                               try {
                                   const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
-                                  rememberedClaimedId = storedMap[claimedKeyForOp] || '';
+                                  rememberedClaimedId = storedMap[claimedKeyForOp] || storedMap[fallbackClaimedKeyForOp] || '';
                               } catch (e) {}
                           }
                           const preferScrapTaken = rememberedClaimedId.endsWith('_scrap') && scrapShortage > 0;
@@ -2201,9 +2204,13 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
   }
 }
 
+let currentRenderedTasksMap = {};
+
 function renderTasks(tasks) {
   var container = document.getElementById('tasksContainer');
   if (!container) return;
+
+  currentRenderedTasksMap = {};
 
   window._draftQtyValues = window._draftQtyValues || {};
   window._draftReconcileValues = window._draftReconcileValues || {};
@@ -2229,6 +2236,11 @@ function renderTasks(tasks) {
       }
   });
   const liveTasksList = Array.isArray(tasks) ? tasks : [];
+  liveTasksList.forEach(t => {
+      if (t && t.id !== undefined && t.id !== null) {
+          currentRenderedTasksMap[String(t.id)] = t;
+      }
+  });
   container.querySelectorAll('input[id^="qty_"]').forEach(inp => {
       const tId = inp.id.slice(4);
       const taskObj = liveTasksList.find(t => String(t.id) === tId);
@@ -2280,6 +2292,9 @@ function renderTasks(tasks) {
 
   var html = '';
   filteredTasks.forEach(function(t) {
+    if (t && t.id !== undefined && t.id !== null) {
+        currentRenderedTasksMap[String(t.id)] = t;
+    }
     if (t.isEmergencyReconcile) {
         const savedRecDraft = (window._draftReconcileValues && window._draftReconcileValues[t.realReqId])
             ? window._draftReconcileValues[t.realReqId]
@@ -2507,8 +2522,6 @@ function renderTasks(tasks) {
       }
   }
 }
-
-let currentRenderedTasksMap = {};
 
 window.getSkladQty = function(code) {
     const skladList = Array.isArray(window.globalSkladData) ? window.globalSkladData : [];
@@ -4164,8 +4177,8 @@ async function checkTerminalAndonAlerts() {
                     ? `👉 <b>Към вас:</b> Моля, ако сте изработили допълнителни бройки на ${targetOpActionLabel}, въведете точния брой в оранжевата карта или използвайте зеления бутон долу.`
                     : `👉 <b>Към вас:</b> Моля, проверете физическата наличност на ${targetOpActionLabel}.<br><span style="font-size:0.86em; color:#9a3412;">⚠️ За липсващи суровини от склада проверете или направете корекция в Админ панела.</span>`;
                 bodyText = `
-                    Колегата <b>${safeReqOperator}</b> (машина <b>${safeReqMachine}</b>${reqOp ? ', оп. ' + safeReqOp : ''}) 
-                    отчете <b style="color: #16a34a; font-size: 1.1em;">${escapeHtml(tObj.reported_qty || '')} бр.</b> от детайл <b style="color:#0369a1;">${safeReportedPart}</b>, 
+                    Колегата <b>${safeReqOperator}</b> (машина <b>${safeReqMachine}</b>${safeReqOp ? ', оп. ' + safeReqOp : ''}) 
+                    отчете <b style="color: #16a34a; font-size: 1.1em;">${escapeHtml(tObj.reported_qty || '')} бр.</b> от детайл <b style="color:#0369a1;">${safeReportedPart}</b>,  
                     но в системата ${missingTargetInfo} <b>${escapeHtml(tObj.prev_qty || 0)} бр.</b> (недостиг: <b>${escapeHtml(tObj.missing_qty || '')} бр.</b>)!
                     <br><br>
                     ${actionHint}

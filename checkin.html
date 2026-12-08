@@ -323,6 +323,25 @@
                 Swal.fire({ title: 'Проверка...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
                 
                 const escapeIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+
+                const { data: personData, error: personErr } = await client
+                    .from('personal')
+                    .select('Имейл, Име, Статус')
+                    .ilike('Имейл', escapeIlike(email))
+                    .limit(1);
+
+                if (personErr) throw personErr;
+                if (!personData || personData.length === 0) {
+                    Swal.fire('Непознат имейл!', 'Този имейл адрес не е регистриран в списъка на персонала. Моля, проверете за грешка или се свържете с администратор.', 'error');
+                    return;
+                }
+                if (personData[0]['Статус'] === 'Блокиран') {
+                    Swal.fire('Отказан достъп!', 'Достъпът на вашия профил е временно блокиран.', 'error');
+                    return;
+                }
+
+                const verifiedEmail = String(personData[0]['Имейл'] || email).trim().toLowerCase();
+
                 const parseUtcDate = (raw) => {
                     let s = String(raw || '').trim();
                     if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T');
@@ -333,7 +352,7 @@
                 const { data: lastRecord, error: fetchErr } = await client
                     .from('chekiraniya')
                     .select('Действие, Време')
-                    .ilike('Имейл', escapeIlike(email))
+                    .ilike('Имейл', escapeIlike(verifiedEmail))
                     .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
                     .order('Време', { ascending: false })
                     .limit(1);
@@ -360,7 +379,7 @@
                             if (autoOutTime > endOfLastDay) autoOutTime = endOfLastDay;
                         }
                         const { error: autoErr } = await client.from('chekiraniya').insert([{
-                            "Имейл": email,
+                            "Имейл": verifiedEmail,
                             "Действие": 'Авто излизане',
                             "Време": autoOutTime.toISOString(),
                             "Локация": "Системно",
@@ -396,7 +415,7 @@
 
                 // 3. ЗАПИСВАНЕ (само съществуващи колони в таблицата)
                 const insertPayload = {
-                    "Имейл": email,
+                    "Имейл": verifiedEmail,
                     "Действие": actionText,
                     "Време": new Date().toISOString(),
                     "Локация": geoInfo.loc,
@@ -410,12 +429,12 @@
                 if (insertErr) throw insertErr;
 
                 // Запомняме имейла в паметта на браузъра на този телефон
-                localStorage.setItem('workerEmail', email);
+                localStorage.setItem('workerEmail', verifiedEmail);
 
                 Swal.fire({
                     icon: geoInfo.forcedWithoutLocation ? 'warning' : 'success',
                     title: geoInfo.forcedWithoutLocation ? 'Отчетено без локация!' : 'Успешно отчетено!',
-                    text: `${actionText} беше записано за ${email}`,
+                    text: `${actionText} беше записано за ${verifiedEmail}`,
                     timer: 2500,
                     showConfirmButton: false
                 }).then(() => {

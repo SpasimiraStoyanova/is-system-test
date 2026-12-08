@@ -341,19 +341,31 @@ function installViewerSupabaseGuard() {
         const builder = origFrom(tableName);
         if (!window.isViewerMode() || !builder) return builder;
 
-        const blockWrite = () => {
+        const createBlockedChain = (errMessage) => {
             window.showViewerReadOnlyAlert();
-            const errObj = { message: 'Режим само за преглед (Viewer): нямате права за редакция.' };
+            const errObj = { message: errMessage };
             const blockedRes = Promise.resolve({ data: null, error: errObj });
             const chain = {
                 eq: () => chain,
                 neq: () => chain,
                 in: () => chain,
                 ilike: () => chain,
+                like: () => chain,
                 is: () => chain,
+                not: () => chain,
+                or: () => chain,
+                contains: () => chain,
+                containedBy: () => chain,
+                overlaps: () => chain,
+                filter: () => chain,
                 gte: () => chain,
                 lte: () => chain,
+                gt: () => chain,
+                lt: () => chain,
                 match: () => chain,
+                order: () => chain,
+                limit: () => chain,
+                range: () => chain,
                 select: () => chain,
                 single: () => blockedRes,
                 maybeSingle: () => blockedRes,
@@ -362,6 +374,8 @@ function installViewerSupabaseGuard() {
             };
             return chain;
         };
+
+        const blockWrite = () => createBlockedChain('Режим само за преглед (Viewer): нямате права за редакция.');
 
         builder.insert = blockWrite;
         builder.update = blockWrite;
@@ -382,10 +396,22 @@ function installViewerSupabaseGuard() {
                     neq: () => chain,
                     in: () => chain,
                     ilike: () => chain,
+                    like: () => chain,
                     is: () => chain,
+                    not: () => chain,
+                    or: () => chain,
+                    contains: () => chain,
+                    containedBy: () => chain,
+                    overlaps: () => chain,
+                    filter: () => chain,
                     gte: () => chain,
                     lte: () => chain,
+                    gt: () => chain,
+                    lt: () => chain,
                     match: () => chain,
+                    order: () => chain,
+                    limit: () => chain,
+                    range: () => chain,
                     select: () => chain,
                     single: () => blockedRes,
                     maybeSingle: () => blockedRes,
@@ -538,19 +564,24 @@ window.onload = async () => {
     await initAdminAuth();
 };
 
+let _authSuccessInFlight = null;
+let _authSuccessUserKey = null;
+
 async function initAdminAuth() {
     try {
         // Слушател за промяна в състоянието на сесията
         if (client && client.auth) {
-            client.auth.onAuthStateChange((event, session) => {
+            client.auth.onAuthStateChange(async (event, session) => {
                 if (event === 'SIGNED_OUT') {
                     currentAdminUser = null;
+                    _authSuccessInFlight = null;
+                    _authSuccessUserKey = null;
                     const app = document.getElementById('appContent');
                     if (app) app.style.display = 'none';
                     showAdminLoginModal();
                 } else if (event === 'SIGNED_IN' && session && session.user) {
-                    if (!currentAdminUser) {
-                        onAdminAuthSuccess(session.user);
+                    if (!currentAdminUser && !_authSuccessInFlight) {
+                        await onAdminAuthSuccess(session.user);
                     }
                 }
             });
@@ -563,7 +594,7 @@ async function initAdminAuth() {
         }
 
         if (session && session.user) {
-            onAdminAuthSuccess(session.user);
+            await onAdminAuthSuccess(session.user);
         } else {
             showAdminLoginModal();
         }
@@ -574,19 +605,37 @@ async function initAdminAuth() {
 }
 
 async function onAdminAuthSuccess(user) {
-    currentAdminUser = user;
-    await detectAdminViewerRole(user);
-    const app = document.getElementById('appContent');
-    if (app) {
-        app.style.display = 'block';
+    const userKey = user ? (user.id || user.email || 'anon') : 'anon';
+    if (_authSuccessInFlight && _authSuccessUserKey === userKey) {
+        return _authSuccessInFlight;
+    }
+    if (currentAdminUser && (currentAdminUser.id || currentAdminUser.email || 'anon') === userKey && isAppInitialized) {
+        return;
     }
 
-    renderNavAuthArea(user);
+    _authSuccessUserKey = userKey;
+    _authSuccessInFlight = (async () => {
+        try {
+            currentAdminUser = user;
+            await detectAdminViewerRole(user);
+            const app = document.getElementById('appContent');
+            if (app) {
+                app.style.display = 'block';
+            }
 
-    if (!isAppInitialized) {
-        isAppInitialized = true;
-        initializeApp();
-    }
+            renderNavAuthArea(user);
+
+            if (!isAppInitialized) {
+                isAppInitialized = true;
+                initializeApp();
+            }
+        } finally {
+            _authSuccessInFlight = null;
+            _authSuccessUserKey = null;
+        }
+    })();
+
+    return _authSuccessInFlight;
 }
 
 function renderNavAuthArea(user) {
@@ -804,9 +853,9 @@ function showAdminLoginModal() {
                 return false;
             }
         }
-    }).then((result) => {
+    }).then(async (result) => {
         if (result.isConfirmed && result.value) {
-            onAdminAuthSuccess(result.value);
+            await onAdminAuthSuccess(result.value);
             const Toast = Swal.mixin({
                 toast: true,
                 position: 'top-end',
@@ -890,26 +939,45 @@ window.cachedFactoryMachines = [
 async function loadFactoryMachinesList() {
     try {
         const macMap = new Map();
+        const namesSeen = new Set();
+        const makeMacKey = (name, code, room) => `${name.toLowerCase()}|${String(code || '').trim().toLowerCase()}|${String(room || '').trim().toLowerCase()}`;
+
         (window.cachedFactoryMachines || []).forEach(m => {
-            if (m && m.name) macMap.set(m.name.trim().toLowerCase(), { name: m.name.trim(), code: m.code || '' });
+            if (m && m.name) {
+                const name = m.name.trim();
+                const code = m.code ? String(m.code).trim() : '';
+                const room = m.room_number ? String(m.room_number).trim() : '';
+                namesSeen.add(name.toLowerCase());
+                macMap.set(makeMacKey(name, code, room), { name, code, room_number: room });
+            }
         });
 
         const [machRes, routeRes] = await Promise.allSettled([
-            client.from('factory_machines').select('name, code').order('name'),
+            client.from('factory_machines').select('name, code, room_number').order('name').order('code'),
             window.fetchAllAdminRows('marshruti', 'Машина')
         ]);
 
         if (machRes.status === 'fulfilled' && machRes.value && machRes.value.data) {
             machRes.value.data.forEach(m => {
                 const name = String(m.name || '').trim();
-                if (name) {
-                    const key = name.toLowerCase();
-                    const existing = macMap.get(key);
-                    macMap.set(key, {
-                        name: name,
-                        code: m.code ? String(m.code).trim() : (existing ? existing.code : '')
-                    });
+                if (!name) return;
+                const nameLower = name.toLowerCase();
+                const code = m.code ? String(m.code).trim() : '';
+                const room = m.room_number ? String(m.room_number).trim() : '';
+                namesSeen.add(nameLower);
+
+                // Replace un-roomed seed entry if matching same name & code (or uncoded seed)
+                const seedKey = makeMacKey(name, code, '');
+                if (room && macMap.has(seedKey)) {
+                    macMap.delete(seedKey);
                 }
+                const uncodedSeedKey = makeMacKey(name, '', '');
+                if (code && macMap.has(uncodedSeedKey)) {
+                    macMap.delete(uncodedSeedKey);
+                }
+
+                const key = makeMacKey(name, code, room);
+                macMap.set(key, { name, code, room_number: room });
             });
         }
 
@@ -917,15 +985,20 @@ async function loadFactoryMachinesList() {
             routeRes.value.data.forEach(r => {
                 const name = String(r['Машина'] || '').trim();
                 if (name) {
-                    const key = name.toLowerCase();
-                    if (!macMap.has(key)) {
-                        macMap.set(key, { name: name, code: '' });
+                    const nameLower = name.toLowerCase();
+                    if (!namesSeen.has(nameLower)) {
+                        namesSeen.add(nameLower);
+                        macMap.set(makeMacKey(name, '', ''), { name, code: '', room_number: '' });
                     }
                 }
             });
         }
 
-        window.cachedFactoryMachines = Array.from(macMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'bg'));
+        window.cachedFactoryMachines = Array.from(macMap.values()).sort((a, b) =>
+            a.name.localeCompare(b.name, 'bg') ||
+            String(a.code || '').localeCompare(String(b.code || ''), 'bg') ||
+            String(a.room_number || '').localeCompare(String(b.room_number || ''), 'bg')
+        );
 
         const dl = document.getElementById('dl_machines');
         if (dl) {
@@ -933,7 +1006,10 @@ async function loadFactoryMachinesList() {
             window.cachedFactoryMachines.forEach(m => {
                 const opt = document.createElement('option');
                 opt.value = m.name;
-                if (m.code) opt.label = `${m.name} (№ ${m.code})`;
+                const extraParts = [];
+                if (m.code) extraParts.push(`№ ${m.code}`);
+                if (m.room_number) extraParts.push(`ст. ${m.room_number}`);
+                if (extraParts.length > 0) opt.label = `${m.name} (${extraParts.join(', ')})`;
                 dl.appendChild(opt);
             });
         }
@@ -943,8 +1019,11 @@ async function loadFactoryMachinesList() {
 }
 
 function normalizeUtcIsoString(val) {
-    const pVal = String(val || '').trim();
-    if (pVal.includes('T') && !pVal.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(pVal)) {
+    let pVal = String(val || '').trim();
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(pVal)) {
+        pVal = pVal.replace(' ', 'T');
+    }
+    if (pVal.includes('T') && !pVal.endsWith('Z') && !/[+-]\d{2}(:?\d{2})?$/.test(pVal)) {
         return pVal + 'Z';
     }
     return pVal;
@@ -1015,7 +1094,8 @@ function exportCurrentTableToExcel() {
     const sheetName = config.label.replace(/[^а-яА-Яa-zA-Z0-9 ]/g, '').trim().substring(0, 31) || 'Data';
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
 
-    const today = new Date().toISOString().split('T')[0];
+    const nowLocal = new Date();
+    const today = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
     const fileName = `IS_SYSTEM_${currentTab}_${today}.xlsx`;
     XLSX.writeFile(wb, fileName);
 
@@ -1500,7 +1580,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
             rowsAsc.forEach(r => {
                 let key = String(r.id).trim() + '_' + String(r['ID Детайл']).trim().toUpperCase();
                 if (packMap[key]) {
-                    let boxTexts = Object.keys(packMap[key]).map(b => `${packMap[key][b]} бр в кашон № ${b}`);
+                    let boxTexts = Object.keys(packMap[key]).map(b => `${escapeHtml(packMap[key][b])} бр в кашон № ${escapeHtml(b)}`);
                     r['__packaged_info'] = ` <span style="color:#d97706; font-size:0.85em; font-weight:bold;">(${boxTexts.join(', ')})</span>`;
                     r['__total_packed'] = Object.values(packMap[key]).reduce((a, b) => a + b, 0);
                 }
@@ -1643,45 +1723,47 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
             // 📍 Автоматична синхронизация на успешни проверки от location_ping_requests, ако липсват в chekiraniya
             if (typeof window.isViewerMode !== 'function' || !window.isViewerMode()) {
                 try {
-                    const pingRes = await window.fetchAllAdminRows(
-                        'location_ping_requests',
-                        '*',
-                        q => q.eq('status', 'SUCCESS'),
-                        { column: 'created_at', ascending: false }
-                    );
-                    const successfulPings = (pingRes && pingRes.data) ? pingRes.data : [];
+                    await runWithChekiraniyaPingSyncLock(async () => {
+                        const pingRes = await window.fetchAllAdminRows(
+                            'location_ping_requests',
+                            '*',
+                            q => q.eq('status', 'SUCCESS'),
+                            { column: 'created_at', ascending: false }
+                        );
+                        const successfulPings = (pingRes && pingRes.data) ? pingRes.data : [];
 
-                    if (successfulPings.length > 0) {
-                        const toInsert = [];
-                        successfulPings.forEach(sp => {
-                            const pingTime = sp.responded_at || sp.created_at;
-                            const pingEmail = (sp.worker_email || '').toLowerCase().trim();
-                            const pingMs = new Date(normalizeUtcIsoString(pingTime)).getTime();
-                            const exists = rows.some(r =>
-                                r['Действие'] === 'Проверка локация' &&
-                                (r['Имейл'] || '').toLowerCase().trim() === pingEmail &&
-                                Math.abs(new Date(normalizeUtcIsoString(r['Време'])).getTime() - pingMs) < 120000
-                            );
-                            if (!exists) {
-                                const coords = (sp.result_lat && sp.result_lng) ? `${sp.result_lat},${sp.result_lng}` : 'Няма GPS';
-                                toInsert.push({
-                                    "Имейл": sp.worker_email,
-                                    "Действие": "Проверка локация",
-                                    "Време": pingTime,
-                                    "Локация": coords,
-                                    "Бележка": sp.result_note || (sp.result_distance !== null ? `В обекта (~${sp.result_distance}м)` : 'В обекта')
-                                });
-                            }
-                        });
+                        if (successfulPings.length > 0) {
+                            const toInsert = [];
+                            successfulPings.forEach(sp => {
+                                const pingTime = sp.responded_at || sp.created_at;
+                                const pingEmail = (sp.worker_email || '').toLowerCase().trim();
+                                const pingMs = new Date(normalizeUtcIsoString(pingTime)).getTime();
+                                const exists = rows.some(r =>
+                                    r['Действие'] === 'Проверка локация' &&
+                                    (r['Имейл'] || '').toLowerCase().trim() === pingEmail &&
+                                    Math.abs(new Date(normalizeUtcIsoString(r['Време'])).getTime() - pingMs) < 120000
+                                );
+                                if (!exists) {
+                                    const coords = (sp.result_lat && sp.result_lng) ? `${sp.result_lat},${sp.result_lng}` : 'Няма GPS';
+                                    toInsert.push({
+                                        "Имейл": sp.worker_email,
+                                        "Действие": "Проверка локация",
+                                        "Време": pingTime,
+                                        "Локация": coords,
+                                        "Бележка": sp.result_note || (sp.result_distance !== null ? `В обекта (~${sp.result_distance}м)` : 'В обекта')
+                                    });
+                                }
+                            });
 
-                        if (toInsert.length > 0) {
-                            const { data: insertedRows } = await client.from('chekiraniya').insert(toInsert).select();
-                            if (insertedRows && insertedRows.length > 0) {
-                                rows = [...insertedRows, ...rows];
-                                rows.sort((a, b) => new Date(normalizeUtcIsoString(b['Време'])) - new Date(normalizeUtcIsoString(a['Време'])));
+                            if (toInsert.length > 0) {
+                                const { data: insertedRows } = await client.from('chekiraniya').insert(toInsert).select();
+                                if (insertedRows && insertedRows.length > 0) {
+                                    rows = [...insertedRows, ...rows];
+                                    rows.sort((a, b) => new Date(normalizeUtcIsoString(b['Време'])) - new Date(normalizeUtcIsoString(a['Време'])));
+                                }
                             }
                         }
-                    }
+                    });
                 } catch (syncErr) {
                     console.warn('Sync location pings error:', syncErr);
                 }
@@ -1755,7 +1837,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
         globalRows = rows; filterTable();
     } catch (err) {
         if (!silent) {
-            document.getElementById('loadingLayout').innerHTML = '❌ Грешка: ' + err.message;
+            document.getElementById('loadingLayout').innerHTML = '❌ Грешка: ' + escapeHtml(err.message);
         } else {
             console.warn('Silent table refresh error:', err);
         }
@@ -2107,14 +2189,20 @@ function buildDynamicTableRow(item, trueIndex, config) {
                 td.innerHTML = '<span style="color:#94a3b8; font-size:0.85em;">Не е въведен</span>';
             } else {
                 let today = new Date(); today.setHours(0, 0, 0, 0);
-                let due = new Date(val); due.setHours(0, 0, 0, 0);
+                let due = new Date(val);
+                if (isNaN(due.getTime())) {
+                    td.innerHTML = `<span style="color:#64748b; font-size:0.85em;">${escapeHtml(val)}</span>`;
+                    row.appendChild(td); return;
+                }
+                due.setHours(0, 0, 0, 0);
                 let diffDays = Math.ceil((due - today) / (1000 * 60 * 60 * 24));
+                const safeVal = escapeHtml(val);
                 if (diffDays < 0) {
-                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="🚨 Просрочена проверка с ${Math.abs(diffDays)} дни!">🚨 Изтекъл (${val})</span>`;
+                    td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="🚨 Просрочена проверка с ${Math.abs(diffDays)} дни!">🚨 Изтекъл (${safeVal})</span>`;
                 } else if (diffDays <= 30) {
-                    td.innerHTML = `<span style="background:#fef3c7; color:#b45309; border:1.5px solid #fde68a; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="⚠️ Наближава срокът за замерване (остават ${diffDays} дни)">⚠️ След ${diffDays} дни (${val})</span>`;
+                    td.innerHTML = `<span style="background:#fef3c7; color:#b45309; border:1.5px solid #fde68a; padding:3px 8px; border-radius:12px; font-weight:800; font-size:0.85em;" title="⚠️ Наближава срокът за замерване (остават ${diffDays} дни)">⚠️ След ${diffDays} дни (${safeVal})</span>`;
                 } else {
-                    td.innerHTML = `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:3px 8px; border-radius:12px; font-weight:700; font-size:0.85em;">🟢 До ${val} (${diffDays} дни)</span>`;
+                    td.innerHTML = `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:3px 8px; border-radius:12px; font-weight:700; font-size:0.85em;">🟢 До ${safeVal} (${diffDays} дни)</span>`;
                 }
             }
             row.appendChild(td); return;
@@ -2164,7 +2252,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
             }
             let cleanVal = String(val).trim();
             let displayVal = /^\d+(\.\d+)?$/.test(cleanVal) ? `${cleanVal} бр.` : cleanVal;
-            td.innerHTML = `<span style="background:#f0fdf4; color:#166534; border:1px solid #bbf7d0; padding:2px 8px; border-radius:10px; font-weight:800; font-size:0.88em; display:inline-flex; align-items:center; gap:4px;" title="Опаковка / Разфасовка">📦 ${displayVal}</span>`;
+            td.innerHTML = `<span style="background:#f0fdf4; color:#166534; border:1px solid #bbf7d0; padding:2px 8px; border-radius:10px; font-weight:800; font-size:0.88em; display:inline-flex; align-items:center; gap:4px;" title="Опаковка / Разфасовка">📦 ${escapeHtml(displayVal)}</span>`;
             row.appendChild(td); return;
         }
         if (currentTab === 'tooling_sklad' && f.name === 'quantity') {
@@ -2180,7 +2268,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
         }
         td.innerText = val;
         if (currentTab === 'plan' && f.name === 'Вътрешно име' && item['__packaged_info']) {
-            td.innerHTML = val + item['__packaged_info'];
+            td.innerHTML = escapeHtml(val) + item['__packaged_info'];
         }
         row.appendChild(td);
     });
@@ -2319,7 +2407,7 @@ function buildForm(data = null) {
             <div class="form-group" style="position:relative;">
                 <label>ID Детайл (Код):</label>
                 <input type="text" id="inp_skladDetail" class="form-input" 
-                    oninput="filterSkladDetails(this.value); loadSkladOperations(this.value);" 
+                    oninput="filterSkladDetails(this.value); debouncedLoadSkladOperations(this.value);" 
                     onfocus="filterSkladDetails(this.value)" 
                     onblur="setTimeout(() => { let d = document.getElementById('skladDetailDropdown'); if(d) d.style.display = 'none'; }, 200)" 
                     required autocomplete="off">
@@ -2444,7 +2532,7 @@ function buildForm(data = null) {
                     summaryEl.style.color = '#0369a1';
                 } else {
                     grid.style.opacity = '1';
-                    const chosen = machineChecks.filter(x => x.chk.checked).map(x => x.name);
+                    const chosen = Array.from(new Set(machineChecks.filter(x => x.chk.checked).map(x => x.name)));
                     hiddenInp.value = chosen.join(', ');
                     if (chosen.length > 0) {
                         summaryEl.innerText = `🏭 Избрани (${chosen.length}): ${chosen.join(', ')}`;
@@ -2779,7 +2867,8 @@ function buildForm(data = null) {
                         const matchIdx = globalRows.findIndex(r => String(r['ID Детайл'] || '').trim().toLowerCase() === val);
                         if (matchIdx !== -1) {
                             const match = globalRows[matchIdx];
-                            warnDiv.innerHTML = `⚠️ Внимание: Този материал вече съществува в склада с наличност <b>${match['Остатък'] !== undefined ? match['Остатък'] : (match['Начална наличност'] || 0)} ${match['Мерна единица'] || 'бр.'}</b>! <br><button type="button" onclick="closeModal(); openEditModal(${matchIdx});" style="margin-top:6px; background:#dc2626; color:white; border:none; padding:4px 10px; border-radius:4px; font-weight:bold; cursor:pointer;">✏️ Отвори съществуващия запис за редакция</button>`;
+                            const existingQty = match['Остатък'] !== undefined ? match['Остатък'] : (match['Начална наличност'] || 0);
+                            warnDiv.innerHTML = `⚠️ Внимание: Този материал (${escapeHtml(match['ID Детайл'] || '')}) вече съществува в склада с наличност <b>${escapeHtml(existingQty)} ${escapeHtml(match['Мерна единица'] || 'бр.')}</b>! <br><button type="button" onclick="closeModal(); openEditModal(${matchIdx});" style="margin-top:6px; background:#dc2626; color:white; border:none; padding:4px 10px; border-radius:4px; font-weight:bold; cursor:pointer;">✏️ Отвори съществуващия запис за редакция</button>`;
                             warnDiv.style.display = 'block';
                         } else {
                             warnDiv.style.display = 'none';
@@ -3028,7 +3117,11 @@ async function saveForm(e) {
                     let tName = 'inventory';
 
                     let query = client.from(tName).select('*').ilike('ID Детайл', cleanDet).ilike('Операция', opName);
-                    let { data: currData } = await query;
+                    let { data: currData, error: currFetchErr } = await query;
+                    if (currFetchErr) {
+                        Swal.close();
+                        throw currFetchErr;
+                    }
 
                     let currentStock = 0;
                     let exactDet = det;
@@ -3124,7 +3217,11 @@ async function saveForm(e) {
                     let cleanDet = det.trim();
 
                     let query = client.from(tName).select('*').ilike('ID Детайл', cleanDet).ilike('Операция', opName);
-                    let { data: currData } = await query;
+                    let { data: currData, error: currFetchErr } = await query;
+                    if (currFetchErr) {
+                        Swal.close();
+                        throw currFetchErr;
+                    }
 
                     let currentStock = 0;
                     let exactDet = cleanDet;
@@ -3220,12 +3317,13 @@ async function saveForm(e) {
             const existingRowIndex = globalRows.findIndex(r => String(r['ID Детайл'] || '').trim().toLowerCase() === newCode);
             if (existingRowIndex !== -1) {
                 const existing = globalRows[existingRowIndex];
+                const existingQty = existing['Остатък'] !== undefined ? existing['Остатък'] : (existing['Начална наличност'] || 0);
                 btn.innerText = 'Запази запис';
                 btn.disabled = false;
                 Swal.fire({
                     icon: 'warning',
                     title: 'Материалът вече съществува!',
-                    html: `В склада вече има позиция <b>"${existing['ID Детайл']}"</b>!<br><br>Текущ остатък: <b>${existing['Остатък'] !== undefined ? existing['Остатък'] : (existing['Начална наличност'] || 0)} ${existing['Мерна единица'] || 'бр.'}</b>.<br><br>Не създавайте нов ред, за да не се получават дубликати!<br>Желаете ли да отворите съществуващия запис за редакция (изписване / заприходяване)?`,
+                    html: `В склада вече има позиция <b>"${escapeHtml(existing['ID Детайл'])}"</b>!<br><br>Текущ остатък: <b>${escapeHtml(existingQty)} ${escapeHtml(existing['Мерна единица'] || 'бр.')}</b>.<br><br>Не създавайте нов ред, за да не се получават дубликати!<br>Желаете ли да отворите съществуващия запис за редакция (изписване / заприходяване)?`,
                     showCancelButton: true,
                     confirmButtonText: '✏️ Отвори за редакция',
                     cancelButtonText: 'Отказ',
@@ -3333,26 +3431,28 @@ async function saveForm(e) {
             }
         }
 
-        if (currentTab === 'porachki' && payload['Статус'] === 'Прието') {
-            let oldStatus = isEditMode ? globalRows[editingIndex]['Статус'] : null;
-            if (oldStatus !== 'Прието') {
-                let itemCode = payload['Материал'];
-                let qty = parseFloat(payload['Количество']) || 0;
+        const escapeLikePattern = (str) => String(str || '').replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+        const applyPorachkaSkladIncrement = async (itemCodeRaw, qtyRaw) => {
+            const itemCode = String(itemCodeRaw || '').trim();
+            const qty = parseFloat(qtyRaw) || 0;
+            if (!itemCode || qty <= 0) return;
 
-                // fetch current from sklad
-                const { data: skData, error: skErr } = await client.from('sklad').select('Доставено, Остатък').eq('ID Детайл', itemCode);
-                if (skErr) throw skErr;
-                if (skData && skData.length > 0) {
-                    let currentDostaveno = parseFloat(skData[0]['Доставено']) || 0;
-                    let currentOstatuk = parseFloat(skData[0]['Остатък']) || 0;
-                    const { error: updSkErr } = await client.from('sklad').update({
-                        'Доставено': currentDostaveno + qty,
-                        'Остатък': currentOstatuk + qty
-                    }).eq('ID Детайл', itemCode);
-                    if (updSkErr) throw updSkErr;
-                }
+            const { data: skData, error: skErr } = await client.from('sklad')
+                .select('*')
+                .ilike('ID Детайл', escapeLikePattern(itemCode));
+            if (skErr) throw skErr;
+            if (skData && skData.length > 0) {
+                const matchedRow = skData.find(s => String(s['ID Детайл'] || '').trim() === itemCode) || skData[0];
+                const matchedKey = matchedRow['ID Детайл'];
+                const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
+                const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
+                const { error: updSkErr } = await client.from('sklad').update({
+                    'Доставено': currentDostaveno + qty,
+                    'Остатък': currentOstatuk + qty
+                }).eq('ID Детайл', matchedKey);
+                if (updSkErr) throw updSkErr;
             }
-        }
+        };
 
         if (isEditMode) {
             const row = globalRows[editingIndex];
@@ -3369,6 +3469,28 @@ async function saveForm(e) {
                 if (error) throw error;
                 if (!updatedRows || updatedRows.length === 0) {
                     throw new Error('Записът е бил променен междувременно от друг потребител. Моля, опреснете таблицата и опитайте отново.');
+                }
+                Swal.fire({ icon: 'success', title: 'Успешно запазено!', timer: 1000, showConfirmButton: false });
+            } else if (currentTab === 'porachki' && payload['Статус'] === 'Прието' && row['Статус'] !== 'Прието') {
+                let ordQuery = client.from(config.table).update(payload).eq(config.key, keyVal);
+                if (row['Статус'] === null || row['Статус'] === undefined) {
+                    ordQuery = ordQuery.is('Статус', null);
+                } else {
+                    ordQuery = ordQuery.neq('Статус', 'Прието');
+                }
+                const { data: updatedOrderRows, error: ordErr } = await ordQuery.select();
+                if (ordErr) throw ordErr;
+                if (!updatedOrderRows || updatedOrderRows.length === 0) {
+                    throw new Error('Поръчката вече е била приета или променена от друг потребител. Моля, опреснете таблицата.');
+                }
+                try {
+                    await applyPorachkaSkladIncrement(payload['Материал'], payload['Количество']);
+                } catch (skladErr) {
+                    await client.from(config.table).update({
+                        'Статус': row['Статус'] ?? 'Поръчано',
+                        'Дата на приемане': row['Дата на приемане'] ?? null
+                    }).eq(config.key, keyVal);
+                    throw skladErr;
                 }
                 Swal.fire({ icon: 'success', title: 'Успешно запазено!', timer: 1000, showConfirmButton: false });
             } else {
@@ -3402,8 +3524,21 @@ async function saveForm(e) {
                 }
             }
 
-            const { error } = await client.from(config.table).insert(inserts);
-            if (error) throw error;
+            if (currentTab === 'porachki' && payload['Статус'] === 'Прието') {
+                const { data: insertedOrderRows, error } = await client.from(config.table).insert(inserts).select('id');
+                if (error) throw error;
+                try {
+                    await applyPorachkaSkladIncrement(payload['Материал'], payload['Количество']);
+                } catch (skladErr) {
+                    if (insertedOrderRows && insertedOrderRows[0] && insertedOrderRows[0].id !== undefined) {
+                        await client.from(config.table).delete().eq('id', insertedOrderRows[0].id);
+                    }
+                    throw skladErr;
+                }
+            } else {
+                const { error } = await client.from(config.table).insert(inserts);
+                if (error) throw error;
+            }
             Swal.fire({ icon: 'success', title: 'Успешно добавено!', timer: 1000, showConfirmButton: false });
         }
 
@@ -3527,13 +3662,32 @@ async function deleteItem(index) {
     }
 }
 
+let _skladOpsDebounceTimer = null;
+function debouncedLoadSkladOperations(detailCode) {
+    if (_skladOpsDebounceTimer) clearTimeout(_skladOpsDebounceTimer);
+    window._skladOpsLoadSeq = (window._skladOpsLoadSeq || 0) + 1;
+    _skladOpsDebounceTimer = setTimeout(() => {
+        _skladOpsDebounceTimer = null;
+        loadSkladOperations(detailCode);
+    }, 180);
+}
+
 async function loadSkladOperations(detailCode) {
+    if (_skladOpsDebounceTimer) {
+        clearTimeout(_skladOpsDebounceTimer);
+        _skladOpsDebounceTimer = null;
+    }
+    const reqSeq = (window._skladOpsLoadSeq = (window._skladOpsLoadSeq || 0) + 1);
     const sel = document.getElementById('inp_skladOp');
     if (!sel) return;
-    if (!detailCode || detailCode.trim().length < 2) { sel.innerHTML = '<option value="">-- Въведете детайл първо --</option>'; return; }
+    const cleanDetail = String(detailCode || '').trim();
+    if (cleanDetail.length < 2) { sel.innerHTML = '<option value="">-- Въведете детайл първо --</option>'; return; }
     sel.innerHTML = '<option value="">Зареждане...</option>';
     try {
-        const { data, error } = await client.from('marshruti').select('*').eq('Код на детайла', detailCode.trim());
+        const { data, error } = await client.from('marshruti').select('*').eq('Код на детайла', cleanDetail);
+        if (reqSeq !== window._skladOpsLoadSeq) return;
+        const currentDetailVal = String(document.getElementById('inp_skladDetail')?.value || '').trim();
+        if (currentDetailVal && currentDetailVal !== cleanDetail) return;
         if (error) throw error;
         sel.innerHTML = '';
         if (!data || data.length === 0) { sel.innerHTML = '<option value="">Не са намерени операции</option>'; return; }
@@ -3547,7 +3701,8 @@ async function loadSkladOperations(detailCode) {
             sel.appendChild(opt);
         });
     } catch (err) {
-        sel.innerHTML = '<option value="">' + (err.message || 'Грешка') + '</option>';
+        if (reqSeq !== window._skladOpsLoadSeq) return;
+        sel.innerHTML = '<option value="">' + escapeHtml(err.message || 'Грешка') + '</option>';
         console.error(err);
     }
 }
@@ -3726,12 +3881,15 @@ window.massLogisticsAction = async function (month, year) {
             }
         }
 
-        // 4. Обновяваме статуса им на '🚚 Изпратен'
-        const { error: updErr } = await client.from('plan')
-            .update({ 'Статус': '🚚 Изпратен' })
-            .eq('Месец', month).eq('Година', year).in('Статус', ['Завършен', '📦 Опакован']);
+        // 4. Обновяваме статуса им на '🚚 Изпратен' само за записите от Стъпка 1
+        if (detailsToShip && detailsToShip.length > 0) {
+            const rawPlanIds = detailsToShip.map(d => d.id);
+            const { error: updErr } = await client.from('plan')
+                .update({ 'Статус': '🚚 Изпратен' })
+                .in('id', rawPlanIds);
 
-        if (updErr) throw updErr;
+            if (updErr) throw updErr;
+        }
 
         Swal.fire({ icon: 'success', title: 'Успешно!', text: `Изпратени са ${detailsToShip ? detailsToShip.length : 0} записа.`, timer: 2000, showConfirmButton: false });
 
@@ -4240,7 +4398,7 @@ async function fetchAuditLogs() {
                         detailsHtml = `Склад: <b>${detailId}</b>${opHtml} | <span style="text-decoration:line-through; color:#94a3b8;">${oldQty} бр.</span> ➡️ <b>${newQty} бр.</b> ${diffStr}`;
 
                         if (diff < 0 && recentOtchetiRes && recentOtchetiRes.data) {
-                            let parentMatch = recentOtchetiRes.data.find(ro => Math.abs(new Date(ro['Дата']) - item.time) < 3000);
+                            let parentMatch = recentOtchetiRes.data.find(ro => ro['Дата'] && Math.abs(new Date(normalizeUtcIsoString(ro['Дата'])) - item.time) < 3000);
                             if (parentMatch) {
                                 detailsHtml += `<br><span style="color:#d97706; font-size:0.9em;">🔗 Вероятно вложено в отчет: <b>${escapeHtml(parentMatch['ID Детайл'])}</b></span>`;
                             }
@@ -4325,7 +4483,7 @@ async function fetchAuditLogs() {
         container.innerHTML = html;
 
     } catch (err) {
-        container.innerHTML = '<div style="text-align:center; padding:20px; color:#ef4444;">Грешка: ' + err.message + '</div>';
+        container.innerHTML = '<div style="text-align:center; padding:20px; color:#ef4444;">Грешка: ' + escapeHtml(err.message) + '</div>';
     }
 }
 
@@ -4486,29 +4644,30 @@ window.openMaterialDossier = async function (materialCode) {
         if (isManufacturedPart) {
             modalTitle = `📜 Картон на детайл / полуфабрикат: ${escapeHtml(cleanCode)}`;
             const parentCodes = whereUsed.map(w => w.code);
-            const fetchSafeByList = async (table, col, list, orderCol = null, limitN = 400) => {
+            const fetchSafeByList = async (table, col, list, orderCol = null) => {
                 if (!list || list.length === 0) return { data: [] };
                 const specialRe = /["'(),#\\]/;
                 const safeVals = list.filter(v => !specialRe.test(String(v)));
                 const specialVals = list.filter(v => specialRe.test(String(v)));
+                const orderBy = orderCol ? { column: orderCol, ascending: false } : null;
                 const reqs = [];
-                if (safeVals.length > 0) {
-                    let q = client.from(table).select('*').in(col, safeVals);
-                    if (orderCol) q = q.order(orderCol, { ascending: false });
-                    reqs.push(q.limit(limitN));
+                for (let i = 0; i < safeVals.length; i += 100) {
+                    const chunk = safeVals.slice(i, i + 100);
+                    reqs.push(window.fetchAllAdminRows(table, '*', q => q.in(col, chunk), orderBy));
                 }
                 specialVals.forEach(sv => {
-                    let q = client.from(table).select('*').eq(col, sv);
-                    if (orderCol) q = q.order(orderCol, { ascending: false });
-                    reqs.push(q.limit(limitN));
+                    reqs.push(window.fetchAllAdminRows(table, '*', q => q.eq(col, sv), orderBy));
                 });
                 const resArr = await Promise.all(reqs);
+                for (const r of resArr) {
+                    if (r && r.error) throw r.error;
+                }
                 return { data: resArr.flatMap(r => (r && r.data) ? r.data : []) };
             };
             const [selfOtchRes, parentOtchRes, parentRoutesRes] = await Promise.all([
                 window.fetchAllAdminRows('otcheti', '*', q => q.ilike('ID Детайл', cleanCode), { column: 'Дата', ascending: false }),
-                fetchSafeByList('otcheti', 'ID Детайл', parentCodes, 'Дата', 1000),
-                fetchSafeByList('marshruti', 'Код на детайла', parentCodes, null, 1000)
+                fetchSafeByList('otcheti', 'ID Детайл', parentCodes, 'Дата'),
+                fetchSafeByList('marshruti', 'Код на детайла', parentCodes, null)
             ]);
 
             const selfOtcheti = selfOtchRes.data || [];
@@ -4587,7 +4746,7 @@ window.openMaterialDossier = async function (materialCode) {
             });
 
             const invStockTotal = invRows.reduce((s, r) => s + (parseFloat(r['Количество']) || 0), 0);
-            const invBreakdown = invRows.map(r => `${r['Операция'] || 'готов продукт'}: <b>${parseFloat(r['Количество']) || 0} бр.</b>`).join(' &bull; ');
+            const invBreakdown = invRows.map(r => `${escapeHtml(r['Операция'] || 'готов продукт')}: <b>${escapeHtml(parseFloat(r['Количество']) || 0)} бр.</b>`).join(' &bull; ');
             const bufferSectionHtml = window.buildPartBufferSectionHtml(bufRows, routeRows, invRows);
 
             kpiHtml = `
@@ -4700,6 +4859,7 @@ window.openMaterialDossier = async function (materialCode) {
             const stockQty = skItem ? (parseFloat(skItem['Остатък']) || 0) : 0;
             const minQty = skItem ? (parseFloat(skItem['Минимално количество']) || 0) : 0;
             const unit = skItem ? (skItem['Мерна единица'] || 'бр.') : 'бр.';
+            const safeUnit = escapeHtml(unit);
             const isCritical = (minQty > 0 && stockQty <= minQty);
 
             kpiHtml = `
@@ -4718,8 +4878,8 @@ window.openMaterialDossier = async function (materialCode) {
                     </div>
                     <div style="background:${isCritical ? '#fef2f2' : '#eff6ff'}; border:1.5px solid ${isCritical ? '#fca5a5' : '#bfdbfe'}; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:${isCritical ? '#b91c1c' : '#1d4ed8'}; font-weight:800;">ТЕКУЩ ОСТАТЪК</div>
-                        <div style="font-size:1.3em; font-weight:900; color:${isCritical ? '#dc2626' : '#1e40af'};">${stockQty.toLocaleString('bg-BG')} ${unit}</div>
-                        ${minQty > 0 ? `<div style="font-size:0.7em; color:${isCritical ? '#b91c1c' : '#475569'}; font-weight:bold;">${isCritical ? '⚠️ Под минимум' : '🛡️ Мин. буфер'}: ${minQty.toLocaleString('bg-BG')} ${unit}</div>` : ''}
+                        <div style="font-size:1.3em; font-weight:900; color:${isCritical ? '#dc2626' : '#1e40af'};">${stockQty.toLocaleString('bg-BG')} ${safeUnit}</div>
+                        ${minQty > 0 ? `<div style="font-size:0.7em; color:${isCritical ? '#b91c1c' : '#475569'}; font-weight:bold;">${isCritical ? '⚠️ Под минимум' : '🛡️ Мин. буфер'}: ${minQty.toLocaleString('bg-BG')} ${safeUnit}</div>` : ''}
                     </div>
                 </div>
             `;
@@ -4748,7 +4908,7 @@ window.openMaterialDossier = async function (materialCode) {
                                             <tr style="border-bottom:1px solid #f8fafc;">
                                                 <td style="padding:4px 6px; color:#475569;">${escapeHtml(dateStr)}</td>
                                                 <td style="padding:4px 6px; font-weight:600; color:#1e293b;">${escapeHtml(p['Доставчик'] || '—')}</td>
-                                                <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#15803d;">${p['Количество']} бр.</td>
+                                                <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#15803d;">${escapeHtml(p['Количество'])} бр.</td>
                                                 <td style="padding:4px 6px; text-align:center;">
                                                     <span style="background:${isReceived ? '#dcfce7' : '#fef3c7'}; color:${isReceived ? '#15803d' : '#b45309'}; padding:2px 6px; border-radius:10px; font-size:0.85em; font-weight:800;">
                                                         ${isReceived ? '🟢 Прието' : '⏳ Поръчано'}
@@ -4788,8 +4948,8 @@ window.openMaterialDossier = async function (materialCode) {
                                     ${whereUsed.map(w => `
                                         <tr style="border-bottom:1px solid #f8fafc;">
                                             <td style="padding:4px 6px; font-weight:700; color:#1e293b;">${escapeHtml(w.code)}</td>
-                                            <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#4338ca;">${w.norm} ${w.unit}</td>
-                                            <td style="padding:4px 6px; text-align:right; font-size:0.8em; color:#64748b;">${w.source}</td>
+                                            <td style="padding:4px 6px; text-align:center; font-weight:bold; color:#4338ca;">${escapeHtml(w.norm)} ${escapeHtml(w.unit)}</td>
+                                            <td style="padding:4px 6px; text-align:right; font-size:0.8em; color:#64748b;">${escapeHtml(w.source)}</td>
                                         </tr>
                                     `).join('')}
                                 </tbody>
@@ -4870,7 +5030,27 @@ async function sendSilentPingPushNotification(targetEmail, pushText = '🔄 Си
     }
 }
 
+let _chekiraniyaPingSyncLock = Promise.resolve();
+function runWithChekiraniyaPingSyncLock(taskFn) {
+    const next = _chekiraniyaPingSyncLock.then(() => taskFn(), () => taskFn());
+    _chekiraniyaPingSyncLock = next.catch(() => {});
+    return next;
+}
+
+function buildSafeGoogleMapsUrl(lat, lng) {
+    if (lat === null || lat === undefined || lat === '' || lng === null || lng === undefined || lng === '') return '';
+    const latNum = Number(lat);
+    const lngNum = Number(lng);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return '';
+    if (latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) return '';
+    return `https://www.google.com/maps?q=${encodeURIComponent(`${latNum},${lngNum}`)}`;
+}
+
 window.openSilentLocationCheckModal = async function () {
+    if (window.isViewerMode && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     Swal.fire({ title: 'Зареждане на служителите...', didOpen: () => Swal.showLoading() });
 
     try {
@@ -5110,40 +5290,49 @@ window.openSilentLocationCheckModal = async function () {
             if (pollTimer) clearInterval(pollTimer);
             if (pingChannel) client.removeChannel(pingChannel);
 
-            // Резервен запис в chekiraniya от страна на Администратора
+            // Резервен запис в chekiraniya от страна на Администратора (сериализиран срещу конкурентни синхронизации)
             try {
-                const pingTargetEmail = targetEmail || (resultData && resultData.worker_email);
-                if (pingTargetEmail) {
-                    const { data: existingRows } = await client.from('chekiraniya')
-                        .select('id')
-                        .ilike('Имейл', pingTargetEmail)
-                        .eq('Действие', 'Проверка локация')
-                        .gte('Време', new Date(Date.now() - 3 * 60 * 1000).toISOString());
+                await runWithChekiraniyaPingSyncLock(async () => {
+                    const pingTargetEmail = targetEmail || (resultData && resultData.worker_email);
+                    if (pingTargetEmail) {
+                        const pingTime = resultData.responded_at || resultData.created_at || new Date().toISOString();
+                        const pingMs = new Date(normalizeUtcIsoString(pingTime)).getTime();
+                        const windowStart = new Date((Number.isFinite(pingMs) ? pingMs : Date.now()) - 120000).toISOString();
+                        const windowEnd = new Date((Number.isFinite(pingMs) ? pingMs : Date.now()) + 120000).toISOString();
+                        const { data: existingRows } = await client.from('chekiraniya')
+                            .select('id')
+                            .ilike('Имейл', pingTargetEmail)
+                            .eq('Действие', 'Проверка локация')
+                            .gte('Време', windowStart)
+                            .lte('Време', windowEnd);
 
-                    if (!existingRows || existingRows.length === 0) {
-                        const coords = (resultData.result_lat && resultData.result_lng) ? `${resultData.result_lat},${resultData.result_lng}` : 'Няма GPS';
-                        await client.from('chekiraniya').insert([{
-                            "Имейл": pingTargetEmail,
-                            "Действие": "Проверка локация",
-                            "Време": resultData.responded_at || new Date().toISOString(),
-                            "Локация": coords,
-                            "Бележка": resultData.result_note || (resultData.result_distance !== null ? `В обекта (~${resultData.result_distance}м)` : 'В обекта')
-                        }]);
+                        if (!existingRows || existingRows.length === 0) {
+                            const coords = (resultData.result_lat && resultData.result_lng) ? `${resultData.result_lat},${resultData.result_lng}` : 'Няма GPS';
+                            await client.from('chekiraniya').insert([{
+                                "Имейл": pingTargetEmail,
+                                "Действие": "Проверка локация",
+                                "Време": pingTime,
+                                "Локация": coords,
+                                "Бележка": resultData.result_note || (resultData.result_distance !== null ? `В обекта (~${resultData.result_distance}м)` : 'В обекта')
+                            }]);
+                        }
                     }
-                }
+                });
             } catch (fallbackErr) {
                 console.warn('Fallback insert chekiraniya error:', fallbackErr);
             }
 
             if (typeof playNotificationChime === 'function') playNotificationChime();
             if (window.invalidateAdminCache) window.invalidateAdminCache('chekiraniya');
-            loadCurrentTableData(true);
+            if (currentTab === 'chekiraniya') {
+                loadCurrentTableData(true);
+            }
 
-            const isOutside = (resultData.result_note && resultData.result_note.includes('ИЗВЪН ОБЕКТА')) || (resultData.result_distance > 200);
-            const distStr = resultData.result_distance !== null ? `${resultData.result_distance} м` : 'Неизвестно';
-            const coordsStr = (resultData.result_lat && resultData.result_lng) ? `${resultData.result_lat}, ${resultData.result_lng}` : null;
-            const mapsBtn = coordsStr
-                ? `<div style="margin-top: 14px;"><a href="https://www.google.com/maps?q=${coordsStr}" target="_blank" style="background:#2563eb; color:white; padding:8px 16px; border-radius:8px; font-weight:800; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">📍 Отвори точната локация в Google Maps</a></div>`
+            const isOutside = (resultData.result_note && resultData.result_note.includes('ИЗВЪН ОБЕКТА')) || (Number(resultData.result_distance) > 200);
+            const distStr = (resultData.result_distance !== null && resultData.result_distance !== undefined) ? `${escapeHtml(resultData.result_distance)} м` : 'Неизвестно';
+            const mapsUrl = buildSafeGoogleMapsUrl(resultData.result_lat, resultData.result_lng);
+            const mapsBtn = mapsUrl
+                ? `<div style="margin-top: 14px;"><a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer" style="background:#2563eb; color:white; padding:8px 16px; border-radius:8px; font-weight:800; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">📍 Отвори точната локация в Google Maps</a></div>`
                 : '';
 
             Swal.fire({
@@ -5245,15 +5434,15 @@ window.openLocationChecksHistoryModal = async function () {
                 }
             }
 
-            const distStr = p.result_distance !== null ? `<b>${p.result_distance} м</b>` : '<span style="color:#94a3b8;">-</span>';
-            const coords = (p.result_lat && p.result_lng) ? `${p.result_lat},${p.result_lng}` : null;
-            const mapLink = coords
-                ? `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none; font-size:0.88em; background:#eff6ff; padding:2px 6px; border-radius:4px; border:1px solid #bfdbfe;">📍 Карта</a>`
+            const distStr = (p.result_distance !== null && p.result_distance !== undefined) ? `<b>${escapeHtml(p.result_distance)} м</b>` : '<span style="color:#94a3b8;">-</span>';
+            const mapUrl = buildSafeGoogleMapsUrl(p.result_lat, p.result_lng);
+            const mapLink = mapUrl
+                ? `<a href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; font-weight:bold; text-decoration:none; font-size:0.88em; background:#eff6ff; padding:2px 6px; border-radius:4px; border:1px solid #bfdbfe;">📍 Карта</a>`
                 : '<span style="color:#94a3b8;">-</span>';
 
             return `
                 <tr style="border-bottom: 1px solid #e2e8f0; font-size: 0.88em;">
-                    <td style="padding: 7px 8px; color: #475569;">${timeStr}</td>
+                    <td style="padding: 7px 8px; color: #475569;">${escapeHtml(timeStr)}</td>
                     <td style="padding: 7px 8px;">
                         <div style="font-weight: 800; color: #1e293b;">${escapeHtml(p.worker_name || p.worker_email)}</div>
                         <div style="font-size: 0.78em; color: #64748b;">${escapeHtml(p.worker_email)}</div>
@@ -5266,6 +5455,7 @@ window.openLocationChecksHistoryModal = async function () {
             `;
         }).join('');
 
+        const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
         Swal.fire({
             title: '📜 Дневник: Изненадващи проверки на локация',
             width: 780,
@@ -5286,13 +5476,13 @@ window.openLocationChecksHistoryModal = async function () {
                     </table>
                 </div>
             `,
-            showCancelButton: true,
-            confirmButtonText: '📍 Нова проверка сега',
+            showCancelButton: !isViewer,
+            confirmButtonText: isViewer ? 'Затвори' : '📍 Нова проверка сега',
             cancelButtonText: 'Затвори',
-            confirmButtonColor: '#7c3aed',
+            confirmButtonColor: isViewer ? '#64748b' : '#7c3aed',
             cancelButtonColor: '#64748b'
         }).then((res) => {
-            if (res.isConfirmed) {
+            if (!isViewer && res.isConfirmed) {
                 openSilentLocationCheckModal();
             }
         });

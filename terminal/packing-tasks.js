@@ -126,7 +126,17 @@ function switchPackingTab(tabName) {
 }
 
 async function loadTasks(isSilent = false) {
-    isUserCheckedIn = await fetchUserCheckInStatus();
+    if (isSilent && (window._isPackingTasksLoading || window._isPackingSubmitting)) return;
+    window._packingLoadSeq = (window._packingLoadSeq || 0) + 1;
+    const myLoadSeq = window._packingLoadSeq;
+    window._isPackingTasksLoading = true;
+    try {
+    const checkStatus = await fetchUserCheckInStatus();
+    if (checkStatus === null && isUserCheckedIn) {
+        // Запазваме текущия статус при временна мрежова грешка
+    } else {
+        isUserCheckedIn = Boolean(checkStatus);
+    }
     
     if (!isUserCheckedIn) {
         document.getElementById('mainAppContent').style.display = 'none';
@@ -155,6 +165,9 @@ async function loadTasks(isSilent = false) {
             fetchAllRows('Номенклатура'),
             fetchAllRows('inventory', '*', q => q.ilike('Операция', '%готов продукт%'))
         ]);
+
+        if (myLoadSeq !== window._packingLoadSeq) return;
+        if (isSilent && window._isPackingSubmitting) return;
 
         if (plansRes.error) throw plansRes.error;
         if (reportsRes.error) throw reportsRes.error;
@@ -252,6 +265,15 @@ async function loadTasks(isSilent = false) {
             }
         });
 
+        const resolvePackingPlanName = (rawPId, pIdParts, fallbackLabel) => {
+            if (pIdParts && pIdParts.length > 0) {
+                const resolved = [...new Set(pIdParts.map(pid => planNames[pid]).filter(Boolean))].join(', ');
+                if (resolved) return resolved;
+            }
+            if (rawPId && planNames[rawPId]) return planNames[rawPId];
+            return rawPId ? ('План ' + rawPId) : fallbackLabel;
+        };
+
         sortedReports.forEach(r => {
             if (r['Статус'] !== 'Отчетено') return;
 
@@ -265,18 +287,31 @@ async function loadTasks(isSilent = false) {
                 if (rawPId && monthYearToPlanIds[rawPId.toLowerCase()]) {
                     pIdParts = monthYearToPlanIds[rawPId.toLowerCase()];
                 }
-                let belongsToActivePlan = pIdParts.some(p => activePlanIds.has(p));
+                const activeMatchingPids = pIdParts.filter(p => activePlanIds.has(p));
 
                 // Броим опакованите количества САМО за активните/завършени/опаковани (неизпратени) планове
-                if (!belongsToActivePlan) return;
+                if (activeMatchingPids.length === 0) return;
 
                 packagedQty[code] = (packagedQty[code] || 0) + qty;
-                if (pIdParts.length === 1) {
-                    let planKey = code + '_' + pIdParts[0];
+                if (activeMatchingPids.length === 1) {
+                    let planKey = code + '_' + activeMatchingPids[0];
                     explicitPlanPackagedQty[planKey] = (explicitPlanPackagedQty[planKey] || 0) + qty;
-                } else if (rawPId) {
-                    let planKey = code + '_' + rawPId;
-                    explicitPlanPackagedQty[planKey] = (explicitPlanPackagedQty[planKey] || 0) + qty;
+                } else {
+                    const targetPids = activeMatchingPids.filter(pid => (planRoots[pid] && (planRoots[pid][code] || 0) > 0));
+                    const allocPids = targetPids.length > 0 ? targetPids : activeMatchingPids;
+                    let remQty = qty;
+                    allocPids.forEach((pid, idx) => {
+                        if (remQty <= 0) return;
+                        const planKey = code + '_' + pid;
+                        const planTarget = (planRoots[pid] && planRoots[pid][code]) ? planRoots[pid][code] : 0;
+                        const alreadyAllocated = explicitPlanPackagedQty[planKey] || 0;
+                        const room = Math.max(0, planTarget - alreadyAllocated);
+                        const take = (idx === allocPids.length - 1) ? remQty : Math.min(remQty, room);
+                        if (take > 0) {
+                            explicitPlanPackagedQty[planKey] = alreadyAllocated + take;
+                            remQty -= take;
+                        }
+                    });
                 }
 
                 let matchedPeriod = null;
@@ -309,9 +344,7 @@ async function loadTasks(isSilent = false) {
                     boxedCartons[boxNum].reports.push(r);
                     let itemKey = code + '___' + rawPId;
                     if (!boxedCartons[boxNum].items[itemKey]) {
-                        const resolvedPlanName = pIdParts.length > 0
-                            ? [...new Set(pIdParts.map(pid => planNames[pid]).filter(Boolean))].join(', ') || ('План ' + rawPId)
-                            : ('План ' + rawPId);
+                        const resolvedPlanName = resolvePackingPlanName(rawPId, pIdParts, 'План ' + rawPId);
                         boxedCartons[boxNum].items[itemKey] = {
                             code: code,
                             name: code.toUpperCase(),
@@ -336,7 +369,7 @@ async function loadTasks(isSilent = false) {
                             name: code.toUpperCase(),
                             internalName: namesMap[code] || '',
                             plan_id: rawPId,
-                            plan_name: planNames[rawPId] || (rawPId ? ('План ' + rawPId) : 'Общ'),
+                            plan_name: resolvePackingPlanName(rawPId, pIdParts, 'Общ'),
                             availableQty: 0,
                             reports: []
                         };
@@ -414,7 +447,14 @@ async function loadTasks(isSilent = false) {
 
     } catch (err) { 
         console.error(err); 
-        document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + escapeHtml(err.message || err) + '</div>'; 
+        if (!isSilent && container) {
+            container.innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + escapeHtml(err.message || err) + '</div>'; 
+        }
+    }
+    } finally {
+        if (window._packingLoadSeq === myLoadSeq) {
+            window._isPackingTasksLoading = false;
+        }
     }
 }
 

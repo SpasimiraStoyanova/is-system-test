@@ -105,7 +105,19 @@ async function fetchAllRows(buildQuery, pageSize = 1000) {
 function isManualAdjustmentOtchet(r) {
     if (!r) return false;
     let w = String(r['Оператор'] || '').trim().toLowerCase();
-    return w.includes('корекция наличност') || w.includes('система (корекция');
+    return w.includes('корекция наличност') || w.includes('система (корекция') || w.includes('ръчно добавен') || w.includes('логистика');
+}
+
+function isExpeditionOtchet(r) {
+    if (!r) return false;
+    let w = String(r['Оператор'] || '').trim().toLowerCase();
+    return w.includes('система (експедиция');
+}
+
+function isSystemOtchet(r) {
+    if (!r) return false;
+    let w = String(r['Оператор'] || '').trim().toLowerCase();
+    return w === 'система' || w.startsWith('система ') || w.startsWith('система(') || w.includes('система (');
 }
 
 // 0. Зареждане на Номенклатура, BOM и Склад Материали
@@ -174,7 +186,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (searchVal) {
             const inp = document.getElementById('searchInput');
             if (inp) {
-                inp.value = decodeURIComponent(searchVal);
+                inp.value = searchVal;
                 setTimeout(() => {
                     if (typeof startSearch === 'function') startSearch();
                 }, 400);
@@ -510,7 +522,7 @@ async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
         parentQueryIds.length > 0 ? fetchInBatches('otcheti', '*', 'ID Детайл', parentQueryIds, 25).catch(() => []) : Promise.resolve([]),
         fetchAllRows(() => client.from('inventory').select('*')).then(data => ({ data }), () => ({ data: [] })),
         fetchAllRows(() => client.from('audit_logs').select('*').in('table_name', ['inventory', 'inventory_gp', 'inventory_wip', 'sklad']).order('changed_at', { ascending: false })).then(data => ({ data }), () => ({ data: [] })),
-        client.from('inventory_checks').select('*').order('created_at', { ascending: false }).limit(100).then(r => r, () => ({ data: [] }))
+        fetchAllRows(() => client.from('inventory_checks').select('*').order('created_at', { ascending: false })).then(data => ({ data }), () => ({ data: [] }))
     ]);
 
     // 1) Целеви маршрути
@@ -825,14 +837,36 @@ function classifyTraceAuditLog(log) {
 
     let opWorker = matchOtchet ? String(matchOtchet['Оператор'] || '').trim() : '';
     let isSysManual = matchOtchet ? isManualAdjustmentOtchet(matchOtchet) : false;
+    let isExp = matchOtchet ? isExpeditionOtchet(matchOtchet) : false;
+    let isSys = matchOtchet ? isSystemOtchet(matchOtchet) : false;
 
-    if (matchOtchet && !isSysManual && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload) {
+    if (matchOtchet && isExp && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload) {
+        let expActor = opWorker.includes('—') ? opWorker.split('—').slice(1).join('—').trim() : '';
+        let expBy = expActor ? ` от <b>${escapeTraceHtml(expActor)}</b>` : '';
+        let pPlan = escapeTraceHtml(String(matchOtchet['ID План'] || '').trim());
+        return {
+            ts: logTs, dateStr: dStr, category: 'manual',
+            badge: '🚚 Експедиция', badgeBg: 'rgba(139,92,246,0.18)', badgeColor: '#a78bfa',
+            opLabel: formatOpDisplayLabel(opRaw || matchOtchet['Операция']), oq, nq, diffQty,
+            detailText: `Експедирани / изписани бройки${expBy}${pPlan ? ' <span style="color:#94a3b8;">(План ' + pPlan + ')</span>' : ''}`
+        };
+    }
+
+    if (matchOtchet && !isSysManual && !isExp && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload) {
         if (opWorker === 'СИСТЕМА (Спасен)') {
             return {
                 ts: logTs, dateStr: dStr, category: 'manual',
                 badge: '♻️ Спасен при брак', badgeBg: 'rgba(16,185,129,0.18)', badgeColor: '#10b981',
                 opLabel: formatOpDisplayLabel(opRaw || matchOtchet['Операция']), oq, nq, diffQty,
                 detailText: 'Върнат здрав компонент след бракуване на сглобка'
+            };
+        }
+        if (isSys) {
+            return {
+                ts: logTs, dateStr: dStr, category: 'manual',
+                badge: '⚙️ Системна промяна', badgeBg: 'rgba(148,163,184,0.18)', badgeColor: '#cbd5e1',
+                opLabel: formatOpDisplayLabel(opRaw || matchOtchet['Операция']), oq, nq, diffQty,
+                detailText: escapeTraceHtml(opWorker || 'СИСТЕМА')
             };
         }
         let isPr = isProbaOtchet(matchOtchet);
@@ -867,11 +901,11 @@ function classifyTraceAuditLog(log) {
     }
 
     // 3. Проверка дали намалението идва от влагане в родител (BOM / Номенклатура ID Родител)
-    if (diffQty < 0 && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload && !isSysManual && globalAllData.parentOtcheti && globalAllData.parentOtcheti.length > 0) {
+    if (diffQty < 0 && log.action_type !== 'MANUAL_ADJUSTMENT' && !hasAdminPayload && !isSysManual && !isSys && globalAllData.parentOtcheti && globalAllData.parentOtcheti.length > 0) {
         let absDrop = Math.abs(diffQty);
         let parentCandidates = [];
         globalAllData.parentOtcheti.forEach(pr => {
-            if (isManualAdjustmentOtchet(pr)) return;
+            if (isManualAdjustmentOtchet(pr) || isSystemOtchet(pr)) return;
             let st = String(pr['Статус'] || '').trim().toLowerCase();
             if (st !== 'отчетено' && st !== 'завършено' && st !== 'брак') return;
             let tDiff = Math.abs(parseSafeTs(pr['Дата']) - logTs);
@@ -1088,12 +1122,14 @@ async function renderVSM(dateKey) {
 
     let opsProduced = {};       // Произведени в текущия интервал (за периода или за деня)
     let opsManualAdj = {};      // Ръчни админ корекции в текущия интервал
+    let opsExpedition = {};     // Експедирани / изписани количества в текущия интервал
     let opsScrap = {};          // Общо брак в текущия интервал
     let opsOpScrap = {};        // Брак от оператор в текущия интервал (взима от предходна оп.)
     let opsManualScrap = {};    // Ръчен админ брак в текущия интервал (взима от текущата оп.)
     let opsPrior = {};          // Натрупани ПРЕДИ текущия интервал
     let cumProduced = {};       // Общо до края на текущия интервал
     let cumManualAdj = {};      // Общо ръчни админ корекции до края на интервала
+    let cumExpedition = {};     // Общо експедирани до края на интервала
     let cumScrap = {};          // Общо брак до края на интервала
     let cumOpScrap = {};        // Общо брак от оператор до края на интервала
     let cumManualScrap = {};    // Общо ръчен админ брак до края на интервала
@@ -1110,11 +1146,16 @@ async function renderVSM(dateKey) {
         let op = String(r['Операция'] || 'Без оп.').trim().toUpperCase();
         let isPr = isProbaOtchet(r);
         let isManualAdj = isManualAdjustmentOtchet(r);
+        let isExp = isExpeditionOtchet(r);
+        let isSys = isSystemOtchet(r);
+        let isNonProdSys = isManualAdj || isSys || q < 0;
         let pPlan = String(r['ID План'] || '').trim();
 
         if (dTs >= curFromTs && dTs < curToTs) {
             if (st === 'отчетено' || st === 'завършено') {
-                if (isManualAdj) {
+                if (isExp) {
+                    opsExpedition[op] = (opsExpedition[op] || 0) + Math.abs(q);
+                } else if (isNonProdSys) {
                     opsManualAdj[op] = (opsManualAdj[op] || 0) + q;
                 } else {
                     opsProduced[op] = (opsProduced[op] || 0) + q;
@@ -1127,7 +1168,7 @@ async function renderVSM(dateKey) {
             } else if (st === 'брак') {
                 let absQ = Math.abs(q);
                 opsScrap[op] = (opsScrap[op] || 0) + absQ;
-                if (isManualAdj) {
+                if (isNonProdSys) {
                     opsManualScrap[op] = (opsManualScrap[op] || 0) + absQ;
                 } else {
                     opsOpScrap[op] = (opsOpScrap[op] || 0) + absQ;
@@ -1135,9 +1176,7 @@ async function renderVSM(dateKey) {
             }
         } else if (dTs < curFromTs) {
             if (st === 'отчетено' || st === 'завършено') {
-                if (isManualAdj) {
-                    opsPrior[op] = (opsPrior[op] || 0) + q;
-                } else {
+                if (!isExp && !isNonProdSys) {
                     opsPrior[op] = (opsPrior[op] || 0) + q;
                     if (isPr) opsPriorProba[op] = (opsPriorProba[op] || 0) + q;
                 }
@@ -1146,7 +1185,9 @@ async function renderVSM(dateKey) {
 
         if (dTs < targetTs) {
             if (st === 'отчетено' || st === 'завършено') {
-                if (isManualAdj) {
+                if (isExp) {
+                    cumExpedition[op] = (cumExpedition[op] || 0) + Math.abs(q);
+                } else if (isNonProdSys) {
                     cumManualAdj[op] = (cumManualAdj[op] || 0) + q;
                 } else {
                     cumProduced[op] = (cumProduced[op] || 0) + q;
@@ -1155,7 +1196,7 @@ async function renderVSM(dateKey) {
             } else if (st === 'брак') {
                 let absQ = Math.abs(q);
                 cumScrap[op] = (cumScrap[op] || 0) + absQ;
-                if (isManualAdj) {
+                if (isNonProdSys) {
                     cumManualScrap[op] = (cumManualScrap[op] || 0) + absQ;
                 } else {
                     cumOpScrap[op] = (cumOpScrap[op] || 0) + absQ;
@@ -1288,7 +1329,7 @@ async function renderVSM(dateKey) {
         let parentProbaPlans = {}; // pName -> Set
 
         (globalAllData.parentOtcheti || []).forEach(r => {
-            if (isManualAdjustmentOtchet(r)) return;
+            if (isManualAdjustmentOtchet(r) || isSystemOtchet(r)) return;
             let dTs = parseSafeTs(r['Дата']);
             let st = String(r['Статус'] || '').trim().toLowerCase();
             if (st === 'отчетено' || st === 'завършено' || st === 'брак') {
@@ -1447,14 +1488,30 @@ async function renderVSM(dateKey) {
         }
         
         let isLastOp = (i === opChain.length - 1);
+        let expHere = sumMapForOp(opsExpedition, normOp);
+        let cExpHere = sumMapForOp(cumExpedition, normOp);
+        if (isLastOp) {
+            for (let k in opsExpedition) {
+                let kNorm = normalizeOp(k);
+                if (!opChainNormSet.has(kNorm) && !resolveOpToTarget(k) && isFinishedStockOp(k)) {
+                    expHere += opsExpedition[k];
+                }
+            }
+            for (let k in cumExpedition) {
+                let kNorm = normalizeOp(k);
+                if (!opChainNormSet.has(kNorm) && !resolveOpToTarget(k) && isFinishedStockOp(k)) {
+                    cExpHere += cumExpedition[k];
+                }
+            }
+        }
         let consumedDisplay = isLastOp ? totalConsumed : 0;
         let cConsumedDisplay = isLastOp ? cumTotalConsumed : 0;
         
-        let balance = prodHere + manualAdjHere - manualScrapHere - movedForward - consumedDisplay;
+        let balance = prodHere + manualAdjHere - manualScrapHere - movedForward - consumedDisplay - expHere;
         let balanceColor = balance < 0 ? 'var(--danger)' : (balance > 0 ? 'var(--success)' : 'var(--text-main)');
         let balanceSign = balance > 0 ? '+' : '';
         
-        let cBalance = cProdHere + cManualAdjHere - cManualScrapHere - cMovedForward - cConsumedDisplay;
+        let cBalance = cProdHere + cManualAdjHere - cManualScrapHere - cMovedForward - cConsumedDisplay - cExpHere;
         let cBalanceColor = cBalance < 0 ? 'var(--danger)' : (cBalance > 0 ? 'var(--success)' : 'var(--text-main)');
         let cBalanceSign = cBalance > 0 ? '+' : '';
         
@@ -1647,6 +1704,11 @@ async function renderVSM(dateKey) {
                  <span style="color:#cbd5e1">Брак:</span>
                  <span class="vsm-stat scrap">-${scrapHere} бр.</span>
                </div>
+               ${expHere > 0 ? `
+               <div class="target-row">
+                 <span style="color:#cbd5e1">Експедиция:</span>
+                 <span class="vsm-stat" style="color:#a78bfa;">-${expHere} бр.</span>
+               </div>` : ''}
                ${manualAdjHere !== 0 ? `
                <div class="target-row">
                  <span style="color:#cbd5e1">Ръчна корекция (Админ):</span>

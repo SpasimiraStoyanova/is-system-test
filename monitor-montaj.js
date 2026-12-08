@@ -60,16 +60,17 @@ function toggleHarmony(idStr) {
     const histEl = document.getElementById('hist_' + idStr);
     const btnEl = document.getElementById('btn_' + idStr) || document.getElementById('toggle_' + idStr);
     if (histEl && btnEl) {
+        const stableKey = btnEl.getAttribute('data-harmony-key') || idStr;
         if (histEl.classList.contains('hidden-history')) {
             histEl.classList.remove('hidden-history');
-            expandedHarmonyIds.add(idStr);
+            expandedHarmonyIds.add(stableKey);
             btnEl.innerText = '◀';
             btnEl.title = 'Скрий предходните операции';
             btnEl.style.color = '#60a5fa'; 
             btnEl.style.background = 'rgba(59,130,246,0.15)';
         } else {
             histEl.classList.add('hidden-history');
-            expandedHarmonyIds.delete(idStr);
+            expandedHarmonyIds.delete(stableKey);
             btnEl.innerText = '⋯';
             btnEl.title = 'Покажи предходните операции';
             btnEl.style.color = '';
@@ -279,8 +280,9 @@ function buildBOMTree(plansData, skladData) {
 
         explicitPlanItems.add(`${p.id}___${actualBomName.toUpperCase()}`);
 
-        function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel) {
+        function traverseAndAdd(parentName, currentCode, requiredQty, isRootLevel, visited = new Set()) {
             let currentCodeLower = currentCode.toLowerCase();
+            if (visited.has(currentCodeLower)) return;
             let nomEntry = staticCache.nomMap[currentCodeLower] || {};
             let children = staticCache.bomChildrenMap[currentCodeLower] || [];
             
@@ -298,10 +300,13 @@ function buildBOMTree(plansData, skladData) {
                 part_type: nomEntry['Тип'] || ''
             });
 
+            const nextVisited = new Set(visited);
+            nextVisited.add(currentCodeLower);
+
             children.forEach(c => {
                 let childName = String(c['ID Компонент']).trim();
                 let multiplier = parseFloat(c['Количество']) || 1;
-                traverseAndAdd(currentCode, childName, requiredQty * multiplier, false);
+                traverseAndAdd(currentCode, childName, requiredQty * multiplier, false, nextVisited);
             });
         }
 
@@ -322,6 +327,7 @@ function buildBOMTree(plansData, skladData) {
             mergedNodes[mergedId] = {
                 id: mergedId,
                 planId: row.plan_id, 
+                planIds: new Set(),
                 planMonth: pMonthStr,
                 planDbIds: [],
                 activePlanDbIds: [],
@@ -337,6 +343,7 @@ function buildBOMTree(plansData, skladData) {
             };
         }
 
+        mergedNodes[mergedId].planIds.add(row.plan_id);
         mergedNodes[mergedId].planQty += (parseFloat(row.plan_qty) || 0);
         const planIdStr = String(row.plan_id);
         if (!mergedNodes[mergedId].planDbIds.includes(planIdStr)) {
@@ -656,9 +663,11 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
         });
         n.packagedQty = planMatchedPack > 0 ? planMatchedPack : fallbackPack;
         
-        let isDirectlyInPlan = explicitPlanItems.has(`${n.planId}___${n.code.toUpperCase()}`);
-        let baseCode = n.code.toUpperCase().replace(/#+$/, '').trim();
-        let isHashVariantOfPlan = n.code.includes('#') && explicitPlanItems.has(`${n.planId}___${baseCode}`);
+        const upperCode = n.code.toUpperCase();
+        const baseCode = upperCode.replace(/#+$/, '').trim();
+        const nodePlanIds = n.planIds ? Array.from(n.planIds) : [n.planId];
+        let isDirectlyInPlan = nodePlanIds.some(pid => explicitPlanItems.has(`${pid}___${upperCode}`));
+        let isHashVariantOfPlan = n.code.includes('#') && nodePlanIds.some(pid => explicitPlanItems.has(`${pid}___${baseCode}`));
 
         let isRotorPacket = n.partType && n.partType.toLowerCase().includes("роторен пакет");
         
@@ -1545,12 +1554,13 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
             let opsHTMLContent = '';
             if(pastHiddenArr.length > 0) {
                 const hKey = `past_${dId}`;
-                const isExpanded = expandedHarmonyIds.has(hKey);
+                const stableHarmonyKey = `past___${node.id}`;
+                const isExpanded = expandedHarmonyIds.has(stableHarmonyKey);
                 const btnText = isExpanded ? '◀' : '⋯';
                 const btnTitle = isExpanded ? 'Скрий предходните операции' : 'Покажи предходните операции';
                 const btnStyle = isExpanded ? ' style="color:#60a5fa; background:rgba(59,130,246,0.15);"' : '';
                 const histClass = isExpanded ? '' : ' class="hidden-history"';
-                opsHTMLContent += `<span class="harmony-toggle" onclick="toggleHarmony('${hKey}')" id="btn_${hKey}" title="${btnTitle}"${btnStyle}>${btnText}</span> `;
+                opsHTMLContent += `<span class="harmony-toggle" onclick="toggleHarmony('${hKey}')" id="btn_${hKey}" data-harmony-key="${escapeHtml(stableHarmonyKey)}" title="${btnTitle}"${btnStyle}>${btnText}</span> `;
                 opsHTMLContent += `<span id="hist_${hKey}"${histClass}>${pastHiddenArr.join(' <span class="arr">➔</span> ')} <span class="arr">➔</span> </span>`;
             }
             

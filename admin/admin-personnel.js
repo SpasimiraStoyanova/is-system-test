@@ -67,6 +67,27 @@ function normalizePersonnelUtcTs(val) {
     return pVal;
 }
 
+async function fetchAllPersonnelRows(table, selectCols = '*', extraFilter = null, orderBy = null) {
+    if (typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(table, selectCols, extraFilter, orderBy);
+    }
+    const PAGE_SIZE = 1000;
+    let allRows = [];
+    let start = 0;
+    while (true) {
+        let q = client.from(table).select(selectCols);
+        if (typeof extraFilter === 'function') q = extraFilter(q) || q;
+        if (orderBy && orderBy.column) q = q.order(orderBy.column, { ascending: orderBy.ascending !== false });
+        const { data, error } = await q.range(start, start + PAGE_SIZE - 1);
+        if (error) return { data: allRows, error };
+        if (!data || data.length === 0) break;
+        allRows = allRows.concat(data);
+        if (data.length < PAGE_SIZE) break;
+        start += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+}
+
 function transliterateBg(text) {
     if (!text) return '';
     const map = {
@@ -138,10 +159,10 @@ function formatFileSize(bytes) {
 async function loadPersonnelSidebar() {
     const list = document.getElementById('sidebarList'); const loading = document.getElementById('sidebarLoading'); list.innerHTML = ''; loading.style.display = 'block';
     try {
-        const { data, error } = await client.from('personal').select('Имейл').eq('Статус', 'Активен'); if (error) throw error;
-        let uniqueEmails = [...new Set(data.map(item => item['Имейл'] ? item['Имейл'].toLowerCase().trim() : ''))].filter(e => e !== ''); uniqueEmails.sort((a, b) => a.localeCompare(b)); loading.style.display = 'none';
+        const { data, error } = await fetchAllPersonnelRows('personal', 'Имейл', q => q.eq('Статус', 'Активен')); if (error) throw error;
+        let uniqueEmails = [...new Set((data || []).map(item => item['Имейл'] ? item['Имейл'].toLowerCase().trim() : ''))].filter(e => e !== ''); uniqueEmails.sort((a, b) => a.localeCompare(b)); loading.style.display = 'none';
         if (uniqueEmails.length === 0) { list.innerHTML = '<li style="padding:15px; color:#94a3b8; text-align:center;">Няма активни служители</li>'; return; }
-        uniqueEmails.forEach(email => { const li = document.createElement('li'); li.className = 'sidebar-item'; li.innerHTML = `📁 <span>${email}</span>`; li.onclick = () => openWorkerFolder(email); list.appendChild(li); });
+        uniqueEmails.forEach(email => { const li = document.createElement('li'); li.className = 'sidebar-item'; li.innerHTML = `📁 <span>${personnelEsc(email)}</span>`; li.onclick = () => openWorkerFolder(email); list.appendChild(li); });
     } catch (err) { loading.innerText = 'Грешка: ' + err.message; }
 }
 
@@ -157,23 +178,32 @@ async function openWorkerFolder(email) {
     if (bonusesTabBtn) {
         bonusesTabBtn.style.display = (typeof window.canViewFinance === 'function' && window.canViewFinance()) ? '' : 'none';
     }
+    const isViewer = (typeof isViewerMode === 'function' && isViewerMode());
     const pwInput = document.getElementById('workerPasswordInput');
     if (pwInput) {
+        if (pwInput.dataset.origPlaceholder === undefined) {
+            pwInput.dataset.origPlaceholder = pwInput.placeholder || '';
+        }
         pwInput.value = '';
-        pwInput.readOnly = (typeof isViewerMode === 'function' && isViewerMode());
+        pwInput.placeholder = isViewer ? '🔒 Скрито в режим преглед' : pwInput.dataset.origPlaceholder;
+        pwInput.readOnly = isViewer;
+        pwInput.disabled = isViewer;
     }
     document.getElementById('folderModalBackdrop').style.display = 'flex';
     switchFolderTab('att');
-    loadWorkerPassword(email);
+    if (!isViewer) {
+        loadWorkerPassword(email);
+    }
 }
 
 async function loadWorkerPassword(email) {
+    if (typeof isViewerMode === 'function' && isViewerMode()) return;
     const pwInput = document.getElementById('workerPasswordInput');
     if (!pwInput) return;
     const normalizedEmail = (email || '').toLowerCase().trim();
     if (!normalizedEmail) return;
     try {
-        const { data, error } = await client.from('personal').select('id, Имейл, password');
+        const { data, error } = await fetchAllPersonnelRows('personal', 'id, Имейл, password');
         if (error) throw error;
         const match = (data || []).find(r => (r['Имейл'] || '').toLowerCase().trim() === normalizedEmail);
         pwInput.value = (match && match.password) ? match.password : '';
@@ -193,7 +223,7 @@ async function saveWorkerPassword() {
 
     Swal.fire({ title: 'Запазване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
-        const { data: rows, error: findErr } = await client.from('personal').select('id, Имейл');
+        const { data: rows, error: findErr } = await fetchAllPersonnelRows('personal', 'id, Имейл');
         if (findErr) throw findErr;
 
         const matchedIds = (rows || [])
@@ -409,12 +439,15 @@ async function loadWorker3sAudits() {
             workerName = pData[0]['Име'];
         }
 
-        let query = client.from('audit_3s_logs').select('*');
         const targets = [currentFolderEmail];
         if (workerName) targets.push(workerName);
-        query = query.in('target_name', targets);
 
-        const { data: audits, error } = await query.order('created_at', { ascending: false });
+        const { data: audits, error } = await fetchAllPersonnelRows(
+            'audit_3s_logs',
+            '*',
+            q => q.in('target_name', targets),
+            { column: 'created_at', ascending: false }
+        );
         if (error) throw error;
 
         if (!audits || audits.length === 0) {
@@ -665,11 +698,23 @@ async function loadWorkerDocs() {
 
     try {
         console.log('Loading worker docs for:', currentFolderEmail);
-        const { data, error } = await dosietaClient.storage.from('dosieta').list(currentFolderEmail);
-        if (error) throw error;
+        let allFiles = [];
+        let storageOffset = 0;
+        const STORAGE_PAGE_SIZE = 100;
+        while (true) {
+            const { data, error } = await dosietaClient.storage.from('dosieta').list(currentFolderEmail, {
+                limit: STORAGE_PAGE_SIZE,
+                offset: storageOffset
+            });
+            if (error) throw error;
+            if (!data || data.length === 0) break;
+            allFiles = allFiles.concat(data);
+            if (data.length < STORAGE_PAGE_SIZE) break;
+            storageOffset += STORAGE_PAGE_SIZE;
+        }
 
-        console.log('Received worker docs:', data);
-        currentWorkerDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
+        console.log('Received worker docs:', allFiles);
+        currentWorkerDocs = allFiles.filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
         // Sort newest first
         currentWorkerDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
@@ -781,7 +826,7 @@ function renderWorkerDocsList() {
                     <a href="${publicUrl}" download="${safeCleanName}" class="doc-btn doc-btn-download" title="Свали файла">
                         ⬇️ Свали
                     </a>
-                    <button type="button" class="doc-btn doc-btn-del" onclick="deleteWorkerDoc('${encodeURIComponent(file.name)}', '${encodeURIComponent(parsed.cleanName)}')" title="Изтрий документа">
+                    <button type="button" class="doc-btn doc-btn-del" data-raw-name="${personnelEsc(encodeURIComponent(file.name))}" data-clean-name="${personnelEsc(encodeURIComponent(parsed.cleanName))}" onclick="deleteWorkerDoc(this.dataset.rawName, this.dataset.cleanName)" title="Изтрий документа">
                         🗑️
                     </button>
                 </div>
@@ -948,7 +993,7 @@ async function runInvisibleAutoCheckout() {
         if (toCheckout.length > 0) {
             await client.from('chekiraniya').insert(toCheckout);
 
-            const { data: pData } = await client.from('personal').select('Име, Имейл');
+            const { data: pData } = await fetchAllPersonnelRows('personal', 'Име, Имейл');
             let emailToName = {};
             if (pData) {
                 pData.forEach(p => {
@@ -968,7 +1013,10 @@ async function runInvisibleAutoCheckout() {
                 }
             }
 
-            loadCurrentTableData();
+            if (window.invalidateAdminCache) window.invalidateAdminCache('chekiraniya');
+            if (typeof currentTab !== 'undefined' && currentTab === 'chekiraniya') {
+                loadCurrentTableData();
+            }
         }
     } catch (e) { console.error("Auto checkout error", e); }
 }

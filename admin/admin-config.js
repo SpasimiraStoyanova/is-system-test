@@ -11,41 +11,64 @@ const client = supabase.createClient(
   }
 );
 
+const ADMIN_TABLES_WITHOUT_ID = new Set(['sklad', 'sklad_bufferi']);
+const ADMIN_DEFAULT_ORDER_BY_TABLE = {
+  sklad: { column: 'ID Детайл', ascending: true }
+};
+
 window.fetchAllAdminRows = async function (table, select = '*', extraFilter = null, orderBy = null) {
   const PAGE_SIZE = 1000;
-  let allRows = [];
-  let start = 0;
+  let useDefaultIdOrder = !orderBy && !ADMIN_TABLES_WITHOUT_ID.has(table) && !ADMIN_DEFAULT_ORDER_BY_TABLE[table];
+  const fallbackOrder = !orderBy ? (ADMIN_DEFAULT_ORDER_BY_TABLE[table] || null) : null;
 
   while (true) {
-    let query = client.from(table).select(select);
-    if (typeof extraFilter === 'function') {
-      query = extraFilter(query) || query;
-    }
-    if (orderBy) {
-      if (typeof orderBy === 'string') {
-        query = query.order(orderBy, { ascending: true });
-      } else if (Array.isArray(orderBy)) {
-        orderBy.forEach(o => {
-          if (o && o.column) {
-            query = query.order(o.column, { ascending: o.ascending !== false });
-          }
-        });
-      } else if (typeof orderBy === 'object' && orderBy.column) {
-        query = query.order(orderBy.column, { ascending: orderBy.ascending !== false });
+    let allRows = [];
+    let start = 0;
+    let retryWithoutIdOrder = false;
+
+    while (true) {
+      let query = client.from(table).select(select);
+      if (typeof extraFilter === 'function') {
+        query = extraFilter(query) || query;
       }
+      const effectiveOrder = orderBy || (useDefaultIdOrder ? { column: 'id', ascending: true } : fallbackOrder);
+      if (effectiveOrder) {
+        if (typeof effectiveOrder === 'string') {
+          query = query.order(effectiveOrder, { ascending: true });
+        } else if (Array.isArray(effectiveOrder)) {
+          effectiveOrder.forEach(o => {
+            if (o && o.column) {
+              query = query.order(o.column, { ascending: o.ascending !== false });
+            }
+          });
+        } else if (typeof effectiveOrder === 'object' && effectiveOrder.column) {
+          query = query.order(effectiveOrder.column, { ascending: effectiveOrder.ascending !== false });
+        }
+      }
+      query = query.range(start, start + PAGE_SIZE - 1);
+
+      const { data, error } = await query;
+      if (error) {
+        const errMsg = String(error.message || '');
+        if (useDefaultIdOrder && start === 0 && (error.code === '42703' || /column.*id.*does not exist|Could not find.*'id'/i.test(errMsg))) {
+          ADMIN_TABLES_WITHOUT_ID.add(table);
+          useDefaultIdOrder = false;
+          retryWithoutIdOrder = true;
+          break;
+        }
+        return { data: allRows, error };
+      }
+      if (!data || data.length === 0) break;
+
+      allRows = allRows.concat(data);
+      if (data.length < PAGE_SIZE) break;
+      start += PAGE_SIZE;
     }
-    query = query.range(start, start + PAGE_SIZE - 1);
 
-    const { data, error } = await query;
-    if (error) return { data: allRows, error };
-    if (!data || data.length === 0) break;
-
-    allRows = allRows.concat(data);
-    if (data.length < PAGE_SIZE) break;
-    start += PAGE_SIZE;
+    if (!retryWithoutIdOrder) {
+      return { data: allRows, error: null };
+    }
   }
-
-  return { data: allRows, error: null };
 };
 
 const tableConfigs = {

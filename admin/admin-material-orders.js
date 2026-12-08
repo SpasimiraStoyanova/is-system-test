@@ -2,7 +2,8 @@
 // IS-SYSTEMS: МЕНИДЖЪР НА ПОРЪЧКИ НА МАТЕРИАЛИ & ДОСТАВКИ КЪМ СКЛАД МАТЕРИАЛИ
 // ==============================================================================
 
-function escapeHtml(str) {
+function escapeMatHtml(str) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
     if (!str && str !== 0) return '';
     return String(str)
         .replace(/&/g, '&amp;')
@@ -10,6 +11,24 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#039;');
+}
+
+function escapeIlikePattern(val) {
+    return String(val || '').replace(/[\\%_]/g, '\\$&');
+}
+
+async function findSkladRowByMaterial(materialName) {
+    const target = String(materialName || '').trim();
+    if (!target) return null;
+    const escaped = escapeIlikePattern(target);
+    const { data, error } = await client
+        .from('sklad')
+        .select('*')
+        .ilike('ID Детайл', escaped);
+    if (error) throw error;
+    if (!data || data.length === 0) return null;
+    const exact = data.find(r => String(r['ID Детайл'] || '').trim() === target);
+    return exact || data[0];
 }
 
 function formatMaterialLocalYmd(dateObj = new Date()) {
@@ -71,16 +90,13 @@ async function fetchMaterialOrders() {
         if (typeof client === 'undefined' || !client) return;
         if (typeof currentAdminUser !== 'undefined' && !currentAdminUser) return;
 
-        const { data, error } = await client
-            .from('porachki_materiali')
-            .select('*')
-            .order('id', { ascending: false })
-            .limit(200);
-
-        if (error) {
-            console.warn('Грешка fetchMaterialOrders:', error.message);
-            return;
-        }
+        const data = (typeof window.fetchAllAdminRows === 'function')
+            ? (await (async () => {
+                const res = await window.fetchAllAdminRows('porachki_materiali', '*', null, { column: 'id', ascending: false });
+                if (res.error) throw res.error;
+                return res.data || [];
+            })())
+            : await fetchAllMaterialRows('porachki_materiali', q => q.order('id', { ascending: false }));
 
         globalMaterialOrders = data || [];
         updateMaterialOrdersBadges();
@@ -267,26 +283,26 @@ function renderMaterialOrdersTable() {
 
         const safeMat = String(order['Материал'] || '').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
         const supplierInfo = order['Доставчик'] || 'Непосочен';
-        const emailInfo = order['Имейл на доставчик'] ? `<div style="font-size:0.8em; color:#0284c7;">✉️ ${escapeHtml(order['Имейл на доставчик'])}</div>` : '';
+        const emailInfo = order['Имейл на доставчик'] ? `<div style="font-size:0.8em; color:#0284c7;">✉️ ${escapeMatHtml(order['Имейл на доставчик'])}</div>` : '';
 
         html += `
             <tr style="border-bottom:1px solid #e2e8f0; transition:background 0.15s;" onmouseover="this.style.background='#fafaf9'" onmouseout="this.style.background='white'">
-                <td style="padding:10px 12px; color:#64748b; font-weight:600;">${orderDate}</td>
+                <td style="padding:10px 12px; color:#64748b; font-weight:600;">${escapeMatHtml(orderDate)}</td>
                 <td style="padding:10px 12px;">
-                    <div style="font-weight:900; color:#0f172a; font-size:0.95em;">${escapeHtml(order['Материал'])}</div>
+                    <div style="font-weight:900; color:#0f172a; font-size:0.95em;">${escapeMatHtml(order['Материал'])}</div>
                 </td>
                 <td style="padding:10px 12px;">
-                    <div style="font-weight:700; color:#334155;">${escapeHtml(supplierInfo)}</div>
+                    <div style="font-weight:700; color:#334155;">${escapeMatHtml(supplierInfo)}</div>
                     ${emailInfo}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:900; color:#0369a1; font-size:1.02em;">
-                    ${order['Количество']}
+                    ${escapeMatHtml(order['Количество'])}
                 </td>
                 <td style="padding:10px 12px;">
                     ${statusBadge}
                 </td>
                 <td style="padding:10px 12px; color:#64748b; font-size:0.85em;">
-                    ${receiveDate !== '-' ? `<b>${receiveDate}</b>` : '<span style="color:#cbd5e1;">—</span>'}
+                    ${receiveDate !== '-' ? `<b>${escapeMatHtml(receiveDate)}</b>` : '<span style="color:#cbd5e1;">—</span>'}
                 </td>
                 <td style="padding:10px 12px; text-align:right;">
                     <div style="display:flex; justify-content:flex-end; gap:6px;">
@@ -324,17 +340,16 @@ window.receiveMaterialOrder = async function(orderId) {
     const materialName = order['Материал'] || '';
     const orderQty = parseFloat(order['Количество']) || 0;
 
-    // Взимаме наличността от sklad
+    // Взимаме наличността от sklad (нечувствително към главни/малки букви)
     let currentStock = 0;
-    let currentDostaveno = 0;
     let unit = 'бр.';
+    let matchedSkladRow = null;
 
     try {
-        const { data: skData } = await client.from('sklad').select('*').eq('ID Детайл', materialName);
-        if (skData && skData.length > 0) {
-            currentStock = parseFloat(skData[0]['Остатък']) || 0;
-            currentDostaveno = parseFloat(skData[0]['Доставено']) || 0;
-            unit = skData[0]['Мерна единица'] || 'бр.';
+        matchedSkladRow = await findSkladRowByMaterial(materialName);
+        if (matchedSkladRow) {
+            currentStock = parseFloat(matchedSkladRow['Остатък']) || 0;
+            unit = matchedSkladRow['Мерна единица'] || 'бр.';
         }
     } catch(e) {}
 
@@ -343,12 +358,12 @@ window.receiveMaterialOrder = async function(orderId) {
         html: `
             <div style="text-align:left; font-size:0.92em; line-height:1.5;">
                 <div style="margin-bottom:12px; background:#f0f9ff; border:1px solid #bae6fd; padding:10px 12px; border-radius:8px;">
-                    <div>Материал: <strong style="color:#0369a1; font-size:1.05em;">${escapeHtml(materialName)}</strong></div>
-                    <div>Текущ остатък в склада: <strong>${currentStock} ${unit}</strong></div>
-                    <div>Поръчано количество: <strong>${orderQty} ${unit}</strong></div>
+                    <div>Материал: <strong style="color:#0369a1; font-size:1.05em;">${escapeMatHtml(materialName)}</strong></div>
+                    <div>Текущ остатък в склада: <strong>${currentStock} ${escapeMatHtml(unit)}</strong></div>
+                    <div>Поръчано количество: <strong>${orderQty} ${escapeMatHtml(unit)}</strong></div>
                 </div>
                 <label style="display:block; font-weight:700; color:#334155; margin-bottom:5px;">
-                    Реално пристигнало количество за заприходяване (${unit}):
+                    Реално пристигнало количество за заприходяване (${escapeMatHtml(unit)}):
                 </label>
                 <input id="swalReceiveQty" type="number" step="any" value="${orderQty}" class="swal2-input" style="width:100%; box-sizing:border-box; margin:0; height:42px;">
             </div>
@@ -371,46 +386,61 @@ window.receiveMaterialOrder = async function(orderId) {
     if (confirmedQty) {
         Swal.fire({ title: 'Заприходяване в склада...', didOpen: () => Swal.showLoading() });
         try {
+            // 1. Намираме и проверяваме материала в sklad преди промяна на поръчката
+            const skRow = await findSkladRowByMaterial(materialName);
+            if (!skRow) {
+                throw new Error(`Материалът „${materialName}“ не беше намерен в Склад Материали!`);
+            }
+
             const todayStr = formatMaterialLocalYmd(new Date());
 
-            // 1. Обновяваме поръчката в porachki_materiali
-            const { error: updOrderErr } = await client
+            // 2. Обновяваме поръчката в porachki_materiali само ако още не е 'Прието'
+            const { data: updatedOrderRows, error: updOrderErr } = await client
                 .from('porachki_materiali')
                 .update({
                     'Статус': 'Прието',
                     'Дата на приемане': todayStr
                 })
-                .eq('id', orderId);
+                .eq('id', orderId)
+                .neq('Статус', 'Прието')
+                .select('id');
 
             if (updOrderErr) throw updOrderErr;
-
-            // 2. Обновяваме sklad
-            const { data: skData, error: skFetchErr } = await client.from('sklad').select('Доставено, Остатък').eq('ID Детайл', materialName);
-            if (skFetchErr) throw skFetchErr;
-
-            if (skData && skData.length > 0) {
-                const newDostaveno = (parseFloat(skData[0]['Доставено']) || 0) + confirmedQty;
-                const newOstatuk = (parseFloat(skData[0]['Остатък']) || 0) + confirmedQty;
-
-                const { error: skUpdErr } = await client
-                    .from('sklad')
-                    .update({
-                        'Доставено': newDostaveno,
-                        'Остатък': newOstatuk
-                    })
-                    .eq('ID Детайл', materialName);
-
-                if (skUpdErr) throw skUpdErr;
+            if (!updatedOrderRows || updatedOrderRows.length === 0) {
+                throw new Error('Тази поръчка вече е била приета.');
             }
 
-            // 3. Записваме в одит лога
+            // 3. Обновяваме sklad (с откат на поръчката при грешка)
+            const newDostaveno = (parseFloat(skRow['Доставено']) || 0) + confirmedQty;
+            const newOstatuk = (parseFloat(skRow['Остатък']) || 0) + confirmedQty;
+
+            const { error: skUpdErr } = await client
+                .from('sklad')
+                .update({
+                    'Доставено': newDostaveno,
+                    'Остатък': newOstatuk
+                })
+                .eq('ID Детайл', skRow['ID Детайл']);
+
+            if (skUpdErr) {
+                await client
+                    .from('porachki_materiali')
+                    .update({
+                        'Статус': order['Статус'] || 'Поръчано',
+                        'Дата на приемане': order['Дата на приемане'] || null
+                    })
+                    .eq('id', orderId);
+                throw skUpdErr;
+            }
+
+            // 4. Записваме в одит лога
             try {
                 const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администратор');
                 const payload = {
                     table_name: 'sklad',
                     action_type: 'DELIVERY_RECEIVE',
                     new_data: {
-                        'ID Детайл': materialName,
+                        'ID Детайл': skRow['ID Детайл'],
                         'Заприходено': confirmedQty,
                         'Поръчка_ID': orderId,
                         'Приел': adminActor
@@ -434,12 +464,13 @@ window.receiveMaterialOrder = async function(orderId) {
             }
 
             await fetchMaterialOrders();
+            await checkMonthlyMaterialDeficits(false);
             renderMaterialOrdersTable();
 
             Swal.fire({
                 icon: 'success',
                 title: 'Успешно заприходено!',
-                html: `Материалът <b>${escapeHtml(materialName)}</b> (+${confirmedQty} ${unit}) е добавен към наличността в склада.`,
+                html: `Материалът <b>${escapeMatHtml(skRow['ID Детайл'])}</b> (+${confirmedQty} ${escapeMatHtml(unit)}) е добавен към наличността в склада.`,
                 timer: 2500,
                 showConfirmButton: false
             });
@@ -568,11 +599,21 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
         globalMaterialOrders.map(o => (o['Доставчик'] || '').trim()).filter(Boolean)
     ));
 
-    // Списък с материали от склада за datalist (ако не е префилнат)
-    let materialOptionsHtml = '';
+    // Списък с материали от склада за datalist (зареждаме от склада, дори да не сме в таб sklad)
+    let skladOptionsRows = [];
     if (typeof globalRows !== 'undefined' && currentTab === 'sklad' && globalRows.length > 0) {
-        materialOptionsHtml = globalRows.map(r => `<option value="${escapeHtml(r['ID Детайл'])}">${escapeHtml(r['ID Детайл'])} (${r['Остатък'] || 0} ${r['Мерна единица'] || 'бр.'})</option>`).join('');
+        skladOptionsRows = globalRows;
+    } else {
+        try {
+            skladOptionsRows = await fetchAllMaterialRows('sklad');
+        } catch(e) {
+            skladOptionsRows = [];
+        }
     }
+    const materialOptionsHtml = (skladOptionsRows || [])
+        .filter(r => r && r['ID Детайл'])
+        .map(r => `<option value="${escapeMatHtml(r['ID Детайл'])}">${escapeMatHtml(r['ID Детайл'])} (${r['Остатък'] || 0} ${escapeMatHtml(r['Мерна единица'] || 'бр.')})</option>`)
+        .join('');
 
     // Изчисляване на текстов ред за опаковката
     const getPackDisplay = (qty, pack) => {
@@ -583,7 +624,7 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
             let boxes = (qty % numPack === 0) ? (qty / numPack) : (qty / numPack).toFixed(1);
             return `📦 <b>${boxes} ${boxes == 1 ? 'кутия' : 'кутии'}</b> по ${numPack} ${unit}`;
         }
-        return `📦 Опаковка: <b>${escapeHtml(cleanPack)}</b>`;
+        return `📦 Опаковка: <b>${escapeMatHtml(cleanPack)}</b>`;
     };
 
     const initialPackDisplay = getPackDisplay(defaultQty, packSize);
@@ -595,7 +636,7 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
             <div style="text-align: left; font-size: 0.9em; display: flex; flex-direction: column; gap: 12px; font-family: inherit;">
                 <div>
                     <label style="font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">Материал / Суровина:</label>
-                    <input type="text" id="swalMatOrderCode" list="dl_available_materials" value="${escapeHtml(materialCode)}" placeholder="напр. Ф12 S303, Меден лист 2мм" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-weight: 800; font-size: 0.95em;">
+                    <input type="text" id="swalMatOrderCode" list="dl_available_materials" value="${escapeMatHtml(materialCode)}" placeholder="напр. Ф12 S303, Меден лист 2мм" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-weight: 800; font-size: 0.95em;">
                     <datalist id="dl_available_materials">
                         ${materialOptionsHtml}
                     </datalist>
@@ -613,7 +654,7 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
                     </div>
                     <div style="flex: 1.3;">
                         <label style="font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">Опаковка / Кашон:</label>
-                        <input type="text" id="swalMatOrderPack" value="${escapeHtml(packSize)}" placeholder="напр. 10 бр., пръти 1.5м" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                        <input type="text" id="swalMatOrderPack" value="${escapeMatHtml(packSize)}" placeholder="напр. 10 бр., пръти 1.5м" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
                     </div>
                 </div>
 
@@ -623,15 +664,15 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
 
                 <div>
                     <label style="font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">Доставчик:</label>
-                    <input type="text" id="swalMatOrderSupplier" list="dl_mat_suppliers" value="${escapeHtml(knownSupplier)}" placeholder="Име на фирмата доставчик" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                    <input type="text" id="swalMatOrderSupplier" list="dl_mat_suppliers" value="${escapeMatHtml(knownSupplier)}" placeholder="Име на фирмата доставчик" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
                     <datalist id="dl_mat_suppliers">
-                        ${pastSuppliers.map(s => `<option value="${escapeHtml(s)}">`).join('')}
+                        ${pastSuppliers.map(s => `<option value="${escapeMatHtml(s)}">`).join('')}
                     </datalist>
                 </div>
 
                 <div>
                     <label style="font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">Имейл на доставчик:</label>
-                    <input type="email" id="swalMatOrderEmail" value="${escapeHtml(knownEmail)}" placeholder="sales@supplier.com" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                    <input type="email" id="swalMatOrderEmail" value="${escapeMatHtml(knownEmail)}" placeholder="sales@supplier.com" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
                 </div>
 
                 <div>
@@ -767,12 +808,13 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
             }
 
             await fetchMaterialOrders();
+            await checkMonthlyMaterialDeficits(false);
             renderMaterialOrdersTable();
 
             Swal.fire({
                 icon: 'success',
                 title: 'Поръчката е регистрирана!',
-                html: `Поръчката за <b>${escapeHtml(formValues.material)}</b> (${formValues.qty} ${unit}) е записана със статус <b>„Поръчано“</b>.<br>Отворен е прозорец на <b>Gmail</b> с попълнена бланка за доставчика.`,
+                html: `Поръчката за <b>${escapeMatHtml(formValues.material)}</b> (${formValues.qty} ${escapeMatHtml(unit)}) е записана със статус <b>„Поръчано“</b>.<br>Отворен е прозорец на <b>Gmail</b> с попълнена бланка за доставчика.`,
                 timer: 3500,
                 showConfirmButton: true,
                 confirmButtonText: 'Добре'
@@ -809,13 +851,9 @@ window.checkMonthlyMaterialDeficits = async function(autoPrompt = false) {
 
         const pendingOrdersAll = await fetchAllMaterialRows('porachki_materiali', q => q.eq('Статус', 'Поръчано'));
 
-        // Ако поръчките не са заредени, ги зареждаме
+        // Ако поръчките не са заредени, ги зареждаме с пагинация
         if (!globalMaterialOrders || globalMaterialOrders.length === 0) {
-            const { data: ordData } = await client
-                .from('porachki_materiali')
-                .select('*')
-                .order('id', { ascending: false })
-                .limit(200);
+            const ordData = await fetchAllMaterialRows('porachki_materiali', q => q.order('id', { ascending: false }));
             if (ordData) globalMaterialOrders = ordData;
         }
 
@@ -1190,7 +1228,7 @@ function renderMonthlyDeficitsTable() {
 
     let html = `
         <datalist id="dl_def_suppliers">
-            ${pastSuppliers.map(s => `<option value="${escapeHtml(s)}">`).join('')}
+            ${pastSuppliers.map(s => `<option value="${escapeMatHtml(s)}">`).join('')}
         </datalist>
         <table style="width:100%; border-collapse:collapse; background:white; border-radius:10px; overflow:hidden; font-size:0.88em; box-shadow:0 1px 3px rgba(0,0,0,0.06);">
             <thead>
@@ -1220,11 +1258,11 @@ function renderMonthlyDeficitsTable() {
         const deficitColor = item.deficit > 0 ? '#dc2626' : '#16a34a';
 
         const pendingDisplay = item.pendingQty > 0 
-            ? `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:3px 8px; border-radius:10px; font-weight:800; font-size:0.83em; display:inline-flex; align-items:center; gap:3px;">⏳ Чака ${escapeHtml(item.pendingQty)} ${escapeHtml(item.unit)}</span>`
+            ? `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; padding:3px 8px; border-radius:10px; font-weight:800; font-size:0.83em; display:inline-flex; align-items:center; gap:3px;">⏳ Чака ${escapeMatHtml(item.pendingQty)} ${escapeMatHtml(item.unit)}</span>`
             : `<span style="color:#94a3b8; font-size:0.85em;">—</span>`;
 
         const packBadge = item.packSize 
-            ? `<span style="background:#e0f2fe; color:#0369a1; padding:2px 6px; border-radius:6px; font-size:0.75em; font-weight:700; margin-left:6px;">📦 ${escapeHtml(item.packSize)}</span>` 
+            ? `<span style="background:#e0f2fe; color:#0369a1; padding:2px 6px; border-radius:6px; font-size:0.75em; font-weight:700; margin-left:6px;">📦 ${escapeMatHtml(item.packSize)}</span>` 
             : '';
 
         html += `
@@ -1234,19 +1272,19 @@ function renderMonthlyDeficitsTable() {
                 </td>
                 <td style="padding:10px 12px;">
                     <div style="font-weight:900; color:#0f172a; font-size:0.95em; display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
-                        <span>${escapeHtml(item.material)}</span>
+                        <span>${escapeMatHtml(item.material)}</span>
                         ${packBadge}
                     </div>
-                    ${item.notes ? `<div style="font-size:0.78em; color:#64748b;">${escapeHtml(item.notes)}</div>` : ''}
+                    ${item.notes ? `<div style="font-size:0.78em; color:#64748b;">${escapeMatHtml(item.notes)}</div>` : ''}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:700; color:#334155;">
-                    ${escapeHtml(item.stock)} ${escapeHtml(item.unit)}
+                    ${escapeMatHtml(item.stock)} ${escapeMatHtml(item.unit)}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:700; color:#475569;">
-                    ${escapeHtml(item.minQty)} ${escapeHtml(item.unit)}
+                    ${escapeMatHtml(item.minQty)} ${escapeMatHtml(item.unit)}
                 </td>
                 <td style="padding:10px 12px; text-align:center; font-weight:900; color:${deficitColor};">
-                    -${escapeHtml(item.deficit)} ${escapeHtml(item.unit)}
+                    -${escapeMatHtml(item.deficit)} ${escapeMatHtml(item.unit)}
                 </td>
                 <td style="padding:10px 12px; text-align:center;">
                     ${pendingDisplay}
@@ -1255,8 +1293,8 @@ function renderMonthlyDeficitsTable() {
                     <input type="number" id="inp_def_qty_${actualIdx}" value="${item.neededToOrder}" min="0" step="any" style="width:85px; padding:5px 8px; font-weight:900; color:#7c3aed; border:1.5px solid #cbd5e1; border-radius:6px; text-align:center; font-size:0.95em;" oninput="updateMonthlyBatchOrderButtonSummary()">
                 </td>
                 <td style="padding:8px 12px;">
-                    <input type="text" id="inp_def_sup_${actualIdx}" list="dl_def_suppliers" value="${escapeHtml(item.supplier)}" placeholder="Доставчик" style="width:100%; box-sizing:border-box; padding:4px 8px; font-size:0.85em; border:1px solid #cbd5e1; border-radius:6px; font-weight:700;" onchange="handleMonthlySupplierChange(${actualIdx})">
-                    <input type="email" id="inp_def_email_${actualIdx}" value="${escapeHtml(item.email)}" placeholder="✉️ имейл на доставчик..." style="margin-top:3px; width:100%; box-sizing:border-box; padding:3px 7px; font-size:0.79em; border:1px solid #cbd5e1; border-radius:5px; color:#0369a1;" onchange="handleMonthlyEmailChange(${actualIdx})">
+                    <input type="text" id="inp_def_sup_${actualIdx}" list="dl_def_suppliers" value="${escapeMatHtml(item.supplier)}" placeholder="Доставчик" style="width:100%; box-sizing:border-box; padding:4px 8px; font-size:0.85em; border:1px solid #cbd5e1; border-radius:6px; font-weight:700;" onchange="handleMonthlySupplierChange(${actualIdx})">
+                    <input type="email" id="inp_def_email_${actualIdx}" value="${escapeMatHtml(item.email)}" data-last-auto-email="${escapeMatHtml(item.email)}" placeholder="✉️ имейл на доставчик..." style="margin-top:3px; width:100%; box-sizing:border-box; padding:3px 7px; font-size:0.79em; border:1px solid #cbd5e1; border-radius:5px; color:#0369a1;" onchange="handleMonthlyEmailChange(${actualIdx})">
                 </td>
                 <td style="padding:10px 12px; text-align:right;">
                     <div style="display:flex; justify-content:flex-end; gap:5px; align-items:center;">
@@ -1297,19 +1335,21 @@ window.handleMonthlySupplierChange = function(idx) {
 
     item.supplier = sup;
 
-    if (sup && emailInp && !emailInp.value) {
-        // Проверяваме в localStorage
-        const savedMail = localStorage.getItem('material_supplier_email_' + sup.toLowerCase()) || '';
-        if (savedMail) {
-            emailInp.value = savedMail;
-            item.email = savedMail;
-        } else {
-            // Търсим в предишните поръчки
-            const prev = (globalMaterialOrders || []).find(o => (o['Доставчик'] || '').trim().toLowerCase() === sup.toLowerCase() && o['Имейл на доставчик']);
-            if (prev) {
-                emailInp.value = prev['Имейл на доставчик'];
-                item.email = prev['Имейл на доставчик'];
+    if (emailInp) {
+        let foundMail = '';
+        if (sup) {
+            foundMail = localStorage.getItem('material_supplier_email_' + sup.toLowerCase()) || '';
+            if (!foundMail) {
+                const prev = (globalMaterialOrders || []).find(o => (o['Доставчик'] || '').trim().toLowerCase() === sup.toLowerCase() && o['Имейл на доставчик']);
+                if (prev) foundMail = prev['Имейл на доставчик'] || '';
             }
+        }
+        const currentVal = (emailInp.value || '').trim();
+        const lastAuto = (emailInp.dataset.lastAutoEmail || '').trim();
+        if (!currentVal || currentVal === lastAuto) {
+            emailInp.value = foundMail;
+            emailInp.dataset.lastAutoEmail = foundMail;
+            item.email = foundMail;
         }
     }
 };
@@ -1500,9 +1540,9 @@ window.executeSingleMonthlyMaterialOrder = async function(idx) {
             title: '🛒 Поръчката е създадена & отворена в Gmail!',
             html: `
                 <div style="text-align:left; font-size:0.92em; line-height:1.5;">
-                    <div>Материал: <b style="color:#5b21b6;">${escapeHtml(item.material)}</b></div>
-                    <div>Количество: <b>${escapeHtml(qty)} ${escapeHtml(item.unit)}</b></div>
-                    <div>Доставчик: <b>${escapeHtml(supplier || 'Непосочен')}</b> (${escapeHtml(email || 'без имейл')})</div>
+                    <div>Материал: <b style="color:#5b21b6;">${escapeMatHtml(item.material)}</b></div>
+                    <div>Количество: <b>${escapeMatHtml(qty)} ${escapeMatHtml(item.unit)}</b></div>
+                    <div>Доставчик: <b>${escapeMatHtml(supplier || 'Непосочен')}</b> (${escapeMatHtml(email || 'без имейл')})</div>
                     <div style="margin-top:10px; background:#f5f3ff; border:1px solid #ddd6fe; padding:8px 10px; border-radius:8px; color:#5b21b6;">
                         ✉️ <b>Отворен е Gmail прозорец с готова бланка за изпращане.</b> Записът е вписан в дневника със статус <b>„Поръчано“</b>.
                     </div>
@@ -1659,7 +1699,7 @@ window.executeBatchMonthlyMaterialOrders = async function() {
                     title: '🎉 Поръчката е записана & Gmail е отворен!',
                     html: `
                         Успешно записани <b>${itemsToOrder.length} позиции</b> със статус <b>„Поръчано“</b>.<br><br>
-                        ✉️ Отворен е Gmail с готова заредена бланка за <b>${escapeHtml(g.supplier)}</b> (${escapeHtml(g.email || 'без имейл')}).
+                        ✉️ Отворен е Gmail с готова заредена бланка за <b>${escapeMatHtml(g.supplier)}</b> (${escapeMatHtml(g.email || 'без имейл')}).
                     `,
                     confirmButtonText: 'Отлично',
                     confirmButtonColor: '#7c3aed'
@@ -1676,10 +1716,10 @@ window.executeBatchMonthlyMaterialOrders = async function() {
                     return `
                         <div style="display:flex; justify-content:space-between; align-items:center; background:#f5f3ff; border:1px solid #ddd6fe; padding:8px 12px; border-radius:8px; margin-bottom:8px;">
                             <div style="text-align:left;">
-                                <b style="color:#5b21b6;">${escapeHtml(grp.supplier)}</b>
-                                <div style="font-size:0.8em; color:#6d28d9;">${grp.items.length} позиции ${grp.email ? `• ${escapeHtml(grp.email)}` : '• (няма имейл)'}</div>
+                                <b style="color:#5b21b6;">${escapeMatHtml(grp.supplier)}</b>
+                                <div style="font-size:0.8em; color:#6d28d9;">${grp.items.length} позиции ${grp.email ? `• ${escapeMatHtml(grp.email)}` : '• (няма имейл)'}</div>
                             </div>
-                            <button type="button" data-url="${escapeHtml(url)}" onclick="window.open(this.dataset.url, 'GmailOrder_' + Date.now() + '_' + Math.floor(Math.random()*1000), 'width=820,height=620,left=200,top=80,scrollbars=yes')" style="background:#7c3aed; color:white; border:none; padding:6px 12px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
+                            <button type="button" data-url="${escapeMatHtml(url)}" onclick="window.open(this.dataset.url, 'GmailOrder_' + Date.now() + '_' + Math.floor(Math.random()*1000), 'width=820,height=620,left=200,top=80,scrollbars=yes')" style="background:#7c3aed; color:white; border:none; padding:6px 12px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
                                 ✉️ Отвори Gmail
                             </button>
                         </div>

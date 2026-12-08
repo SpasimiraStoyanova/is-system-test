@@ -559,12 +559,15 @@ window.recomputeWorkerCalculations = function (workerIdx) {
 // ==============================================================================
 // 3. Събиране на данни за месеца
 // ==============================================================================
-async function fetchAndBuildSalaryCalculations(year, monthIdx) {
+async function fetchAndBuildSalaryCalculations(year, monthIdx, monthMetaOverride = null) {
     const monthName = MONTH_NAMES_BG[monthIdx];
 
     // Разширяваме +/- 1 ден в UTC заявката заради локалната часова зона (+02/+03), после филтрираме точно по локален месец/година
     const qFrom = new Date(Date.UTC(year, monthIdx, 0, 0, 0, 0)).toISOString();
     const qTo = new Date(Date.UTC(year, monthIdx + 1, 2, 23, 59, 59, 999)).toISOString();
+    const monthStartIso = toLocalIsoDate(new Date(year, monthIdx, 1));
+    const monthEndIso = toLocalIsoDate(new Date(year, monthIdx + 1, 0));
+    const auditCreatedTo = new Date(Date.UTC(year, monthIdx + 1, 15, 23, 59, 59, 999)).toISOString();
 
     const fetchAllSalaryRows = async (table, selectCols, extraFilter = null, orderBy = null) => {
         if (typeof window.fetchAllAdminRows === 'function') {
@@ -588,10 +591,10 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx) {
     };
 
     const [persRes, checkRes, auditsRes, workers3sRes, otchetiRes, savedLogsRes] = await Promise.all([
-        client.from('personal').select('*').eq('Статус', 'Активен'),
+        fetchAllSalaryRows('personal', '*', q => q.eq('Статус', 'Активен')),
         fetchAllSalaryRows('chekiraniya', '*', q => q.gte('Време', qFrom).lte('Време', qTo), { column: 'Време', ascending: true }),
-        fetchAllSalaryRows('audit_3s_logs', '*', q => q.gte('created_at', qFrom).lte('created_at', qTo), { column: 'created_at', ascending: false }),
-        client.from('audit_3s_workers').select('*').eq('is_active', true),
+        fetchAllSalaryRows('audit_3s_logs', '*', q => q.or(`and(created_at.gte.${qFrom},created_at.lte.${auditCreatedTo}),and(audit_date.gte.${monthStartIso},audit_date.lte.${monthEndIso})`), { column: 'created_at', ascending: false }),
+        fetchAllSalaryRows('audit_3s_workers', '*', q => q.eq('is_active', true)),
         fetchAllSalaryRows('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"', q => q.gte('Дата', qFrom).lte('Дата', qTo), { column: 'Дата', ascending: true }),
         client.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year).then(r => r).catch(() => ({ data: [] }))
     ]);
@@ -680,14 +683,15 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx) {
         });
     }
 
-    const nominalDays = (savedMonthConfig && savedMonthConfig.nominalDays)
-        ? Number(savedMonthConfig.nominalDays)
+    const activeMonthConfig = monthMetaOverride || savedMonthConfig;
+    const nominalDays = (activeMonthConfig && activeMonthConfig.nominalDays)
+        ? Number(activeMonthConfig.nominalDays)
         : BONUS_CONSTANTS.DEFAULT_NOMINAL_DAYS;
-    const manualOffDates = (savedMonthConfig && Array.isArray(savedMonthConfig.manualCollectiveOffDates))
-        ? savedMonthConfig.manualCollectiveOffDates
+    const manualOffDates = (activeMonthConfig && Array.isArray(activeMonthConfig.manualCollectiveOffDates))
+        ? activeMonthConfig.manualCollectiveOffDates
         : null;
-    const ignoredDetectedOffDates = (savedMonthConfig && Array.isArray(savedMonthConfig.ignoredDetectedOffDates))
-        ? savedMonthConfig.ignoredDetectedOffDates
+    const ignoredDetectedOffDates = (activeMonthConfig && Array.isArray(activeMonthConfig.ignoredDetectedOffDates))
+        ? activeMonthConfig.ignoredDetectedOffDates
         : [];
 
     const effectiveOffSet = new Set(
@@ -696,8 +700,8 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx) {
             : detectedCollectiveOffDates.filter(d => !ignoredDetectedOffDates.includes(d))
     );
 
-    const manualBaseOverride = (savedMonthConfig && savedMonthConfig.manualBaseDaysOverride !== undefined)
-        ? savedMonthConfig.manualBaseDaysOverride
+    const manualBaseOverride = (activeMonthConfig && activeMonthConfig.manualBaseDaysOverride !== undefined)
+        ? activeMonthConfig.manualBaseDaysOverride
         : null;
 
     const autoEffectiveBaseDays = Math.max(1, nominalDays - effectiveOffSet.size);
@@ -1034,7 +1038,7 @@ window.computeWorkerBonusSummary = async function (workerEmail) {
     return { calc, monthMeta: built.monthMeta, monthStatus: built.monthStatus };
 };
 
-window.calculateMonthlySalaries = async function () {
+window.calculateMonthlySalaries = async function (preserveMonthMeta = false) {
     if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) return;
     const container = document.getElementById('salariesContainer');
     if (container && salaryCalculations.length === 0) {
@@ -1044,7 +1048,8 @@ window.calculateMonthlySalaries = async function () {
     isCalculatingSalaries = true;
 
     try {
-        const built = await fetchAndBuildSalaryCalculations(currentSalaryYear, currentSalaryMonthIndex);
+        const metaOverride = preserveMonthMeta ? { ...salaryMonthMeta } : null;
+        const built = await fetchAndBuildSalaryCalculations(currentSalaryYear, currentSalaryMonthIndex, metaOverride);
         salaryMonthMeta = built.monthMeta;
         currentSalaryMonthStatus = built.monthStatus;
         salaryCalculations = built.results;
@@ -1351,7 +1356,7 @@ window.openMonthCalendarSettingsModal = function () {
             salaryMonthMeta.ignoredDetectedOffDates = ignored;
             salaryMonthMeta.manualBaseDaysOverride = null;
             salaryMonthMeta.effectiveBaseDays = Math.max(1, nom - checkedOff.length);
-            calculateMonthlySalaries();
+            calculateMonthlySalaries(true);
         }
     });
 };
@@ -1364,15 +1369,31 @@ window.showDisciplineModal = function (idx) {
     if (!calc) return;
     const isViewer = typeof window.isViewerMode === 'function' && window.isViewerMode();
 
-    const latesRows = (calc.lates || []).map((l, i) => `
+    const lateRule = getActiveRuleParam('LATE_ARRIVAL', { threshold: BONUS_CONSTANTS.LATE_TOLERANCE, penalty: BONUS_CONSTANTS.LATE_DEDUCTION });
+    const missingRule = getActiveRuleParam('MISSING_REPORT', { threshold: BONUS_CONSTANTS.MISSING_REPORT_TOLERANCE, penalty: BONUS_CONSTANTS.MISSING_REPORT_DEDUCTION });
+    const wrongRule = getActiveRuleParam('WRONG_REPORT_ERR', { threshold: 0, penalty: BONUS_CONSTANTS.WRONG_REPORT_DEDUCTION });
+    const scrapRule = getActiveRuleParam('OPERATOR_SCRAP', { threshold: 0, penalty: BONUS_CONSTANTS.SCRAP_DEDUCTION });
+    const adminRule = getActiveRuleParam('ADMIN_VIOLATION', { threshold: 0, penalty: BONUS_CONSTANTS.ADMIN_VIOLATION_DEDUCTION });
+    const locRule = getActiveRuleParam('LOCATION_CHECKIN', { threshold: BONUS_CONSTANTS.LOCATION_VIOLATION_TOLERANCE, penalty: BONUS_CONSTANTS.LOCATION_VIOLATION_DEDUCTION });
+
+    let unexcusedLateOrdinal = 0;
+    const latesRows = (calc.lates || []).map((l, i) => {
+        if (!l.isExcused) unexcusedLateOrdinal++;
+        const lateStatusHtml = l.isExcused
+            ? `🕊️ Оправдано (${salEsc(l.excuseNote)})`
+            : (!lateRule.is_active
+                ? '⚪ Правило неактивно (0 т.)'
+                : (unexcusedLateOrdinal <= lateRule.threshold ? '🟢 В толеранс (0 т.)' : `🔴 Над толеранс (-${lateRule.penalty} т.)`));
+        return `
         <tr style="border-bottom:1px solid #f1f5f9; background:${l.isExcused ? '#f0fdf4' : 'transparent'};">
             <td style="padding:6px 8px;"><b>${l.dateStr}</b> (${l.timeStr} ч., +${l.minutesLate} мин)</td>
-            <td style="padding:6px 8px;">${l.isExcused ? `🕊️ Оправдано (${salEsc(l.excuseNote)})` : (i < BONUS_CONSTANTS.LATE_TOLERANCE ? '🟢 В толеранс (0 т.)' : '🔴 Над толеранс (-10 т.)')}</td>
+            <td style="padding:6px 8px;">${lateStatusHtml}</td>
             <td style="padding:6px 8px; text-align:right;">
                 ${isViewer ? '' : `<button type="button" onclick="toggleDiscLateExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${l.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${l.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
             </td>
         </tr>
-    `).join('');
+    `;
+    }).join('');
 
     const missingRows = (calc.missingReports || []).map((m, i) => `
         <tr style="border-bottom:1px solid #f1f5f9; background:${m.isExcused ? '#f0fdf4' : 'transparent'};">
@@ -1384,32 +1405,44 @@ window.showDisciplineModal = function (idx) {
         </tr>
     `).join('');
 
+    const scrapPenaltyVal = scrapRule.is_active ? scrapRule.penalty : 0;
     const scrapOtchetRows = (calc.otchetiScraps || []).map((s, i) => `
         <tr style="border-bottom:1px solid #f1f5f9; background:${s.isOperatorFault ? '#fef2f2' : 'transparent'};">
             <td style="padding:6px 8px;"><b>${s.dateStr}</b> • ${salEsc(s.partCode)} (${salEsc(s.opName)}, ${s.qty} бр.)</td>
             <td style="padding:6px 8px;">
                 <label style="display:inline-flex; align-items:center; gap:6px; font-weight:700; cursor:pointer; color:${s.isOperatorFault ? '#dc2626' : '#475569'};">
                     <input type="checkbox" ${s.isOperatorFault ? 'checked' : ''} ${isViewer ? 'disabled' : ''} onchange="toggleOtchetScrapFault(${idx}, ${i}, this.checked)">
-                    По вина на оператора (-15 т.)
+                    По вина на оператора (-${scrapPenaltyVal} т.)
                 </label>
             </td>
         </tr>
     `).join('');
 
-    const locViolationRows = (calc.locationViolations || []).map((v, i) => `
+    let unexcusedLocOrdinal = 0;
+    const locViolationRows = (calc.locationViolations || []).map((v, i) => {
+        if (!v.isExcused) unexcusedLocOrdinal++;
+        const locStatusHtml = v.isExcused
+            ? `🕊️ Оправдано (${salEsc(v.excuseNote)})`
+            : (!locRule.is_active
+                ? '⚪ Правило неактивно (0 т.)'
+                : (unexcusedLocOrdinal <= locRule.threshold ? '🟢 В толеранс (0 т.)' : `🔴 Нарушение (-${locRule.penalty} т.${locRule.threshold === 0 ? ', без тол.' : ''})`));
+        return `
         <tr style="border-bottom:1px solid #f1f5f9; background:${v.isExcused ? '#f0fdf4' : '#fef2f2'};">
             <td style="padding:6px 8px;"><b>${v.dateStr}</b> (${v.timeStr} ч.) • ${salEsc(v.typeLabel || 'Извън обекта / Без GPS')}${v.reason ? `<div style="font-size:0.84em; color:#64748b;">${salEsc(v.reason)}</div>` : ''}</td>
-            <td style="padding:6px 8px;">${v.isExcused ? `🕊️ Оправдано (${salEsc(v.excuseNote)})` : '🔴 Нарушение (-15 т., без тол.)'}</td>
+            <td style="padding:6px 8px;">${locStatusHtml}</td>
             <td style="padding:6px 8px; text-align:right;">
                 ${isViewer ? '' : `<button type="button" onclick="toggleDiscLocationExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${v.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${v.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
             </td>
         </tr>
-    `).join('');
+    `;
+    }).join('');
 
+    const adminPenaltyVal = adminRule.is_active ? adminRule.penalty : 0;
+    const wrongPenaltyVal = wrongRule.is_active ? wrongRule.penalty : 0;
     const audit3sViolationRows = (calc.audit3sViolations || []).map((v, i) => `
         <tr style="border-bottom:1px solid #f1f5f9; background:${v.isExcused ? '#f0fdf4' : '#fef2f2'};">
             <td style="padding:6px 8px;"><b>${salEsc(v.dateStr || '')}</b> • 🚫 ${salEsc(v.note || '')}</td>
-            <td style="padding:6px 8px;">${v.isExcused ? '🕊️ Оправдано (0 т.)' : '🔴 Нарушение (-15 т.)'}</td>
+            <td style="padding:6px 8px;">${v.isExcused ? '🕊️ Оправдано (0 т.)' : `🔴 Нарушение (-${adminPenaltyVal} т.)`}</td>
             <td style="padding:6px 8px; text-align:right;">
                 ${isViewer ? '' : `<button type="button" onclick="toggle3sViolationExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${v.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${v.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
             </td>
@@ -1417,9 +1450,9 @@ window.showDisciplineModal = function (idx) {
     `).join('');
 
     const customEvents = [
-        ...(calc.wrongReports || []).map((e, i) => ({ ...e, kind: 'wrong', idx: i, label: '📝 Грешен отчет (-5 т.)' })),
-        ...(calc.manualScrapEvents || []).map((e, i) => ({ ...e, kind: 'scrap', idx: i, label: '🗑️ Акт за брак ОТК (-15 т.)' })),
-        ...(calc.adminViolations || []).map((e, i) => ({ ...e, kind: 'admin', idx: i, label: '🚫 Адм. нарушение (-15 т.)' }))
+        ...(calc.wrongReports || []).map((e, i) => ({ ...e, kind: 'wrong', idx: i, label: `📝 Грешен отчет (-${wrongPenaltyVal} т.)` })),
+        ...(calc.manualScrapEvents || []).map((e, i) => ({ ...e, kind: 'scrap', idx: i, label: `🗑️ Акт за брак ОТК (-${scrapPenaltyVal} т.)` })),
+        ...(calc.adminViolations || []).map((e, i) => ({ ...e, kind: 'admin', idx: i, label: `🚫 Адм. нарушение (-${adminPenaltyVal} т.)` }))
     ];
 
     const customRows = customEvents.map(ev => `
@@ -1444,15 +1477,15 @@ window.showDisciplineModal = function (idx) {
                     </div>
                     <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#b91c1c; font-weight:700;">⏱️ Закъснения</div>
-                        <div style="font-weight:900; color:#dc2626;">${calc.unexcusedLateCount} (тол. 3) ➔ -${calc.latePointsDeducted} т.</div>
+                        <div style="font-weight:900; color:#dc2626;">${calc.unexcusedLateCount} (тол. ${lateRule.threshold}${lateRule.is_active ? '' : ', неакт.'}) ➔ -${calc.latePointsDeducted} т.</div>
                     </div>
                     <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#c2410c; font-weight:700;">📝 Без отчет</div>
-                        <div style="font-weight:900; color:#ea580c;">${calc.unexcusedMissingCount} (тол. 2) ➔ -${calc.missingPointsDeducted} т.</div>
+                        <div style="font-weight:900; color:#ea580c;">${calc.unexcusedMissingCount} (тол. ${missingRule.threshold}${missingRule.is_active ? '' : ', неакт.'}) ➔ -${calc.missingPointsDeducted} т.</div>
                     </div>
                     <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#991b1b; font-weight:700;">📍 Извън обекта / Без GPS</div>
-                        <div style="font-weight:900; color:#b91c1c;">${calc.unexcusedLocationCount} (тол. 0) ➔ -${calc.locationPointsDeducted} т.</div>
+                        <div style="font-weight:900; color:#b91c1c;">${calc.unexcusedLocationCount} (тол. ${locRule.threshold}${locRule.is_active ? '' : ', неакт.'}) ➔ -${calc.locationPointsDeducted} т.</div>
                     </div>
                     <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px;">
                         <div style="font-size:0.75em; color:#991b1b; font-weight:700;">🗑️ Брак / Грешки / Адм.</div>
@@ -1465,9 +1498,9 @@ window.showDisciplineModal = function (idx) {
                     <div style="font-weight:800; color:#1e293b; margin-bottom:6px;">➕ Регистрирай отклонение (без толеранс):</div>
                     <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                         <select id="discNewType" style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-weight:700;">
-                            <option value="wrong">📝 Грешно въведен отчет (-5 т.)</option>
-                            <option value="scrap">🗑️ Брак по вина / Акт ОТК (-15 т.)</option>
-                            <option value="admin">🚫 Адм. нарушение (-15 т.)</option>
+                            <option value="wrong">📝 Грешно въведен отчет (-${wrongPenaltyVal} т.)</option>
+                            <option value="scrap">🗑️ Брак по вина / Акт ОТК (-${scrapPenaltyVal} т.)</option>
+                            <option value="admin">🚫 Адм. нарушение (-${adminPenaltyVal} т.)</option>
                         </select>
                         <input id="discNewDate" type="date" value="${toLocalIsoDate(new Date())}" style="padding:5px 8px; border:1px solid #cbd5e1; border-radius:6px;">
                         <input id="discNewNote" type="text" placeholder="Причина / Акт №..." style="flex:1; min-width:160px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;">
@@ -2245,6 +2278,9 @@ window.openWorkerPositionLevelModal = function (idx) {
             } else {
                 updErr = errWithLvl;
             }
+            if (!updErr && typeof window.invalidateAdminCache === 'function') {
+                window.invalidateAdminCache('personal');
+            }
         }
         recomputeWorkerCalculations(idx);
         if (updErr) {
@@ -2271,7 +2307,25 @@ window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова'
             effectiveBaseDays: salaryMonthMeta.effectiveBaseDays
         };
 
-        const rowsToSave = salaryCalculations.map(c => {
+        const skippedNoEmail = [];
+        const seenWorkerEmails = new Set();
+        const validCalcs = salaryCalculations.filter(c => {
+            const em = String(c.workerEmail || '').trim().toLowerCase();
+            if (!em) {
+                skippedNoEmail.push(c.workerName || 'Без име');
+                return false;
+            }
+            if (seenWorkerEmails.has(em)) return false;
+            seenWorkerEmails.add(em);
+            return true;
+        });
+
+        if (validCalcs.length === 0) {
+            Swal.fire('Внимание', 'Няма служители с въведен имейл за запис във ведомостта.', 'warning');
+            return;
+        }
+
+        const rowsToSave = validCalcs.map(c => {
             const scrapFaultMap = {};
             (c.otchetiScraps || []).forEach(s => {
                 if (s.isOperatorFault) {
@@ -2360,11 +2414,13 @@ window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова'
         renderSalariesLayout();
 
         Swal.fire({
-            icon: 'success',
+            icon: skippedNoEmail.length > 0 ? 'info' : 'success',
             title: targetStatus === 'Одобрено' ? 'Фишовете са публикувани!' : 'Черновата е запазена!',
-            text: `Данните за ${monthName} ${currentSalaryYear} г. са записани успешно.`,
-            timer: 1800,
-            showConfirmButton: false
+            text: skippedNoEmail.length > 0
+                ? `Данните за ${monthName} ${currentSalaryYear} г. са записани (${rowsToSave.length} служители). Пропуснати без имейл: ${skippedNoEmail.join(', ')}.`
+                : `Данните за ${monthName} ${currentSalaryYear} г. са записани успешно.`,
+            timer: skippedNoEmail.length > 0 ? 3500 : 1800,
+            showConfirmButton: skippedNoEmail.length > 0
         });
     } catch (e) {
         Swal.fire('Грешка при запис', e.message, 'error');

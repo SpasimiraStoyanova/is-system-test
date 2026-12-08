@@ -52,11 +52,14 @@ CREATE TABLE IF NOT EXISTS public.tooling_inventory (
     quantity NUMERIC DEFAULT 0,     -- Текуща наличност в склада
     min_quantity NUMERIC DEFAULT 0, -- Критичен буфер (за сигнализация за поръчка)
     unit TEXT DEFAULT 'бр.',
+    pack_size TEXT DEFAULT '10',
     supplier TEXT,                  -- Доставчик / Партньор
     order_status TEXT DEFAULT 'Налично', -- 'Налично', 'Критично (за поръчка)', 'Поръчано', 'Чака доставка'
     notes TEXT,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
+
+ALTER TABLE public.tooling_inventory ADD COLUMN IF NOT EXISTS pack_size TEXT DEFAULT '10';
 
 -- 4. Таблица: Заявки за Инструменти & Пластини (tooling_requests)
 -- (Сигнали от Терминала на работника към Админ панела при свършване)
@@ -204,4 +207,6 @@ GRANT ALL ON public.factory_tool_calibrations TO anon, authenticated;
 GRANT ALL ON public.equipment_protocols TO anon, authenticated;
 GRANT ALL ON public.location_ping_requests TO anon, authenticated;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
+NOTIFY pgrst, 'reload schema';
 

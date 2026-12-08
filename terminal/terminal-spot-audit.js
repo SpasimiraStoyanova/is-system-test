@@ -569,12 +569,30 @@ async function submitSpotAuditResponse(auditId, expectedQty, reportedQty) {
             updatePayload.notes = JSON.stringify(auditNotes);
         }
 
-        const { error } = await client
+        const { data: updatedRows, error } = await client
             .from('spot_audits')
             .update(updatePayload)
-            .eq('id', auditId);
+            .eq('id', auditId)
+            .eq('status', 'PENDING')
+            .select();
 
         if (error) throw error;
+
+        if (!updatedRows || updatedRows.length === 0) {
+            window.pendingBlockingSpotAudit = null;
+            if (window._draftSpotAuditInputs) delete window._draftSpotAuditInputs[auditId];
+            const card = document.getElementById('spot_card_' + auditId);
+            if (card) card.remove();
+            await Swal.fire({
+                icon: 'info',
+                title: 'Ревизията вече е отчетена',
+                text: 'Тази проверка вече е попълнена от друг оператор или администратор.',
+                timer: 2500,
+                showConfirmButton: false
+            });
+            await checkPendingSpotAudits();
+            return;
+        }
 
         // Автоматична обработка при ревизия за дефицит
         if (isAutoDeficit) {
@@ -688,17 +706,52 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
             .ilike('part_name', escapeSpotIlike(partName))
             .eq('status', 'Чакаща')
             .order('created_at', { ascending: false })
-            .limit(20);
+            .limit(40);
 
-        const existingReqs = (pendingList || []).filter(r => {
-            try {
-                const n = JSON.parse(r.notes || '{}');
-                return n.type === 'discrepancy' && (n.phase === 'spot_audit_pending' || !n.phase);
-            } catch (e) { return false; }
-        });
-        const fallbackDiscReqs = existingReqs.length > 0 ? existingReqs : (pendingList || []).filter(r => {
-            try { return JSON.parse(r.notes || '{}').type === 'discrepancy'; } catch (e) { return false; }
-        });
+        const normCtx = v => String(v || '').trim().toLowerCase();
+        const auditTargetPart = String(auditNotes.audit_target_part || (audit && audit.part_code) || '').trim();
+        const auditTargetPartNorm = normCtx(auditTargetPart);
+        const upstreamOpNumStr = (upstreamOpNum !== undefined && upstreamOpNum !== null && String(upstreamOpNum).trim() !== '') ? String(upstreamOpNum).trim() : '';
+        const upstreamMachNorm = normCtx(upstreamMachine);
+        const reportedOpNumStr = (reportedOpNum !== undefined && reportedOpNum !== null && String(reportedOpNum).trim() !== '') ? String(reportedOpNum).trim() : '';
+
+        const parsedDiscReqs = (pendingList || []).map(r => {
+            let n = {};
+            try { n = JSON.parse(r.notes || '{}'); } catch (e) { n = {}; }
+            return { row: r, notes: n };
+        }).filter(({ notes: n }) =>
+            n.type === 'discrepancy' &&
+            n.phase !== 'waiting_sibling_branches' &&
+            n.branch_role !== 'parent_barrier'
+        );
+
+        const scoreReqMatch = ({ row: r, notes: n }) => {
+            let score = 0;
+            if (n.phase === 'spot_audit_pending' || !n.phase) score += 100;
+            const reqTargetPart = normCtx(r.target_part || n.target_part);
+            if (auditTargetPartNorm && reqTargetPart) {
+                if (reqTargetPart === auditTargetPartNorm) score += 50;
+                else return -1; // Different target_part in a parallel branch must never match
+            }
+            const reqUpOp = String(n.upstream_op_num !== undefined && n.upstream_op_num !== null ? n.upstream_op_num : (r.target_op_num || '')).trim();
+            if (upstreamOpNumStr && reqUpOp) {
+                if (reqUpOp === upstreamOpNumStr) score += 20;
+                else score -= 5;
+            }
+            const reqUpMach = normCtx(n.upstream_machine || r.target_machine);
+            if (upstreamMachNorm && reqUpMach && reqUpMach === upstreamMachNorm) score += 10;
+            const reqRepOp = String(n.reported_by_op_num !== undefined && n.reported_by_op_num !== null ? n.reported_by_op_num : '').trim();
+            if (reportedOpNumStr && reqRepOp && reqRepOp === reportedOpNumStr) score += 5;
+            return score;
+        };
+
+        const rankedDiscReqs = parsedDiscReqs
+            .map(item => ({ row: item.row, score: scoreReqMatch(item) }))
+            .filter(item => item.score >= 0)
+            .sort((a, b) => b.score - a.score)
+            .map(item => item.row);
+
+        const fallbackDiscReqs = rankedDiscReqs;
 
         if (evaluation.hasTransit) {
             // СЛУЧАЙ А: Физически липсват бройки пред предходната операция с буфер (пълен или частичен транзит!)

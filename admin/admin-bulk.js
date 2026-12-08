@@ -112,41 +112,72 @@
 
         try {
             const todayStr = formatBulkLocalYmd();
+            const escapeLikePattern = (str) => String(str || '').replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+            let acceptedCount = 0;
+            let skippedCount = 0;
 
             for (const order of toAccept) {
                 const orderId = order.id;
-                const itemCode = order['Материал'];
+                const itemCode = String(order['Материал'] || '').trim();
                 const qty = parseFloat(order['Количество']) || 0;
+                const origStatus = order['Статус'] ?? 'Поръчано';
+                const origAcceptDate = order['Дата на приемане'] ?? null;
 
-                // 1. Обновяваме наличността в склад материали преди да маркираме поръчката като Прието
+                // 1. Атомарно маркираме поръчката като Прието само ако все още не е Прието
+                let updOrderQuery = client.from('porachki_materiali')
+                    .update({ 'Статус': 'Прието', 'Дата на приемане': todayStr })
+                    .eq('id', orderId);
+                if (order['Статус'] === null || order['Статус'] === undefined) {
+                    updOrderQuery = updOrderQuery.is('Статус', null);
+                } else {
+                    updOrderQuery = updOrderQuery.neq('Статус', 'Прието');
+                }
+                const { data: updOrderRows, error: updOrderErr } = await updOrderQuery.select();
+                if (updOrderErr) throw updOrderErr;
+                if (!updOrderRows || updOrderRows.length === 0) {
+                    skippedCount++;
+                    continue;
+                }
+
+                // 2. Обновяваме наличността в склад материали (с rollback при грешка)
                 if (itemCode && qty > 0) {
-                    const { data: skData, error: skErr } = await client.from('sklad')
-                        .select('Доставено, Остатък')
-                        .eq('ID Детайл', itemCode);
-                    if (skErr) throw skErr;
+                    try {
+                        const { data: skData, error: skErr } = await client.from('sklad')
+                            .select('*')
+                            .ilike('ID Детайл', escapeLikePattern(itemCode));
+                        if (skErr) throw skErr;
 
-                    if (skData && skData.length > 0) {
-                        let currentDostaveno = parseFloat(skData[0]['Доставено']) || 0;
-                        let currentOstatuk = parseFloat(skData[0]['Остатък']) || 0;
-                        const { error: updSkErr } = await client.from('sklad').update({
-                            'Доставено': currentDostaveno + qty,
-                            'Остатък': currentOstatuk + qty
-                        }).eq('ID Детайл', itemCode);
-                        if (updSkErr) throw updSkErr;
+                        if (skData && skData.length > 0) {
+                            const matchedRow = skData.find(s => String(s['ID Детайл'] || '').trim() === itemCode) || skData[0];
+                            const matchedKey = matchedRow['ID Детайл'];
+                            const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
+                            const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
+                            const { error: updSkErr } = await client.from('sklad').update({
+                                'Доставено': currentDostaveno + qty,
+                                'Остатък': currentOstatuk + qty
+                            }).eq('ID Детайл', matchedKey);
+                            if (updSkErr) throw updSkErr;
+                        }
+                    } catch (skladUpdateErr) {
+                        await client.from('porachki_materiali')
+                            .update({ 'Статус': origStatus, 'Дата на приемане': origAcceptDate })
+                            .eq('id', orderId);
+                        throw skladUpdateErr;
                     }
                 }
 
-                // 2. Обновяваме статуса на поръчката
-                const { error: updOrderErr } = await client.from('porachki_materiali')
-                    .update({ 'Статус': 'Прието', 'Дата на приемане': todayStr })
-                    .eq('id', orderId);
-                if (updOrderErr) throw updOrderErr;
+                acceptedCount++;
             }
 
             if (window.invalidateAdminCache) window.invalidateAdminCache();
             selectedIndices.clear();
             if (typeof updateMassActionBar === 'function') updateMassActionBar();
-            Swal.fire({ icon: 'success', title: `Успешно заприходени ${toAccept.length} поръчки!`, timer: 1500, showConfirmButton: false });
+            if (acceptedCount === 0 && skippedCount > 0) {
+                Swal.fire('Информация', 'Избраните поръчки вече са били приети от друг потребител.', 'info');
+            } else {
+                const skipNote = skippedCount > 0 ? ` (${skippedCount} вече приети бяха пропуснати)` : '';
+                Swal.fire({ icon: 'success', title: `Успешно заприходени ${acceptedCount} поръчки!${skipNote}`, timer: 1500, showConfirmButton: false });
+            }
             if (typeof loadCurrentTableData === 'function') loadCurrentTableData(true);
         } catch (err) {
             Swal.fire('Грешка при заприходяване', err.message, 'error');

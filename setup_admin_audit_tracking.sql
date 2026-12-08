@@ -36,7 +36,7 @@ CREATE OR REPLACE FUNCTION public.resolve_current_actor_info(
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_jwt jsonb;
@@ -84,7 +84,7 @@ CREATE OR REPLACE FUNCTION public.audit_log_trigger()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_actor_name text;
@@ -134,7 +134,17 @@ BEGIN
         'factory_rooms',
         'salary_bonus_rules',
         'salary_monthly_logs',
-        'audit_3s_auditors'
+        'audit_3s_auditors',
+        'otcheti',
+        'probi',
+        'probi_components',
+        'probi_inventory',
+        'tooling_requests',
+        'factory_tool_calibrations',
+        'equipment_protocols',
+        'spot_audits',
+        'task_reminders',
+        'material_requests'
     ])
     LOOP
         IF EXISTS (
@@ -147,6 +157,9 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.resolve_current_actor_info() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.audit_log_trigger() FROM PUBLIC, anon, authenticated;
 
 NOTIFY pgrst, 'reload schema';
 

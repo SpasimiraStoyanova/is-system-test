@@ -656,6 +656,7 @@
           await loadPreviousAuditRecommendation();
           document.getElementById('notesPhotoCard').style.display = 'block';
           document.getElementById('stickyFooter').style.display = 'flex';
+          checkFormValidity();
           return;
         }
       }
@@ -731,12 +732,13 @@
           }
 
           try {
+            const escapeIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
             const escapePostgrestVal = (v) => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
             let query = client.from('personal').select('Име, Имейл, password');
             if (candidateAuditor.email && candidateAuditor.email.trim()) {
-              query = query.or(`Имейл.eq.${escapePostgrestVal(candidateAuditor.email.trim())},Име.eq.${escapePostgrestVal(candidateAuditor.auditor_name.trim())}`);
+              query = query.or(`Имейл.ilike.${escapePostgrestVal(escapeIlike(candidateAuditor.email))},Име.ilike.${escapePostgrestVal(escapeIlike(candidateAuditor.auditor_name))}`);
             } else {
-              query = query.eq('Име', candidateAuditor.auditor_name.trim());
+              query = query.ilike('Име', escapeIlike(candidateAuditor.auditor_name));
             }
 
             const { data, error } = await query.limit(1);
@@ -1485,6 +1487,28 @@
             photoUrl = pubData.publicUrl;
           } else {
             console.warn("Предупреждение при качване на снимка:", uploadError);
+            const proceedWithoutPhoto = await Swal.fire({
+              icon: 'warning',
+              title: 'Снимката не беше качена!',
+              html: `Възникна грешка при качване на снимката:<br><small style="color:#fca5a5;">${escapeHtml(uploadError.message || 'Неизвестна грешка')}</small><br><br>Желаете ли да запишете одита <b>без снимка</b>?`,
+              showCancelButton: true,
+              confirmButtonText: '💾 Запиши без снимка',
+              cancelButtonText: 'Отказ (опитай пак)',
+              confirmButtonColor: '#f59e0b',
+              cancelButtonColor: '#64748b',
+              background: '#1e293b',
+              color: '#f8fafc',
+              allowOutsideClick: false
+            });
+            if (!proceedWithoutPhoto.isConfirmed) {
+              return;
+            }
+            Swal.fire({
+              title: 'Запис на 3S одит...',
+              html: 'Моля, изчакайте качването на данните.',
+              allowOutsideClick: false,
+              didOpen: () => Swal.showLoading()
+            });
           }
         }
 

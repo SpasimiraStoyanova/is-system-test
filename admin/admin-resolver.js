@@ -3,6 +3,7 @@ let cachedBom = null;
 let cachedRoutes = null;
 let cachedSklad = null;
 let cachedInventory = null;
+let cachedInventoryFetchedAt = 0;
 let cachedNomenklatura = null;
 
 let resolverHistory = []; // [ { code: '...', multiplier: 1 } ]
@@ -71,6 +72,7 @@ async function ensureResolverData(forceReload = false) {
         cachedRoutes = routesData || [];
         cachedSklad = skladData || [];
         cachedInventory = invData || [];
+        cachedInventoryFetchedAt = Date.now();
         cachedNomenklatura = nomData || [];
     }
 }
@@ -153,7 +155,13 @@ function reloadResolverData() {
     cachedRoutes = null;
     cachedSklad = null;
     cachedInventory = null;
+    cachedInventoryFetchedAt = 0;
     cachedNomenklatura = null;
+    if (typeof window.invalidateAdminCache === 'function') {
+        window.invalidateAdminCache('sklad_inventory');
+    } else if (typeof adminTabCache !== 'undefined' && adminTabCache) {
+        delete adminTabCache['sklad_inventory'];
+    }
     openResolverTree(currentPartCode, true);
 }
 
@@ -247,8 +255,9 @@ function buildResolverMaps() {
         indexInv(code, itemEntry);
     });
 
-    // 2. Enrich/override from adminTabCache['sklad_inventory'] if available
-    if (typeof adminTabCache !== 'undefined' && adminTabCache && adminTabCache['sklad_inventory'] && adminTabCache['sklad_inventory'].length > 0) {
+    // 2. Enrich/override from adminTabCache['sklad_inventory'] ONLY if it is fresher than cachedInventory
+    const skladInvCacheTs = (typeof adminCacheTimestamps !== 'undefined' && adminCacheTimestamps) ? (adminCacheTimestamps['sklad_inventory'] || 0) : 0;
+    if (typeof adminTabCache !== 'undefined' && adminTabCache && adminTabCache['sklad_inventory'] && adminTabCache['sklad_inventory'].length > 0 && skladInvCacheTs >= cachedInventoryFetchedAt) {
         const seenFromCache = new Set();
         adminTabCache['sklad_inventory'].forEach(item => {
             const code = String(item['ID Детайл'] || '').trim();
@@ -334,7 +343,7 @@ function resolveStockForPart(partCode, requiredQty = 1, skladMap = {}, invMap = 
     }
 
     const hasInv = !!(inv && (inv.totalStock > 0 || inv.totalFree > 0 || inv.items.length > 0));
-    const hasSklad = !!(sklad && (sklad.stock > 0 || sklad.stock === 0));
+    const hasSklad = !!(sklad && sklad.stock !== null && sklad.stock !== undefined && !isNaN(sklad.stock));
 
     let badgeHtml = '';
     let isOk = false;
@@ -377,6 +386,8 @@ function resolveStockForPart(partCode, requiredQty = 1, skladMap = {}, invMap = 
             isOk = true;
         } else if (stock > 0) {
             badgeHtml = `<span class="resolver-stock-deficit">🔴 Недостиг: <b>${stock.toLocaleString('bg-BG')} ${unit}</b> (нужни: ${requiredQty.toLocaleString('bg-BG')})</span>`;
+        } else if (stock < 0) {
+            badgeHtml = `<span class="resolver-stock-deficit">🔴 Отрицателна наличност: <b>${stock.toLocaleString('bg-BG')} ${unit}</b> (нужни: ${requiredQty.toLocaleString('bg-BG')})</span>`;
         } else {
             badgeHtml = `<span class="resolver-stock-none">⚪ 0 ${unit} (в Склад Материали)</span>`;
         }
@@ -1059,9 +1070,20 @@ function renderResolverView() {
     `;
 }
 
-function renderTreeNode(codeUpper, bomMap, routesMap, skladMap, invMap, nomMap, requiredQty) {
+function renderTreeNode(codeUpper, bomMap, routesMap, skladMap, invMap, nomMap, requiredQty, visited = new Set()) {
     const stockInfo = resolveStockForPart(codeUpper, requiredQty, skladMap, invMap, nomMap);
     let stockBadge = stockInfo ? stockInfo.badgeHtml : '';
+
+    if (visited.has(codeUpper)) {
+        return `<li>
+            <div class="tree-node">
+                <span class="tree-part">${escapeResolverHtml(codeUpper)}</span>
+                <span class="tree-qty" style="color:#dc2626;">[x${requiredQty.toLocaleString('bg-BG')}] (🔄 Циклична референция)</span>
+            </div>
+        </li>`;
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(codeUpper);
 
     let html = `<li>
         <div class="tree-node">
@@ -1084,7 +1106,7 @@ function renderTreeNode(codeUpper, bomMap, routesMap, skladMap, invMap, nomMap, 
         html += `<ul>`;
         children.forEach(c => {
             const childUpper = String(c.child).trim().toUpperCase();
-            html += renderTreeNode(childUpper, bomMap, routesMap, skladMap, invMap, nomMap, requiredQty * c.qty);
+            html += renderTreeNode(childUpper, bomMap, routesMap, skladMap, invMap, nomMap, requiredQty * c.qty, nextVisited);
         });
         html += `</ul>`;
     } else if (nomMap[codeUpper] && nomMap[codeUpper]['ID Родител']) {

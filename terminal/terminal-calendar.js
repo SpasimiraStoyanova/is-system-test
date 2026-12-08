@@ -531,27 +531,52 @@ window.completeTerminalMaintenance = async function(eventId) {
             uploadedPhotoUrl = await uploadMaintPhotoToStorage(formValues.photoBlob);
         }
 
-        // 1. Вписване в сервизния дневник (бъдещ паспорт на машината)
-        await insertMaintenanceLogSafe({
-            event_id: ev.id,
-            machine_name: ev.machine_name || 'Машина',
-            activity_type: 'Планова поддръжка',
-            title: ev.title,
-            completed_date: todayStr,
-            completed_by: formValues.completedBy,
-            source: 'terminal',
-            parts_replaced: formValues.parts || null,
-            notes: formValues.notes || 'Отчетено през таблет на машината',
-            photo_url: uploadedPhotoUrl,
-            cost: 0
-        });
-
-        // 2. Маркиране на събитието като completed
-        const { error: updErr } = await client.from('factory_events').update({
-            status: 'completed',
-            updated_at: new Date().toISOString()
-        }).eq('id', ev.id);
+        // 1. Маркиране на събитието като completed атомарно (предотвратява дублиране при двоен клик/две устройства)
+        const { data: completedRows, error: updErr } = await client
+            .from('factory_events')
+            .update({
+                status: 'completed',
+                updated_at: new Date().toISOString()
+            })
+            .eq('id', ev.id)
+            .eq('status', 'pending')
+            .select();
         if (updErr) throw updErr;
+
+        if (!completedRows || completedRows.length === 0) {
+            await checkTerminalMaintenance();
+            Swal.fire({
+                icon: 'info',
+                title: 'Вече е отчетено',
+                text: 'Тази задача за поддръжка вече е отчетена от друг оператор или администратор.',
+                confirmButtonColor: '#0891b2',
+                timer: 2500
+            });
+            return;
+        }
+
+        // 2. Вписване в сервизния дневник (бъдещ паспорт на машината)
+        try {
+            await insertMaintenanceLogSafe({
+                event_id: ev.id,
+                machine_name: ev.machine_name || 'Машина',
+                activity_type: 'Планова поддръжка',
+                title: ev.title,
+                completed_date: todayStr,
+                completed_by: formValues.completedBy,
+                source: 'terminal',
+                parts_replaced: formValues.parts || null,
+                notes: formValues.notes || 'Отчетено през таблет на машината',
+                photo_url: uploadedPhotoUrl,
+                cost: 0
+            });
+        } catch (logErr) {
+            // Опит за възстановяване на статуса при грешка в дневника
+            try {
+                await client.from('factory_events').update({ status: 'pending', updated_at: new Date().toISOString() }).eq('id', ev.id);
+            } catch (rbErr) {}
+            throw logErr;
+        }
 
         // 3. Автоматично създаване на следващ период при периодични задачи
         let nextDateStr = null;
@@ -617,36 +642,39 @@ window.openTerminalCalendarModal = async function() {
             : (localStorage.getItem('mes_machine') || '');
 
         let myMachines = [];
-        if (rawMachine && rawMachine.trim() !== '' && rawMachine !== 'ВСИЧКИ') {
-            myMachines = rawMachine.split(',').map(m => m.trim());
+        if (rawMachine && rawMachine.trim() !== '' && rawMachine.trim().toUpperCase() !== 'ВСИЧКИ') {
+            myMachines = rawMachine.split(',').map(m => m.trim()).filter(Boolean);
         }
+        const myMachinesLower = myMachines.map(m => m.toLowerCase());
 
-        // 1. Предстоящи задачи за обслужване - САМО Машини с позволено отчитане
-        let eventsQuery = client
+        // 1. Предстоящи задачи за обслужване - САМО Машини с позволено отчитане (case-insensitive като checkTerminalMaintenance)
+        const { data: rawEvents } = await client
             .from('factory_events')
             .select('*')
             .eq('status', 'pending')
             .eq('category', 'Машини')
             .eq('allow_terminal_completion', true)
             .order('event_date', { ascending: true })
-            .limit(20);
+            .limit(myMachinesLower.length > 0 ? 500 : 20);
 
-        if (myMachines.length > 0) {
-            eventsQuery = eventsQuery.in('machine_name', myMachines);
-        }
-        const { data: upcomingEvents } = await eventsQuery;
+        const upcomingEvents = (rawEvents || []).filter(ev => {
+            if (myMachinesLower.length === 0) return true;
+            const evMachine = String(ev.machine_name || '').trim().toLowerCase();
+            return Boolean(evMachine) && myMachinesLower.includes(evMachine);
+        }).slice(0, 20);
 
         // 2. Последно извършени дейности (сервизна история на машината)
-        let logQuery = client
+        const { data: rawLogs } = await client
             .from('factory_maintenance_log')
             .select('*')
             .order('completed_date', { ascending: false })
-            .limit(10);
+            .limit(myMachinesLower.length > 0 ? 200 : 10);
 
-        if (myMachines.length > 0) {
-            logQuery = logQuery.in('machine_name', myMachines);
-        }
-        const { data: recentLogs } = await logQuery;
+        const recentLogs = (rawLogs || []).filter(l => {
+            if (myMachinesLower.length === 0) return true;
+            const logMachine = String(l.machine_name || '').trim().toLowerCase();
+            return Boolean(logMachine) && myMachinesLower.includes(logMachine);
+        }).slice(0, 10);
 
         Swal.close();
 

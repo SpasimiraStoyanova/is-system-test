@@ -128,15 +128,85 @@ window.renderRoomsTab = async function (forceRefresh = false) {
     renderRoomsLayout();
 };
 
+function escapeRoomsHtml(str) {
+    if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
+    if (str === undefined || str === null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function parseRoomsLocalDate(dateStr) {
+    const parts = String(dateStr || '').split('-');
+    if (parts.length === 3) {
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        const d = parseInt(parts[2], 10);
+        if (!isNaN(y) && !isNaN(m) && !isNaN(d)) {
+            return new Date(y, m - 1, d, 0, 0, 0);
+        }
+    }
+    const dt = new Date(dateStr);
+    dt.setHours(0, 0, 0, 0);
+    return dt;
+}
+
+function isWarehouseRoom(r) {
+    if (!r) return false;
+    const nameLower = String(r.room_name || '').toLowerCase();
+    const numLower = String(r.room_number || '').toLowerCase().trim();
+    const floorLower = String(r.floor || '').toLowerCase();
+    return nameLower.includes('склад') || numLower.includes('склад') ||
+        nameLower.includes('коридор') || numLower.includes('коридор') ||
+        nameLower.includes('рафт') || nameLower.includes('фоайе') ||
+        floorLower.includes('склад') || floorLower.includes('коридор') ||
+        numLower === '10' || numLower === '20';
+}
+
+function getRoomFloor(r) {
+    if (!r) return 'Етаж 1';
+    if (r.floor && String(r.floor).trim()) return String(r.floor).trim();
+    if (isWarehouseRoom(r)) return 'Склад';
+    const num = String(r.room_number || '').trim();
+    if (/^1(?:\d|[a-zа-я])$/i.test(num)) return 'Етаж 1';
+    if (/^2(?:\d|[a-zа-я])$/i.test(num)) return 'Етаж 2';
+    if (/^3(?:\d|[a-zа-я])$/i.test(num)) return 'Етаж 3';
+    return 'Етаж 1';
+}
+
+async function fetchAllRoomsTable(tableName, orderCol) {
+    const orderBy = orderCol ? { column: orderCol, ascending: true } : null;
+    if (typeof window.fetchAllAdminRows === 'function') {
+        return await window.fetchAllAdminRows(tableName, '*', null, orderBy);
+    }
+    const PAGE_SIZE = 1000;
+    let allRows = [];
+    let start = 0;
+    while (true) {
+        let q = client.from(tableName).select('*');
+        if (orderBy && orderBy.column) q = q.order(orderBy.column, { ascending: true });
+        const { data, error } = await q.range(start, start + PAGE_SIZE - 1);
+        if (error) return { data: allRows, error };
+        if (!data || data.length === 0) break;
+        allRows = allRows.concat(data);
+        if (data.length < PAGE_SIZE) break;
+        start += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+}
+
 async function loadRoomsData() {
     try {
         const [roomsRes, machinesRes, toolsRes] = await Promise.all([
-            client.from('factory_rooms').select('*').order('room_number', { ascending: true }),
-            client.from('factory_machines').select('*').order('name', { ascending: true }),
-            client.from('factory_tools').select('*').order('tool_code', { ascending: true })
+            fetchAllRoomsTable('factory_rooms', 'room_number'),
+            fetchAllRoomsTable('factory_machines', 'name'),
+            fetchAllRoomsTable('factory_tools', 'tool_code')
         ]);
 
-        if (roomsRes.error && roomsRes.error.message.includes('relation "public.factory_rooms" does not exist')) {
+        if (roomsRes.error && String(roomsRes.error.message || '').includes('relation "public.factory_rooms" does not exist')) {
             showSqlMissingNotice();
             globalRoomsCache = JSON.parse(localStorage.getItem('temp_factory_rooms') || '[]');
         } else {
@@ -231,61 +301,47 @@ function renderRoomsLayout() {
     let totalUnassigned = globalMachinesCache.length - allAssigned.length;
     let totalTools = globalToolsCache.length;
 
+    const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
+
     // Филтриране на стаите
     let filteredRooms = globalRoomsCache.filter(r => {
         if (activeFloorFilter !== 'all') {
             if (activeFloorFilter === 'warehouse') {
-                let nameLower = String(r.room_name || '').toLowerCase();
-                let numLower = String(r.room_number || '').toLowerCase();
-                let floorLower = String(r.floor || '').toLowerCase();
-                let isWh = nameLower.includes('склад') || numLower.includes('склад') || 
-                           nameLower.includes('коридор') || numLower.includes('коридор') || 
-                           nameLower.includes('рафт') || nameLower.includes('фоайе') ||
-                           floorLower.includes('склад') || floorLower.includes('коридор') || 
-                           numLower === '10' || numLower === '20';
-                if (!isWh) return false;
+                if (!isWarehouseRoom(r)) return false;
             } else {
-                let floorNum = activeFloorFilter.replace(/\D/g, '');
-                if (!String(r.room_number).startsWith(floorNum) && r.floor !== activeFloorFilter) return false;
+                if (getRoomFloor(r) !== activeFloorFilter) return false;
             }
         }
         if (roomSearchQuery) {
             let q = roomSearchQuery.toLowerCase();
-            let matchRoom = String(r.room_number).toLowerCase().includes(q) || String(r.room_name || '').toLowerCase().includes(q) || String(r.supervisor || '').toLowerCase().includes(q);
+            let matchRoom = String(r.room_number || '').toLowerCase().includes(q) || String(r.room_name || '').toLowerCase().includes(q) || String(r.supervisor || '').toLowerCase().includes(q);
             if (matchRoom) return true;
-            let hasMachine = globalMachinesCache.some(m => String(m.room_number) === String(r.room_number) && (m.name.toLowerCase().includes(q) || String(m.code || '').toLowerCase().includes(q)));
-            let hasTool = globalToolsCache.some(t => String(t.room_number) === String(r.room_number) && (t.tool_name.toLowerCase().includes(q) || t.tool_code.toLowerCase().includes(q)));
+            let hasMachine = globalMachinesCache.some(m => String(m.room_number || '') === String(r.room_number || '') && (String(m.name || '').toLowerCase().includes(q) || String(m.code || '').toLowerCase().includes(q)));
+            let hasTool = globalToolsCache.some(t => String(t.room_number || '') === String(r.room_number || '') && (String(t.tool_name || '').toLowerCase().includes(q) || String(t.tool_code || '').toLowerCase().includes(q)));
             return hasMachine || hasTool;
         }
         return true;
     });
 
-    let floor1Count = globalRoomsCache.filter(r => String(r.room_number).startsWith('1') || r.floor === 'Етаж 1').length;
-    let floor2Count = globalRoomsCache.filter(r => String(r.room_number).startsWith('2') || r.floor === 'Етаж 2').length;
-    let floor3Count = globalRoomsCache.filter(r => String(r.room_number).startsWith('3') || r.floor === 'Етаж 3').length;
-    let whCount = globalRoomsCache.filter(r => {
-        let nameLower = String(r.room_name || '').toLowerCase();
-        let numLower = String(r.room_number || '').toLowerCase();
-        let floorLower = String(r.floor || '').toLowerCase();
-        return nameLower.includes('склад') || numLower.includes('склад') || 
-               nameLower.includes('коридор') || numLower.includes('коридор') || 
-               nameLower.includes('рафт') || nameLower.includes('фоайе') ||
-               floorLower.includes('склад') || floorLower.includes('коридор') || 
-               numLower === '10' || numLower === '20';
-    }).length;
+    let floor1Count = globalRoomsCache.filter(r => getRoomFloor(r) === 'Етаж 1').length;
+    let floor2Count = globalRoomsCache.filter(r => getRoomFloor(r) === 'Етаж 2').length;
+    let floor3Count = globalRoomsCache.filter(r => getRoomFloor(r) === 'Етаж 3').length;
+    let whCount = globalRoomsCache.filter(r => isWarehouseRoom(r)).length;
 
     let roomsHtml = '';
     if (filteredRooms.length === 0) {
         roomsHtml = `
             <div style="background: white; border: 2px dashed #cbd5e1; border-radius: 16px; padding: 50px 20px; text-align: center; color: #64748b; margin-top: 20px;">
                 <div style="font-size: 3em; margin-bottom: 10px;">🚪</div>
-                <h3 style="margin-top: 0; color: #1e293b; font-size: 1.3em;">Няма въведени стаи / помещения ${activeFloorFilter !== 'all' ? 'за ' + activeFloorFilter : ''}</h3>
+                <h3 style="margin-top: 0; color: #1e293b; font-size: 1.3em;">Няма въведени стаи / помещения ${activeFloorFilter !== 'all' ? 'за ' + escapeRoomsHtml(activeFloorFilter) : ''}</h3>
                 <p style="margin-bottom: 20px; font-size: 0.95em;">
-                    Натиснете бутона <b>„➕ Нова Стая / Локация“</b>, за да въведете помещение (напр. Стая 11, Стая 21, Склад, Коридор 2А...).
+                    ${isViewer ? 'Няма намерени помещения по избраните критерии.' : 'Натиснете бутона <b>„➕ Нова Стая / Локация“</b>, за да въведете помещение (напр. Стая 11, Стая 21, Склад, Коридор 2А...).'}
                 </p>
-                <button type="button" class="btn" onclick="openCreateRoomModal()" style="background:#2563eb; color:white; padding:12px 22px; font-weight:800; border-radius:10px; border:none; cursor:pointer;">
-                    ➕ Добави първата стая
-                </button>
+                ${isViewer ? '' : `
+                    <button type="button" class="btn" onclick="openCreateRoomModal()" style="background:#2563eb; color:white; padding:12px 22px; font-weight:800; border-radius:10px; border:none; cursor:pointer;">
+                        ➕ Добави първата стая
+                    </button>
+                `}
             </div>`;
     } else {
         roomsHtml = `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 18px; align-items: stretch;">`;
@@ -313,18 +369,20 @@ function renderRoomsLayout() {
                 </div>
 
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                    <button type="button" class="btn" onclick="openCreateRoomModal()" style="background: #2563eb; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(37,99,235,0.25);">
-                        ➕ Нова Стая
-                    </button>
-                    <button type="button" class="btn" onclick="openAddWorkstationModal()" style="background: #7e22ce; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(126,34,206,0.25);">
-                        👥 Нов работен пост
-                    </button>
-                    <button type="button" class="btn" onclick="openAddMachineModal()" style="background: #0f766e; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(15,118,110,0.25);">
-                        🏭 Нова машина
-                    </button>
-                    <button type="button" class="btn" onclick="openAddToolGlobalModal()" style="background: #16a34a; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(22,163,74,0.25);">
-                        📏 Нов уред / инструмент
-                    </button>
+                    ${isViewer ? '' : `
+                        <button type="button" class="btn" onclick="openCreateRoomModal()" style="background: #2563eb; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(37,99,235,0.25);">
+                            ➕ Нова Стая
+                        </button>
+                        <button type="button" class="btn" onclick="openAddWorkstationModal()" style="background: #7e22ce; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(126,34,206,0.25);">
+                            👥 Нов работен пост
+                        </button>
+                        <button type="button" class="btn" onclick="openAddMachineModal()" style="background: #0f766e; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(15,118,110,0.25);">
+                            🏭 Нова машина
+                        </button>
+                        <button type="button" class="btn" onclick="openAddToolGlobalModal()" style="background: #16a34a; color: white; padding: 10px 16px; font-weight: 800; border-radius: 8px; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(22,163,74,0.25);">
+                            📏 Нов уред / инструмент
+                        </button>
+                    `}
                     <button type="button" class="btn" onclick="renderRoomsTab(true)" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; padding: 10px 14px; font-weight: 800; border-radius: 8px; cursor: pointer;">
                         🔄 Опресни
                     </button>
@@ -352,7 +410,7 @@ function renderRoomsLayout() {
                 </div>
 
                 <div style="flex: 1; max-width: 320px; min-width: 200px;">
-                    <input type="text" value="${escapeHtml(roomSearchQuery)}" oninput="onRoomSearchInput(this.value)" placeholder="🔍 Търси стая, машина или уред..." style="width: 100%; padding: 8px 12px; border-radius: 8px; border: 1.5px solid #cbd5e1; font-size: 0.9em; box-sizing: border-box;">
+                    <input type="text" value="${escapeRoomsHtml(roomSearchQuery)}" oninput="onRoomSearchInput(this.value)" placeholder="🔍 Търси стая, машина или уред..." style="width: 100%; padding: 8px 12px; border-radius: 8px; border: 1.5px solid #cbd5e1; font-size: 0.9em; box-sizing: border-box;">
                 </div>
             </div>
         </div>
@@ -365,20 +423,21 @@ function renderRoomsLayout() {
 // 3. Компактна карта на стая (за главното табло)
 // --------------------------------------------------------------------------
 function buildRoomCardHtml(room) {
+    const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
     let rNum = String(room.room_number || '').trim();
-    let floor = room.floor || (rNum.startsWith('1') ? 'Етаж 1' : (rNum.startsWith('2') ? 'Етаж 2' : (rNum.startsWith('3') ? 'Етаж 3' : 'Етаж 1')));
+    let floor = getRoomFloor(room);
 
     let badgeBg = '#1d4ed8'; // Етаж 1
     let borderColor = '#93c5fd';
-    if (floor.includes('2') || rNum.startsWith('2')) {
-        badgeBg = '#059669'; // Етаж 2
-        borderColor = '#86efac';
-    } else if (floor.includes('3') || rNum.startsWith('3')) {
-        badgeBg = '#7c3aed'; // Етаж 3
-        borderColor = '#c4b5fd';
-    } else if (rNum.toLowerCase().includes('склад') || String(room.room_name).toLowerCase().includes('склад')) {
+    if (isWarehouseRoom(room) || floor === 'Склад') {
         badgeBg = '#ea580c'; // Склад
         borderColor = '#fed7aa';
+    } else if (floor === 'Етаж 2') {
+        badgeBg = '#059669'; // Етаж 2
+        borderColor = '#86efac';
+    } else if (floor === 'Етаж 3') {
+        badgeBg = '#7c3aed'; // Етаж 3
+        borderColor = '#c4b5fd';
     }
 
     let allRoomItems = globalMachinesCache.filter(m => String(m.room_number).trim() === rNum);
@@ -393,7 +452,7 @@ function buildRoomCardHtml(room) {
     let expiringCount = 0;
     tools.forEach(t => {
         if (t.calibration_due) {
-            let due = new Date(t.calibration_due); due.setHours(0, 0, 0, 0);
+            let due = parseRoomsLocalDate(t.calibration_due);
             let diffDays = Math.round((due - today) / (1000 * 60 * 60 * 24));
             if (diffDays < 0) expiredCount++;
             else if (diffDays <= 30) expiringCount++;
@@ -409,7 +468,7 @@ function buildRoomCardHtml(room) {
 
     return `
         <div class="card room-summary-card" 
-             data-room="${escapeHtml(rNum)}"
+             data-room="${escapeRoomsHtml(rNum)}"
              onclick="openRoomDetailsModal(this.dataset.room)"
              style="border-radius: 14px; border: 1.5px solid ${borderColor}; padding: 16px; background: white; box-shadow: 0 2px 6px rgba(0,0,0,0.04); display: flex; flex-direction: column; justify-content: space-between; cursor: pointer; transition: all 0.2s ease; min-height: 175px;"
              onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 8px 18px rgba(0,0,0,0.08)';"
@@ -420,35 +479,37 @@ function buildRoomCardHtml(room) {
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
                     <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                         <span style="background: ${badgeBg}; color: white; padding: 3px 10px; border-radius: 8px; font-size: 0.92em; font-weight: 900; letter-spacing: 0.5px;">
-                            🚪 Стая ${escapeHtml(rNum)}
+                            🚪 Стая ${escapeRoomsHtml(rNum)}
                         </span>
                         <span style="font-size: 0.78em; font-weight: 700; color: #64748b; background: #f1f5f9; padding: 3px 8px; border-radius: 6px;">
-                            ${escapeHtml(floor)}
+                            ${escapeRoomsHtml(floor)}
                         </span>
                         ${calibAlertHtml}
                     </div>
 
                     <div style="display: flex; gap: 4px;" onclick="event.stopPropagation();">
-                        <button type="button" data-room="${escapeHtml(rNum)}" onclick="printRoomPassport(this.dataset.room)" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em; font-weight: 800;">
+                        <button type="button" data-room="${escapeRoomsHtml(rNum)}" onclick="printRoomPassport(this.dataset.room)" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em; font-weight: 800;">
                             🖨️
                         </button>
-                        <button type="button" onclick="openEditRoomModal(${room.id})" title="Редактирай данни на стаята" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
-                            ✏️
-                        </button>
-                        <button type="button" data-room="${escapeHtml(rNum)}" onclick="deleteRoom(${room.id}, this.dataset.room)" title="Изтрий стаята" style="background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
-                            🗑️
-                        </button>
+                        ${isViewer ? '' : `
+                            <button type="button" onclick="openEditRoomModal(${room.id})" title="Редактирай данни на стаята" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
+                                ✏️
+                            </button>
+                            <button type="button" data-room="${escapeRoomsHtml(rNum)}" onclick="deleteRoom(${room.id}, this.dataset.room)" title="Изтрий стаята" style="background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82em;">
+                                🗑️
+                            </button>
+                        `}
                     </div>
                 </div>
 
                 <h3 style="margin: 4px 0 3px 0; font-size: 1.22em; color: #0f172a; font-weight: 800; line-height: 1.3;">
-                    ${escapeHtml(room.room_name || 'Без наименование')}
+                    ${escapeRoomsHtml(room.room_name || 'Без наименование')}
                 </h3>
                 
                 <div style="font-size: 0.82em; color: #64748b; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
                     <span>👤</span>
-                    <span>${room.supervisor ? escapeHtml(room.supervisor) : '<span style="color:#94a3b8; font-style:italic;">Няма отговорник</span>'}</span>
-                    ${room.description ? ` &bull; <span style="font-style:italic; color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:140px;">${escapeHtml(room.description)}</span>` : ''}
+                    <span>${room.supervisor ? escapeRoomsHtml(room.supervisor) : '<span style="color:#94a3b8; font-style:italic;">Няма отговорник</span>'}</span>
+                    ${room.description ? ` &bull; <span style="font-style:italic; color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:140px;">${escapeRoomsHtml(room.description)}</span>` : ''}
                 </div>
             </div>
 
@@ -481,14 +542,15 @@ function buildRoomCardHtml(room) {
 window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
     let room = globalRoomsCache.find(r => String(r.room_number).trim() === String(roomNumber).trim());
     if (!room) return;
+    const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
 
     let rNum = String(room.room_number || '').trim();
-    let floor = room.floor || (rNum.startsWith('1') ? 'Етаж 1' : (rNum.startsWith('2') ? 'Етаж 2' : (rNum.startsWith('3') ? 'Етаж 3' : 'Етаж 1')));
+    let floor = getRoomFloor(room);
 
     let badgeBg = '#1d4ed8'; // Етаж 1
-    if (floor.includes('2') || rNum.startsWith('2')) badgeBg = '#059669'; // Етаж 2
-    else if (floor.includes('3') || rNum.startsWith('3')) badgeBg = '#7c3aed'; // Етаж 3
-    else if (rNum.toLowerCase().includes('склад') || String(room.room_name).toLowerCase().includes('склад')) badgeBg = '#ea580c'; // Склад
+    if (isWarehouseRoom(room) || floor === 'Склад') badgeBg = '#ea580c'; // Склад
+    else if (floor === 'Етаж 2') badgeBg = '#059669'; // Етаж 2
+    else if (floor === 'Етаж 3') badgeBg = '#7c3aed'; // Етаж 3
 
     let allRoomItems = globalMachinesCache.filter(m => String(m.room_number).trim() === rNum);
     let workstations = allRoomItems.filter(m => isWorkstationItem(m));
@@ -507,14 +569,16 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                 <div style="display: flex; justify-content: space-between; align-items: center; background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 8px 12px; cursor: pointer; transition: background 0.15s ease;" onclick="openWorkstationDetailsModal(${w.id})" onmouseover="this.style.background='#f3e8ff'" onmouseout="this.style.background='#faf5ff'">
                     <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
                         <span style="font-size: 1.15em;">👥</span>
-                        <span style="font-weight: 800; color: #581c87; font-size: 0.95em;">${escapeHtml(w.name)}</span>
-                        ${w.notes ? `<span style="background: #f3e8ff; color: #6b21a8; padding: 2px 8px; border-radius: 4px; font-size: 0.78em; font-weight: 700;">${escapeHtml(w.notes)}</span>` : ''}
+                        <span style="font-weight: 800; color: #581c87; font-size: 0.95em;">${escapeRoomsHtml(w.name)}</span>
+                        ${w.notes ? `<span style="background: #f3e8ff; color: #6b21a8; padding: 2px 8px; border-radius: 4px; font-size: 0.78em; font-weight: 700;">${escapeRoomsHtml(w.notes)}</span>` : ''}
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                         <span style="font-size: 0.78em; color: #7e22ce; font-weight: 800; background: #ede9fe; padding: 3px 8px; border-radius: 4px;">Пост ➔</span>
-                        <button type="button" data-name="${escapeHtml(w.name)}" data-room="${escapeHtml(rNum)}" onclick="event.stopPropagation(); unassignMachineFromRoom(${w.id}, this.dataset.name, this.dataset.room)" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
-                            ✕
-                        </button>
+                        ${isViewer ? '' : `
+                            <button type="button" data-name="${escapeRoomsHtml(w.name)}" data-room="${escapeRoomsHtml(rNum)}" onclick="event.stopPropagation(); unassignMachineFromRoom(${w.id}, this.dataset.name, this.dataset.room)" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
+                                ✕
+                            </button>
+                        `}
                     </div>
                 </div>`;
         });
@@ -533,14 +597,16 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                 <div style="display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; cursor: pointer; transition: background 0.15s ease;" onclick="openMachinePassportModal(${m.id})" onmouseover="this.style.background='#f1f5f9'" onmouseout="this.style.background='#f8fafc'">
                     <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
                         <span>${statusDot}</span>
-                        <span style="font-weight: 800; color: #1e293b; font-size: 0.95em;">${escapeHtml(m.name)}</span>
-                        ${m.code ? `<span style="background: #e2e8f0; color: #475569; padding: 2px 8px; border-radius: 4px; font-size: 0.78em; font-weight: 800;">№ ${escapeHtml(m.code)}</span>` : ''}
+                        <span style="font-weight: 800; color: #1e293b; font-size: 0.95em;">${escapeRoomsHtml(m.name)}</span>
+                        ${m.code ? `<span style="background: #e2e8f0; color: #475569; padding: 2px 8px; border-radius: 4px; font-size: 0.78em; font-weight: 800;">№ ${escapeRoomsHtml(m.code)}</span>` : ''}
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                         <span style="font-size: 0.78em; color: #0284c7; font-weight: 800; background: #e0f2fe; padding: 3px 8px; border-radius: 4px;">Паспорт ➔</span>
-                        <button type="button" data-name="${escapeHtml(m.name)}" data-room="${escapeHtml(rNum)}" onclick="event.stopPropagation(); unassignMachineFromRoom(${m.id}, this.dataset.name, this.dataset.room)" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
-                            ✕
-                        </button>
+                        ${isViewer ? '' : `
+                            <button type="button" data-name="${escapeRoomsHtml(m.name)}" data-room="${escapeRoomsHtml(rNum)}" onclick="event.stopPropagation(); unassignMachineFromRoom(${m.id}, this.dataset.name, this.dataset.room)" title="Отчисли от тази стая" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1.1em; padding: 2px 6px;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
+                                ✕
+                            </button>
+                        `}
                     </div>
                 </div>`;
         });
@@ -557,10 +623,10 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
             let calibBadge = '';
             if (t.calibration_due) {
                 let today = new Date(); today.setHours(0, 0, 0, 0);
-                let due = new Date(t.calibration_due); due.setHours(0, 0, 0, 0);
+                let due = parseRoomsLocalDate(t.calibration_due);
                 let diffDays = Math.round((due - today) / (1000 * 60 * 60 * 24));
                 if (diffDays < 0) {
-                    calibBadge = `<span style="background:#fee2e2; color:#b91c1c; font-size:0.74em; padding:2px 8px; border-radius:4px; font-weight:800;">🔴 Изтекъл (${t.calibration_due})</span>`;
+                    calibBadge = `<span style="background:#fee2e2; color:#b91c1c; font-size:0.74em; padding:2px 8px; border-radius:4px; font-weight:800;">🔴 Изтекъл (${escapeRoomsHtml(t.calibration_due)})</span>`;
                 } else if (diffDays <= 30) {
                     calibBadge = `<span style="background:#fef3c7; color:#b45309; font-size:0.74em; padding:2px 8px; border-radius:4px; font-weight:800;">🟡 ${diffDays} дни</span>`;
                 } else {
@@ -571,16 +637,18 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
             toolsListHtml += `
                 <div class="modal-tool-row" style="display: flex; justify-content: space-between; align-items: center; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; font-size: 0.9em; cursor: pointer; transition: background 0.15s ease;" onclick="openToolPassportModal(${t.id})" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='#ffffff'">
                     <div style="min-width: 0; display: flex; align-items: center; gap: 8px;">
-                        <span style="font-weight: 900; color: #0284c7; background: #e0f2fe; padding: 2px 8px; border-radius: 4px; font-family: monospace; font-size: 0.95em;">${escapeHtml(t.tool_code)}</span>
-                        <span style="font-weight: 700; color: #334155;">${escapeHtml(t.tool_name)}</span>
-                        ${t.location_detail ? `<small style="color: #64748b; background: #f1f5f9; padding: 2px 6px; border-radius: 4px;">📍 ${escapeHtml(t.location_detail)}</small>` : ''}
+                        <span style="font-weight: 900; color: #0284c7; background: #e0f2fe; padding: 2px 8px; border-radius: 4px; font-family: monospace; font-size: 0.95em;">${escapeRoomsHtml(t.tool_code)}</span>
+                        <span style="font-weight: 700; color: #334155;">${escapeRoomsHtml(t.tool_name)}</span>
+                        ${t.location_detail ? `<small style="color: #64748b; background: #f1f5f9; padding: 2px 6px; border-radius: 4px;">📍 ${escapeRoomsHtml(t.location_detail)}</small>` : ''}
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                         ${calibBadge}
                         <span style="font-size: 0.78em; color: #0284c7; font-weight: 800; background: #e0f2fe; padding: 3px 8px; border-radius: 4px;">Паспорт ➔</span>
-                        <button type="button" data-code="${escapeHtml(t.tool_code)}" data-room="${escapeHtml(rNum)}" onclick="event.stopPropagation(); deleteTool(${t.id}, this.dataset.code, this.dataset.room)" title="Изтрий от описа" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 2px 6px; font-size: 1.1em;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
-                            ✕
-                        </button>
+                        ${isViewer ? '' : `
+                            <button type="button" data-code="${escapeRoomsHtml(t.tool_code)}" data-room="${escapeRoomsHtml(rNum)}" onclick="event.stopPropagation(); deleteTool(${t.id}, this.dataset.code, this.dataset.room)" title="Изтрий от описа" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 2px 6px; font-size: 1.1em;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'">
+                                ✕
+                            </button>
+                        `}
                     </div>
                 </div>`;
         });
@@ -593,23 +661,25 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
             <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
                 <div style="display: flex; align-items: center; gap: 10px;">
                     <span style="background: ${badgeBg}; color: white; padding: 4px 12px; border-radius: 8px; font-size: 1.05em; font-weight: 900;">
-                        🚪 Стая ${escapeHtml(rNum)}
+                        🚪 Стая ${escapeRoomsHtml(rNum)}
                     </span>
                     <div>
-                        <div style="font-size: 1.3em; font-weight: 900; color: #0f172a;">${escapeHtml(room.room_name || 'Без наименование')}</div>
+                        <div style="font-size: 1.3em; font-weight: 900; color: #0f172a;">${escapeRoomsHtml(room.room_name || 'Без наименование')}</div>
                         <div style="font-size: 0.85em; color: #64748b;">
-                            ${escapeHtml(floor)} &bull; 👤 Отговорник: <b>${escapeHtml(room.supervisor || 'Няма посочен')}</b>
-                            ${room.description ? ` &bull; <i>${escapeHtml(room.description)}</i>` : ''}
+                            ${escapeRoomsHtml(floor)} &bull; 👤 Отговорник: <b>${escapeRoomsHtml(room.supervisor || 'Няма посочен')}</b>
+                            ${room.description ? ` &bull; <i>${escapeRoomsHtml(room.description)}</i>` : ''}
                         </div>
                     </div>
                 </div>
                 <div style="display: flex; gap: 6px;">
-                    <button type="button" data-room="${escapeHtml(rNum)}" onclick="printRoomPassport(this.dataset.room)" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 800; display: inline-flex; align-items: center; gap: 4px;">
+                    <button type="button" data-room="${escapeRoomsHtml(rNum)}" onclick="printRoomPassport(this.dataset.room)" title="🖨️ Печат на Опис за вратата" style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 800; display: inline-flex; align-items: center; gap: 4px;">
                         🖨️ Опис за врата
                     </button>
-                    <button type="button" onclick="openEditRoomModal(${room.id})" title="Редактирай данни на стаята" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 700;">
-                        ✏️ Редакция
-                    </button>
+                    ${isViewer ? '' : `
+                        <button type="button" onclick="openEditRoomModal(${room.id})" title="Редактирай данни на стаята" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 0.88em; font-weight: 700;">
+                            ✏️ Редакция
+                        </button>
+                    `}
                 </div>
             </div>
 
@@ -635,9 +705,11 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     <span style="font-weight: 800; color: #581c87; font-size: 0.9em; text-transform: uppercase; letter-spacing: 0.3px;">
                         👥 Работни постове (${workstations.length})
                     </span>
-                    <button type="button" data-rnum="${escapeHtml(rNum)}" data-rname="${escapeHtml(room.room_name)}" onclick="openAssignWorkstationModal(this.dataset.rnum, this.dataset.rname)" style="background: #f3e8ff; color: #7e22ce; border: 1px solid #d8b4fe; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
-                        ➕ Зачисли пост
-                    </button>
+                    ${isViewer ? '' : `
+                        <button type="button" data-rnum="${escapeRoomsHtml(rNum)}" data-rname="${escapeRoomsHtml(room.room_name)}" onclick="openAssignWorkstationModal(this.dataset.rnum, this.dataset.rname)" style="background: #f3e8ff; color: #7e22ce; border: 1px solid #d8b4fe; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
+                            ➕ Зачисли пост
+                        </button>
+                    `}
                 </div>
                 ${wsListHtml}
             </div>
@@ -648,9 +720,11 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                     <span style="font-weight: 800; color: #0f766e; font-size: 0.9em; text-transform: uppercase; letter-spacing: 0.3px;">
                         🏭 Стационарни Машини (${machines.length})
                     </span>
-                    <button type="button" data-rnum="${escapeHtml(rNum)}" data-rname="${escapeHtml(room.room_name)}" onclick="openAssignMachineModal(this.dataset.rnum, this.dataset.rname)" style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
-                        ➕ Зачисли машина
-                    </button>
+                    ${isViewer ? '' : `
+                        <button type="button" data-rnum="${escapeRoomsHtml(rNum)}" data-rname="${escapeRoomsHtml(room.room_name)}" onclick="openAssignMachineModal(this.dataset.rnum, this.dataset.rname)" style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
+                            ➕ Зачисли машина
+                        </button>
+                    `}
                 </div>
                 ${macListHtml}
             </div>
@@ -666,9 +740,11 @@ window.openRoomDetailsModal = function (roomNumber, initialTab = 'all') {
                             <input type="text" id="swalModalToolSearch" placeholder="🔍 Филтрирай уредите..." oninput="window._filterModalTools(this.value)" style="margin: 0; padding: 5px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.82em; width: 200px; box-sizing: border-box;">
                         ` : ''}
                     </div>
-                    <button type="button" data-rnum="${escapeHtml(rNum)}" data-rname="${escapeHtml(room.room_name)}" onclick="openAddToolToRoomModal(this.dataset.rnum, this.dataset.rname)" style="background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
-                        ➕ Добави уред
-                    </button>
+                    ${isViewer ? '' : `
+                        <button type="button" data-rnum="${escapeRoomsHtml(rNum)}" data-rname="${escapeRoomsHtml(room.room_name)}" onclick="openAddToolToRoomModal(this.dataset.rnum, this.dataset.rname)" style="background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 0.8em; cursor: pointer;">
+                            ➕ Добави уред
+                        </button>
+                    `}
                 </div>
                 ${toolsListHtml}
             </div>
@@ -767,30 +843,30 @@ window.openMachinePassportModal = function (machineId) {
         html: `
             <div style="text-align: left; font-size: 0.92em; line-height: 1.6;">
                 <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 12px 16px; margin-bottom: 12px;">
-                    <div style="font-size: 1.25em; font-weight: 900; color: #0f172a;">${escapeHtml(machine.name)}</div>
-                    <div style="color: #64748b; font-weight: 700;">Инвентарен №: <b>${escapeHtml(machine.code || 'Няма въведен')}</b></div>
+                    <div style="font-size: 1.25em; font-weight: 900; color: #0f172a;">${escapeRoomsHtml(machine.name)}</div>
+                    <div style="color: #64748b; font-weight: 700;">Инвентарен №: <b>${escapeRoomsHtml(machine.code || 'Няма въведен')}</b></div>
                 </div>
 
                 <table style="width:100%; border-collapse:collapse; font-size:0.95em;">
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold; width:40%;">📍 Локация / Стая:</td>
-                        <td style="padding:6px 0; font-weight:bold; color:#1e293b;">${escapeHtml(roomText)}</td>
+                        <td style="padding:6px 0; font-weight:bold; color:#1e293b;">${escapeRoomsHtml(roomText)}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">🏢 Етаж:</td>
-                        <td style="padding:6px 0; color:#1e293b;">${escapeHtml(machine.floor || '-')}</td>
+                        <td style="padding:6px 0; color:#1e293b;">${escapeRoomsHtml(machine.floor || '-')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">⚙️ Модел / Производител:</td>
-                        <td style="padding:6px 0; color:#1e293b;">${escapeHtml(machine.model || '-')}</td>
+                        <td style="padding:6px 0; color:#1e293b;">${escapeRoomsHtml(machine.model || '-')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">🔢 Сериен номер:</td>
-                        <td style="padding:6px 0; font-family:monospace; color:#1e293b;">${escapeHtml(machine.serial_number || '-')}</td>
+                        <td style="padding:6px 0; font-family:monospace; color:#1e293b;">${escapeRoomsHtml(machine.serial_number || '-')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">📅 Година производство:</td>
-                        <td style="padding:6px 0; color:#1e293b;">${escapeHtml(machine.year_manufactured || '-')}</td>
+                        <td style="padding:6px 0; color:#1e293b;">${escapeRoomsHtml(machine.year_manufactured || '-')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">⚡ Статус:</td>
@@ -798,7 +874,7 @@ window.openMachinePassportModal = function (machineId) {
                     </tr>
                     <tr>
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">📝 Забележки:</td>
-                        <td style="padding:6px 0; color:#475569; font-style:italic;">${escapeHtml(machine.notes || 'Няма')}</td>
+                        <td style="padding:6px 0; color:#475569; font-style:italic;">${escapeRoomsHtml(machine.notes || 'Няма')}</td>
                     </tr>
                 </table>
             </div>
@@ -827,8 +903,8 @@ window.openEditMachineModal = async function (machineId) {
     if (!m) return;
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(m.room_number) === String(r.room_number) ? 'selected' : ''}>
-            Стая ${r.room_number} - ${escapeHtml(r.room_name)}
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(m.room_number) === String(r.room_number) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} - ${escapeRoomsHtml(r.room_name)}
         </option>
     `).join('');
 
@@ -837,12 +913,12 @@ window.openEditMachineModal = async function (machineId) {
         html: `
             <div style="text-align: left; font-size: 0.9em;">
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Име на машина / пост: <span style="color:#dc2626;">*</span></label>
-                <input id="swalEditMacName" class="swal2-input" value="${escapeHtml(m.name)}" style="width: 100%; margin: 0 0 10px 0;">
+                <input id="swalEditMacName" class="swal2-input" value="${escapeRoomsHtml(m.name)}" style="width: 100%; margin: 0 0 10px 0;">
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Инвентарен №:</label>
-                        <input id="swalEditMacCode" class="swal2-input" value="${escapeHtml(m.code || '')}" style="width: 100%; margin: 0;">
+                        <input id="swalEditMacCode" class="swal2-input" value="${escapeRoomsHtml(m.code || '')}" style="width: 100%; margin: 0;">
                     </div>
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Статус:</label>
@@ -862,16 +938,16 @@ window.openEditMachineModal = async function (machineId) {
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Модел / Производител:</label>
-                        <input id="swalEditMacModel" class="swal2-input" value="${escapeHtml(m.model || '')}" style="width: 100%; margin: 0;">
+                        <input id="swalEditMacModel" class="swal2-input" value="${escapeRoomsHtml(m.model || '')}" style="width: 100%; margin: 0;">
                     </div>
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Сериен номер:</label>
-                        <input id="swalEditMacSerial" class="swal2-input" value="${escapeHtml(m.serial_number || '')}" style="width: 100%; margin: 0;">
+                        <input id="swalEditMacSerial" class="swal2-input" value="${escapeRoomsHtml(m.serial_number || '')}" style="width: 100%; margin: 0;">
                     </div>
                 </div>
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Забележки:</label>
-                <input id="swalEditMacNotes" class="swal2-input" value="${escapeHtml(m.notes || '')}" style="width: 100%; margin: 0;">
+                <input id="swalEditMacNotes" class="swal2-input" value="${escapeRoomsHtml(m.notes || '')}" style="width: 100%; margin: 0;">
             </div>
         `,
         showCancelButton: true,
@@ -891,7 +967,7 @@ window.openEditMachineModal = async function (machineId) {
             if (!roomNum) { Swal.showValidationMessage('Задължително изберете стая / локация!'); return false; }
 
             let roomObj = globalRoomsCache.find(r => String(r.room_number) === String(roomNum));
-            let floor = roomObj ? roomObj.floor : (roomNum.startsWith('1') ? 'Етаж 1' : (roomNum.startsWith('2') ? 'Етаж 2' : 'Етаж 3'));
+            let floor = getRoomFloor(roomObj || { room_number: roomNum });
 
             return {
                 name: name,
@@ -926,19 +1002,20 @@ window.openEditMachineModal = async function (machineId) {
 };
 
 window.openMoveMachineModal = async function (machineId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let m = globalMachinesCache.find(x => x.id === machineId);
     if (!m) return;
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(m.room_number) === String(r.room_number) ? 'selected' : ''}>
-            Стая ${r.room_number} (${escapeHtml(r.room_name)})
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(m.room_number) === String(r.room_number) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} (${escapeRoomsHtml(r.room_name)})
         </option>
     `).join('');
 
     const { value: newRoomNum } = await Swal.fire({
-        title: `🚪 Преместване на ${escapeHtml(m.name)}`,
+        title: `🚪 Преместване на ${escapeRoomsHtml(m.name)}`,
         html: `
-            <p style="color:#64748b; font-size:0.9em;">Текущо разположение: <b>Стая ${escapeHtml(m.room_number || 'Няма')}</b></p>
+            <p style="color:#64748b; font-size:0.9em;">Текущо разположение: <b>Стая ${escapeRoomsHtml(m.room_number || 'Няма')}</b></p>
             <label style="font-weight:bold; display:block; margin-bottom:6px;">Изберете нова стая / локация:</label>
             <select id="swalMoveRoomSelect" class="swal2-select" style="width:100%;">
                 ${roomOptions}
@@ -975,18 +1052,19 @@ window.openMoveMachineModal = async function (machineId) {
 window.openToolPassportModal = function (toolId) {
     let tool = globalToolsCache.find(t => t.id === toolId);
     if (!tool) return;
+    const isViewer = (typeof window.isViewerMode === 'function' && window.isViewerMode());
 
     let calibStatusHtml = '<span style="color:#64748b;">Не се изисква</span>';
     if (tool.calibration_due) {
         let today = new Date(); today.setHours(0, 0, 0, 0);
-        let due = new Date(tool.calibration_due); due.setHours(0, 0, 0, 0);
+        let due = parseRoomsLocalDate(tool.calibration_due);
         let diffDays = Math.round((due - today) / (1000 * 60 * 60 * 24));
         if (diffDays < 0) {
-            calibStatusHtml = `<span style="background:#fee2e2; color:#b91c1c; font-size:0.85em; padding:3px 8px; border-radius:6px; font-weight:800;">🔴 Изтекла (${escapeHtml(tool.calibration_due)})</span>`;
+            calibStatusHtml = `<span style="background:#fee2e2; color:#b91c1c; font-size:0.85em; padding:3px 8px; border-radius:6px; font-weight:800;">🔴 Изтекла (${escapeRoomsHtml(tool.calibration_due)})</span>`;
         } else if (diffDays <= 30) {
             calibStatusHtml = `<span style="background:#fef3c7; color:#b45309; font-size:0.85em; padding:3px 8px; border-radius:6px; font-weight:800;">🟡 Изтича скоро (остават ${diffDays} дни)</span>`;
         } else {
-            calibStatusHtml = `<span style="background:#dcfce7; color:#166534; font-size:0.85em; padding:3px 8px; border-radius:6px; font-weight:800;">🟢 Годен (до ${escapeHtml(tool.calibration_due)})</span>`;
+            calibStatusHtml = `<span style="background:#dcfce7; color:#166534; font-size:0.85em; padding:3px 8px; border-radius:6px; font-weight:800;">🟢 Годен (до ${escapeRoomsHtml(tool.calibration_due)})</span>`;
         }
     }
 
@@ -996,28 +1074,28 @@ window.openToolPassportModal = function (toolId) {
             <div style="text-align: left; font-size: 0.92em; line-height: 1.6;">
                 <div style="background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 10px; padding: 12px 16px; margin-bottom: 12px;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
-                        <span style="font-size: 1.3em; font-weight: 900; color: #0284c7; font-family: monospace;">${escapeHtml(tool.tool_code)}</span>
-                        <span style="background: #dbeafe; color: #1e40af; font-size: 0.75em; font-weight: 800; padding: 2px 8px; border-radius: 12px;">${escapeHtml(tool.category || 'Уред')}</span>
+                        <span style="font-size: 1.3em; font-weight: 900; color: #0284c7; font-family: monospace;">${escapeRoomsHtml(tool.tool_code)}</span>
+                        <span style="background: #dbeafe; color: #1e40af; font-size: 0.75em; font-weight: 800; padding: 2px 8px; border-radius: 12px;">${escapeRoomsHtml(tool.category || 'Уред')}</span>
                     </div>
-                    <div style="font-size: 1.15em; font-weight: 800; color: #0f172a; margin-top: 4px;">${escapeHtml(tool.tool_name)}</div>
+                    <div style="font-size: 1.15em; font-weight: 800; color: #0f172a; margin-top: 4px;">${escapeRoomsHtml(tool.tool_name)}</div>
                 </div>
 
                 <table style="width:100%; border-collapse:collapse; font-size:0.95em;">
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold; width:45%;">📍 Стая / Локация:</td>
-                        <td style="padding:6px 0; font-weight:bold; color:#1e293b;">Стая ${escapeHtml(tool.room_number || '-')} ${tool.room_name ? '(' + escapeHtml(tool.room_name) + ')' : ''}</td>
+                        <td style="padding:6px 0; font-weight:bold; color:#1e293b;">Стая ${escapeRoomsHtml(tool.room_number || '-')} ${tool.room_name ? '(' + escapeRoomsHtml(tool.room_name) + ')' : ''}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">🗄️ Точно място в стаята:</td>
-                        <td style="padding:6px 0; color:#1e293b;">${escapeHtml(tool.location_detail || 'Общо в стаята')}</td>
+                        <td style="padding:6px 0; color:#1e293b;">${escapeRoomsHtml(tool.location_detail || 'Общо в стаята')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">🔢 Сериен номер:</td>
-                        <td style="padding:6px 0; font-family:monospace; color:#1e293b;">${escapeHtml(tool.serial_number || '-')}</td>
+                        <td style="padding:6px 0; font-family:monospace; color:#1e293b;">${escapeRoomsHtml(tool.serial_number || '-')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">📅 Последна проверка:</td>
-                        <td style="padding:6px 0; color:#1e293b;">${escapeHtml(tool.calibration_date || 'Няма данни')}</td>
+                        <td style="padding:6px 0; color:#1e293b;">${escapeRoomsHtml(tool.calibration_date || 'Няма данни')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">⏳ Срок на годност:</td>
@@ -1025,23 +1103,25 @@ window.openToolPassportModal = function (toolId) {
                     </tr>
                     <tr>
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">📝 Забележки:</td>
-                        <td style="padding:6px 0; color:#475569; font-style:italic;">${escapeHtml(tool.notes || 'Няма')}</td>
+                        <td style="padding:6px 0; color:#475569; font-style:italic;">${escapeRoomsHtml(tool.notes || 'Няма')}</td>
                     </tr>
                 </table>
 
                 <div style="display: flex; gap: 8px; margin-top: 14px; padding-top: 10px; border-top: 1px dashed #cbd5e1;">
-                    <button type="button" data-tid="${tool.id}" data-code="${escapeHtml(tool.tool_code)}" data-name="${escapeHtml(tool.tool_name)}" onclick="triggerToolCalibrationModal(Number(this.dataset.tid), this.dataset.code, this.dataset.name)" style="flex:1; background:#fef3c7; border:1px solid #fde68a; color:#b45309; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
-                        📏 Ново замерване
-                    </button>
-                    <button type="button" data-code="${escapeHtml(tool.tool_code)}" data-name="${escapeHtml(tool.tool_name)}" onclick="triggerToolCalibHistoryModal(this.dataset.code, this.dataset.name)" style="flex:1; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
+                    ${isViewer ? '' : `
+                        <button type="button" data-tid="${tool.id}" data-code="${escapeRoomsHtml(tool.tool_code)}" data-name="${escapeRoomsHtml(tool.tool_name)}" onclick="triggerToolCalibrationModal(Number(this.dataset.tid), this.dataset.code, this.dataset.name)" style="flex:1; background:#fef3c7; border:1px solid #fde68a; color:#b45309; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
+                            📏 Ново замерване
+                        </button>
+                    `}
+                    <button type="button" data-code="${escapeRoomsHtml(tool.tool_code)}" data-name="${escapeRoomsHtml(tool.tool_name)}" onclick="triggerToolCalibHistoryModal(this.dataset.code, this.dataset.name)" style="flex:1; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:8px 10px; border-radius:6px; font-weight:800; font-size:0.85em; cursor:pointer;">
                         📋 Дневник проверки
                     </button>
                 </div>
             </div>
         `,
         showCancelButton: true,
-        showConfirmButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
-        showDenyButton: !(typeof window.isViewerMode === 'function' && window.isViewerMode()),
+        showConfirmButton: !isViewer,
+        showDenyButton: !isViewer,
         confirmButtonText: '✏️ Редактирай',
         denyButtonText: '🚪 Премести в друга стая',
         cancelButtonText: 'Затвори',
@@ -1058,6 +1138,7 @@ window.openToolPassportModal = function (toolId) {
 };
 
 window.triggerToolCalibrationModal = function (id, code, name) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     Swal.close();
     if (typeof openToolCalibrationModal === 'function') {
         openToolCalibrationModal(id, code, name);
@@ -1072,23 +1153,24 @@ window.triggerToolCalibHistoryModal = function (code, name) {
 };
 
 window.openEditToolModal = async function (toolId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let t = globalToolsCache.find(x => x.id === toolId);
     if (!t) return;
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(t.room_number) === String(r.room_number) ? 'selected' : ''}>
-            Стая ${r.room_number} - ${escapeHtml(r.room_name)}
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(t.room_number) === String(r.room_number) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} - ${escapeRoomsHtml(r.room_name)}
         </option>
     `).join('');
 
     const { value: formValues } = await Swal.fire({
-        title: `✏️ Редакция на уред ${escapeHtml(t.tool_code)}`,
+        title: `✏️ Редакция на уред ${escapeRoomsHtml(t.tool_code)}`,
         html: `
             <div style="text-align: left; font-size: 0.9em;">
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Код на уред: <span style="color:#dc2626;">*</span></label>
-                        <input id="swalEditToolCode" class="swal2-input" value="${escapeHtml(t.tool_code)}" style="width: 100%; margin: 0; font-family:monospace; font-weight:800;">
+                        <input id="swalEditToolCode" class="swal2-input" value="${escapeRoomsHtml(t.tool_code)}" style="width: 100%; margin: 0; font-family:monospace; font-weight:800;">
                     </div>
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Категория:</label>
@@ -1105,7 +1187,7 @@ window.openEditToolModal = async function (toolId) {
                 </div>
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Наименование: <span style="color:#dc2626;">*</span></label>
-                <input id="swalEditToolName" class="swal2-input" value="${escapeHtml(t.tool_name)}" style="width: 100%; margin: 0 0 10px 0;">
+                <input id="swalEditToolName" class="swal2-input" value="${escapeRoomsHtml(t.tool_name)}" style="width: 100%; margin: 0 0 10px 0;">
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
                     <div>
@@ -1116,14 +1198,14 @@ window.openEditToolModal = async function (toolId) {
                     </div>
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Място в стаята:</label>
-                        <input id="swalEditToolLoc" class="swal2-input" value="${escapeHtml(t.location_detail || '')}" placeholder="Шкаф 1 / Маса 2" style="width: 100%; margin: 0;">
+                        <input id="swalEditToolLoc" class="swal2-input" value="${escapeRoomsHtml(t.location_detail || '')}" placeholder="Шкаф 1 / Маса 2" style="width: 100%; margin: 0;">
                     </div>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Сериен №:</label>
-                        <input id="swalEditToolSerial" class="swal2-input" value="${escapeHtml(t.serial_number || '')}" style="width: 100%; margin: 0;">
+                        <input id="swalEditToolSerial" class="swal2-input" value="${escapeRoomsHtml(t.serial_number || '')}" style="width: 100%; margin: 0;">
                     </div>
                     <div>
                         <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Статус:</label>
@@ -1198,19 +1280,20 @@ window.openEditToolModal = async function (toolId) {
 };
 
 window.openMoveToolModal = async function (toolId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let t = globalToolsCache.find(x => x.id === toolId);
     if (!t) return;
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(t.room_number) === String(r.room_number) ? 'selected' : ''}>
-            Стая ${r.room_number} (${escapeHtml(r.room_name)})
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(t.room_number) === String(r.room_number) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} (${escapeRoomsHtml(r.room_name)})
         </option>
     `).join('');
 
     const { value: newRoomNum } = await Swal.fire({
-        title: `🚪 Преместване на ${escapeHtml(t.tool_code)}`,
+        title: `🚪 Преместване на ${escapeRoomsHtml(t.tool_code)}`,
         html: `
-            <p style="color:#64748b; font-size:0.9em;">Текущо разположение: <b>Стая ${escapeHtml(t.room_number || 'Няма')}</b></p>
+            <p style="color:#64748b; font-size:0.9em;">Текущо разположение: <b>Стая ${escapeRoomsHtml(t.room_number || 'Няма')}</b></p>
             <label style="font-weight:bold; display:block; margin-bottom:6px;">Изберете нова стая / локация:</label>
             <select id="swalMoveToolSelect" class="swal2-select" style="width:100%;">
                 ${roomOptions}
@@ -1251,13 +1334,13 @@ window.openAddMachineModal = async function (defaultRoomNum = '') {
     }
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(r.room_number) === String(defaultRoomNum) ? 'selected' : ''}>
-            Стая ${r.room_number} - ${escapeHtml(r.room_name)}
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(r.room_number) === String(defaultRoomNum) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} - ${escapeRoomsHtml(r.room_name)}
         </option>
     `).join('');
 
     let machinePresetOptions = MACHINE_TYPE_CATALOG.map((m, idx) => `
-        <option value="${idx}">${escapeHtml(m.name)}${m.code ? ' (№ ' + escapeHtml(m.code) + ')' : ''}</option>
+        <option value="${idx}">${escapeRoomsHtml(m.name)}${m.code ? ' (№ ' + escapeRoomsHtml(m.code) + ')' : ''}</option>
     `).join('');
 
     const { value: formValues } = await Swal.fire({
@@ -1346,7 +1429,7 @@ window.openAddMachineModal = async function (defaultRoomNum = '') {
             if (!roomNum) { Swal.showValidationMessage('Задължително изберете стая / локация!'); return false; }
 
             let roomObj = globalRoomsCache.find(r => String(r.room_number) === String(roomNum));
-            let floor = roomObj ? roomObj.floor : (roomNum.startsWith('1') ? 'Етаж 1' : (roomNum.startsWith('2') ? 'Етаж 2' : 'Етаж 3'));
+            let floor = getRoomFloor(roomObj || { room_number: roomNum });
 
             return {
                 name: name,
@@ -1395,11 +1478,11 @@ window.openAddToolGlobalModal = async function () {
     }
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}">Стая ${r.room_number} - ${escapeHtml(r.room_name)}</option>
+        <option value="${escapeRoomsHtml(r.room_number)}">Стая ${escapeRoomsHtml(r.room_number)} - ${escapeRoomsHtml(r.room_name)}</option>
     `).join('');
 
     let catalogOptions = TOOL_TYPE_CATALOG.map((t, idx) => `
-        <option value="${idx}">[${t.code}] ${escapeHtml(t.name)} (${t.category})</option>
+        <option value="${idx}">[${escapeRoomsHtml(t.code)}] ${escapeRoomsHtml(t.name)} (${escapeRoomsHtml(t.category)})</option>
     `).join('');
 
     const { value: formValues } = await Swal.fire({
@@ -1628,10 +1711,8 @@ window.autoSelectFloorFromNum = function (val) {
     let clean = String(val || '').trim();
     let select = document.getElementById('swalRoomFloor');
     if (!select || !clean) return;
-    if (clean.startsWith('1')) select.value = 'Етаж 1';
-    else if (clean.startsWith('2')) select.value = 'Етаж 2';
-    else if (clean.startsWith('3')) select.value = 'Етаж 3';
-    else if (clean.toLowerCase().includes('склад')) select.value = 'Склад';
+    const detected = getRoomFloor({ room_number: clean, room_name: clean });
+    if (detected) select.value = detected;
 };
 
 window.openEditRoomModal = async function (roomId) {
@@ -1642,14 +1723,14 @@ window.openEditRoomModal = async function (roomId) {
     const oldRoomName = String(room.room_name || '').trim();
 
     const { value: formValues } = await Swal.fire({
-        title: `✏️ Редакция на Стая № ${escapeHtml(room.room_number)}`,
+        title: `✏️ Редакция на Стая № ${escapeRoomsHtml(room.room_number)}`,
         html: `
             <div style="text-align: left; font-size: 0.9em;">
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Номер / Код на стая:</label>
-                <input id="swalEditRoomNum" class="swal2-input" value="${escapeHtml(room.room_number)}" style="width: 100%; margin: 0 0 12px 0; font-weight: 800;">
+                <input id="swalEditRoomNum" class="swal2-input" value="${escapeRoomsHtml(room.room_number)}" style="width: 100%; margin: 0 0 12px 0; font-weight: 800;">
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Наименование:</label>
-                <input id="swalEditRoomName" class="swal2-input" value="${escapeHtml(room.room_name || '')}" style="width: 100%; margin: 0 0 12px 0;">
+                <input id="swalEditRoomName" class="swal2-input" value="${escapeRoomsHtml(room.room_name || '')}" style="width: 100%; margin: 0 0 12px 0;">
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Етаж / Зона:</label>
                 <select id="swalEditRoomFloor" class="swal2-select" style="width: 100%; margin: 0 0 12px 0;">
@@ -1660,10 +1741,10 @@ window.openEditRoomModal = async function (roomId) {
                 </select>
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Отговорник:</label>
-                <input id="swalEditRoomSupervisor" class="swal2-input" value="${escapeHtml(room.supervisor || '')}" style="width: 100%; margin: 0 0 12px 0;">
+                <input id="swalEditRoomSupervisor" class="swal2-input" value="${escapeRoomsHtml(room.supervisor || '')}" style="width: 100%; margin: 0 0 12px 0;">
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Описание:</label>
-                <input id="swalEditRoomDesc" class="swal2-input" value="${escapeHtml(room.description || '')}" style="width: 100%; margin: 0;">
+                <input id="swalEditRoomDesc" class="swal2-input" value="${escapeRoomsHtml(room.description || '')}" style="width: 100%; margin: 0;">
             </div>
         `,
         showCancelButton: true,
@@ -1712,7 +1793,7 @@ window.openEditRoomModal = async function (roomId) {
 window.deleteRoom = async function (roomId, roomNumber) {
     if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     const res = await Swal.fire({
-        title: `Изтриване на Стая № ${escapeHtml(roomNumber)}?`,
+        title: `Изтриване на Стая № ${escapeRoomsHtml(roomNumber)}?`,
         html: `Сигурни ли сте? Машините и инструментите в тази стая няма да се изтрият, а ще останат <b>незачислени</b>.`,
         icon: 'warning',
         showCancelButton: true,
@@ -1745,23 +1826,23 @@ window.openAssignMachineModal = async function (roomNumber, roomName) {
         let currentLoc = m.room_number ? ` (в Стая ${m.room_number})` : ` ⚠️ Без стая`;
         let isCurrent = String(m.room_number).trim() === String(roomNumber).trim();
         if (!isCurrent) {
-            optionsHtml += `<option value="${m.id}">${escapeHtml(m.name)}${currentLoc}</option>`;
+            optionsHtml += `<option value="${m.id}">${escapeRoomsHtml(m.name)}${escapeRoomsHtml(currentLoc)}</option>`;
         }
     });
 
     const { value: selectedMachineId } = await Swal.fire({
-        title: `🏭 Зачисляване на машина към Стая № ${roomNumber}`,
+        title: `🏭 Зачисляване на машина към Стая № ${escapeRoomsHtml(roomNumber)}`,
         html: `
             <div style="text-align: left; font-size: 0.9em;">
-                <p style="color: #475569; margin-top: 0;">Изберете съществуваща машина за <b>Стая ${roomNumber} (${escapeHtml(roomName)})</b>:</p>
+                <p style="color: #475569; margin-top: 0;">Изберете съществуваща машина за <b>Стая ${escapeRoomsHtml(roomNumber)} (${escapeRoomsHtml(roomName)})</b>:</p>
                 <select id="swalSelectMachine" class="swal2-select" style="width: 100%; margin: 10px 0;">
                     ${optionsHtml}
                 </select>
 
                 <div style="margin-top: 14px; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
                     <span style="font-size: 0.85em; color: #64748b;">Имате още една бройка от същия тип машина (напр. Бобинажна, Шлайф)?</span><br>
-                    <button type="button" class="btn" data-room="${escapeHtml(roomNumber)}" onclick="Swal.close(); openAddMachineModal(this.dataset.room);" style="margin-top: 6px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
-                        ➕ Регистрирай нова бройка машина за Стая ${escapeHtml(roomNumber)}
+                    <button type="button" class="btn" data-room="${escapeRoomsHtml(roomNumber)}" onclick="Swal.close(); openAddMachineModal(this.dataset.room);" style="margin-top: 6px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
+                        ➕ Регистрирай нова бройка машина за Стая ${escapeRoomsHtml(roomNumber)}
                     </button>
                 </div>
             </div>
@@ -1801,7 +1882,7 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
         let currentLoc = w.room_number ? ` (в Стая ${w.room_number})` : ` ⚠️ Без стая`;
         let isCurrent = String(w.room_number).trim() === String(roomNumber).trim();
         if (!isCurrent) {
-            optionsHtml += `<option value="${w.id}">${escapeHtml(w.name)}${currentLoc}</option>`;
+            optionsHtml += `<option value="${w.id}">${escapeRoomsHtml(w.name)}${escapeRoomsHtml(currentLoc)}</option>`;
         }
     });
 
@@ -1809,7 +1890,7 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
         title: `👥 Зачисляване на Работен пост`,
         html: `
             <div style="text-align: left; font-size: 0.9em;">
-                <p style="color: #475569; margin-top: 0;">Изберете работен пост за <b>Стая ${escapeHtml(roomNumber)} (${escapeHtml(roomName)})</b>:</p>
+                <p style="color: #475569; margin-top: 0;">Изберете работен пост за <b>Стая ${escapeRoomsHtml(roomNumber)} (${escapeRoomsHtml(roomName)})</b>:</p>
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Работен пост: <span style="color:#dc2626;">*</span></label>
                 <select id="swalSelectWorkstation" class="swal2-select" style="width: 100%; margin: 0 0 10px 0;">
                     ${optionsHtml}
@@ -1820,7 +1901,7 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
                 
                 <div style="margin-top: 14px; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 10px;">
                     <span style="font-size: 0.85em; color: #64748b;">Няма търсения пост в списъка?</span><br>
-                    <button type="button" class="btn" data-room="${escapeHtml(roomNumber)}" onclick="Swal.close(); openAddWorkstationModal(this.dataset.room);" style="margin-top: 6px; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
+                    <button type="button" class="btn" data-room="${escapeRoomsHtml(roomNumber)}" onclick="Swal.close(); openAddWorkstationModal(this.dataset.room);" style="margin-top: 6px; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; padding: 6px 14px; font-weight: 800; border-radius: 6px; cursor: pointer; font-size: 0.85em;">
                         ➕ Създай изцяло нов пост
                     </button>
                 </div>
@@ -1848,7 +1929,7 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
     if (formValues) {
         Swal.fire({ title: 'Зачисляване...', didOpen: () => Swal.showLoading() });
         let roomObj = globalRoomsCache.find(r => String(r.room_number) === String(roomNumber));
-        let floor = roomObj ? roomObj.floor : (roomNumber.startsWith('1') ? 'Етаж 1' : (roomNumber.startsWith('2') ? 'Етаж 2' : 'Етаж 3'));
+        let floor = getRoomFloor(roomObj || { room_number: roomNumber });
 
         try {
             let updatePayload = {
@@ -1876,8 +1957,8 @@ window.openAssignWorkstationModal = async function (roomNumber, roomName) {
 window.openAddWorkstationModal = async function (defaultRoomNum = '') {
     if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return window.showViewerReadOnlyAlert();
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(defaultRoomNum) === String(r.room_number) ? 'selected' : ''}>
-            Стая ${r.room_number} - ${escapeHtml(r.room_name)}
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(defaultRoomNum) === String(r.room_number) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} - ${escapeRoomsHtml(r.room_name)}
         </option>
     `).join('');
 
@@ -1918,7 +1999,7 @@ window.openAddWorkstationModal = async function (defaultRoomNum = '') {
             if (!roomNum) { Swal.showValidationMessage('Задължително изберете стая!'); return false; }
 
             let roomObj = globalRoomsCache.find(r => String(r.room_number) === String(roomNum));
-            let floor = roomObj ? roomObj.floor : (roomNum.startsWith('1') ? 'Етаж 1' : (roomNum.startsWith('2') ? 'Етаж 2' : 'Етаж 3'));
+            let floor = getRoomFloor(roomObj || { room_number: roomNum });
 
             return {
                 name: name,
@@ -1963,22 +2044,22 @@ window.openWorkstationDetailsModal = function (wsId) {
         html: `
             <div style="text-align: left; font-size: 0.92em; line-height: 1.6;">
                 <div style="background: #faf5ff; border: 1.5px solid #d8b4fe; border-radius: 10px; padding: 12px 16px; margin-bottom: 12px;">
-                    <div style="font-size: 1.25em; font-weight: 900; color: #581c87;">${escapeHtml(ws.name)}</div>
+                    <div style="font-size: 1.25em; font-weight: 900; color: #581c87;">${escapeRoomsHtml(ws.name)}</div>
                     <div style="font-size: 0.85em; color: #7e22ce; font-weight: bold; margin-top: 2px;">Ръчен / Групов производствен пост</div>
                 </div>
 
                 <table style="width:100%; border-collapse:collapse; font-size:0.95em;">
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold; width:45%;">📍 Стая / Локация:</td>
-                        <td style="padding:6px 0; font-weight:bold; color:#1e293b;">Стая ${escapeHtml(ws.room_number || '-')} ${ws.room_name ? '(' + escapeHtml(ws.room_name) + ')' : ''}</td>
+                        <td style="padding:6px 0; font-weight:bold; color:#1e293b;">Стая ${escapeRoomsHtml(ws.room_number || '-')} ${ws.room_name ? '(' + escapeRoomsHtml(ws.room_name) + ')' : ''}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">🏢 Етаж:</td>
-                        <td style="padding:6px 0; color:#1e293b;">${escapeHtml(ws.floor || '-')}</td>
+                        <td style="padding:6px 0; color:#1e293b;">${escapeRoomsHtml(ws.floor || '-')}</td>
                     </tr>
                     <tr style="border-bottom:1px solid #f1f5f9;">
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">🪑 Брой маси / Описание:</td>
-                        <td style="padding:6px 0; color:#1e293b; font-weight:600;">${escapeHtml(ws.notes || 'Няма въведено')}</td>
+                        <td style="padding:6px 0; color:#1e293b; font-weight:600;">${escapeRoomsHtml(ws.notes || 'Няма въведено')}</td>
                     </tr>
                     <tr>
                         <td style="padding:6px 0; color:#64748b; font-weight:bold;">⚡ Статус:</td>
@@ -2011,17 +2092,17 @@ window.openEditWorkstationModal = async function (wsId) {
     if (!ws) return;
 
     let roomOptions = globalRoomsCache.map(r => `
-        <option value="${r.room_number}" ${String(ws.room_number) === String(r.room_number) ? 'selected' : ''}>
-            Стая ${r.room_number} - ${escapeHtml(r.room_name)}
+        <option value="${escapeRoomsHtml(r.room_number)}" ${String(ws.room_number) === String(r.room_number) ? 'selected' : ''}>
+            Стая ${escapeRoomsHtml(r.room_number)} - ${escapeRoomsHtml(r.room_name)}
         </option>
     `).join('');
 
     const { value: formValues } = await Swal.fire({
-        title: `✏️ Редакция на ${escapeHtml(ws.name)}`,
+        title: `✏️ Редакция на ${escapeRoomsHtml(ws.name)}`,
         html: `
             <div style="text-align: left; font-size: 0.9em;">
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Наименование на пост: <span style="color:#dc2626;">*</span></label>
-                <input id="swalEditWsName" class="swal2-input" value="${escapeHtml(ws.name)}" style="width: 100%; margin: 0 0 10px 0;">
+                <input id="swalEditWsName" class="swal2-input" value="${escapeRoomsHtml(ws.name)}" style="width: 100%; margin: 0 0 10px 0;">
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Стая / Локация: <span style="color:#dc2626;">*</span></label>
                 <select id="swalEditWsRoom" class="swal2-select" style="width: 100%; margin: 0 0 10px 0;">
@@ -2029,7 +2110,7 @@ window.openEditWorkstationModal = async function (wsId) {
                 </select>
 
                 <label style="font-weight: 800; color: #334155; display: block; margin-bottom: 4px;">Описание / Брой маси:</label>
-                <input id="swalEditWsNotes" class="swal2-input" value="${escapeHtml(ws.notes || '')}" placeholder="напр. 4 работни маси" style="width: 100%; margin: 0;">
+                <input id="swalEditWsNotes" class="swal2-input" value="${escapeRoomsHtml(ws.notes || '')}" placeholder="напр. 4 работни маси" style="width: 100%; margin: 0;">
             </div>
         `,
         showCancelButton: true,
@@ -2175,9 +2256,9 @@ window.printRoomPassport = function (roomNumber) {
     let wsRows = workstations.map((w, idx) => `
         <tr>
             <td style="text-align:center;">${idx + 1}</td>
-            <td style="font-weight:bold;">${escapeHtml(w.name)}</td>
-            <td>${escapeHtml(w.notes || 'Ръчен работен пост')}</td>
-            <td style="text-align:center;">${escapeHtml(w.status === 'active' ? 'В експлоатация' : w.status)}</td>
+            <td style="font-weight:bold;">${escapeRoomsHtml(w.name)}</td>
+            <td>${escapeRoomsHtml(w.notes || 'Ръчен работен пост')}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(w.status === 'active' ? 'В експлоатация' : w.status)}</td>
         </tr>
     `).join('');
     if (!wsRows) {
@@ -2187,10 +2268,10 @@ window.printRoomPassport = function (roomNumber) {
     let machinesRows = machines.map((m, idx) => `
         <tr>
             <td style="text-align:center;">${idx + 1}</td>
-            <td style="font-weight:bold;">${escapeHtml(m.name)}</td>
-            <td style="text-align:center;">${escapeHtml(m.code || '-')}</td>
-            <td style="text-align:center;">${escapeHtml(m.model || '-')}</td>
-            <td style="text-align:center;">${escapeHtml(m.status === 'active' ? 'В експлоатация' : m.status)}</td>
+            <td style="font-weight:bold;">${escapeRoomsHtml(m.name)}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(m.code || '-')}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(m.model || '-')}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(m.status === 'active' ? 'В експлоатация' : m.status)}</td>
         </tr>
     `).join('');
     if (!machinesRows) {
@@ -2200,11 +2281,11 @@ window.printRoomPassport = function (roomNumber) {
     let toolsRows = tools.map((t, idx) => `
         <tr>
             <td style="text-align:center;">${idx + 1}</td>
-            <td style="font-weight:bold; font-family:monospace; text-align:center;">${escapeHtml(t.tool_code)}</td>
-            <td>${escapeHtml(t.tool_name)}</td>
-            <td style="text-align:center;">${escapeHtml(t.serial_number || '-')}</td>
-            <td style="text-align:center;">${escapeHtml(t.location_detail || 'Общо')}</td>
-            <td style="text-align:center;">${escapeHtml(t.calibration_due || '-')}</td>
+            <td style="font-weight:bold; font-family:monospace; text-align:center;">${escapeRoomsHtml(t.tool_code)}</td>
+            <td>${escapeRoomsHtml(t.tool_name)}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(t.serial_number || '-')}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(t.location_detail || 'Общо')}</td>
+            <td style="text-align:center;">${escapeRoomsHtml(t.calibration_due || '-')}</td>
         </tr>
     `).join('');
     if (!toolsRows) {
@@ -2216,7 +2297,7 @@ window.printRoomPassport = function (roomNumber) {
         <html lang="bg">
         <head>
             <meta charset="UTF-8">
-            <title>Опис на оборудването - Стая ${escapeHtml(roomNumber)}</title>
+            <title>Опис на оборудването - Стая ${escapeRoomsHtml(roomNumber)}</title>
             <style>
                 body { font-family: 'Times New Roman', serif; margin: 20px; color: black; background: white; }
                 h1, h2, h3 { margin: 4px 0; text-align: center; }
@@ -2242,11 +2323,11 @@ window.printRoomPassport = function (roomNumber) {
 
             <div class="meta-box">
                 <div style="display:flex; justify-content:space-between;">
-                    <div><b>Номер на помещение:</b> СТАЯ № ${escapeHtml(roomNumber)}</div>
-                    <div><b>Етаж:</b> ${escapeHtml(room.floor || '')}</div>
+                    <div><b>Номер на помещение:</b> СТАЯ № ${escapeRoomsHtml(roomNumber)}</div>
+                    <div><b>Етаж:</b> ${escapeRoomsHtml(room.floor || '')}</div>
                 </div>
-                <div><b>Наименование:</b> ${escapeHtml(room.room_name)}</div>
-                <div><b>Отговорник на стаята:</b> ${escapeHtml(room.supervisor || 'Няма посочен')}</div>
+                <div><b>Наименование:</b> ${escapeRoomsHtml(room.room_name)}</div>
+                <div><b>Отговорник на стаята:</b> ${escapeRoomsHtml(room.supervisor || 'Няма посочен')}</div>
                 <div><b>Дата на изготвяне на описа:</b> ${todayStr} г.</div>
             </div>
 
@@ -2305,7 +2386,7 @@ window.printRoomPassport = function (roomNumber) {
                 </div>
                 <div>
                     <div><b>Отговорник на стаята:</b> ..............................</div>
-                    <div style="font-size:11px; color:#64748b;">(${escapeHtml(room.supervisor || 'подпис')})</div>
+                    <div style="font-size:11px; color:#64748b;">(${escapeRoomsHtml(room.supervisor || 'подпис')})</div>
                 </div>
             </div>
         </body>
@@ -2320,13 +2401,3 @@ window.printRoomPassport = function (roomNumber) {
     win.document.write(printHtml);
     win.document.close();
 };
-
-function escapeHtml(str) {
-    if (str === undefined || str === null) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}

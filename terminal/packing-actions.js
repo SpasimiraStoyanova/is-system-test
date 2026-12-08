@@ -189,7 +189,7 @@ async function handlePackingSubmit(taskId, btn) {
     } else {
         // Кашонът е ПОПЪЛНЕН -> Директен запис в съответния кашон
         Swal.fire({ 
-            title: `Запис в Кашон № ${boxNum}`, 
+            title: `Запис в Кашон № ${escapeHtml(boxNum)}`, 
             html: `Ще отчетете <b style="color:#2563eb; font-size:1.3em;">${val} бр.</b> от:<br><b style="font-size:1.15em; color:#0f172a;">${escapeHtml(taskData.name)}</b><br><span style="color:#64748b; font-size:0.9em;">(План: ${escapeHtml(taskData.plan_name)})</span><br><br>директно в <b style="color:#0369a1; font-size:1.25em;">Кашон № ${escapeHtml(boxNum)}</b>.`, 
             icon: 'question', 
             showCancelButton: true, 
@@ -282,7 +282,7 @@ async function executeBoxAssignment(btn) {
     let itemsSummaryHtml = assignments.map(a => `• <b>${escapeHtml(a.item.name)}</b>: <b style="color:#0284c7;">${a.qty} бр.</b> <span style="color:#64748b; font-size:0.85em;">(${escapeHtml(a.item.plan_name)})</span>`).join('<br>');
 
     Swal.fire({
-        title: `Кашон № ${boxNum}`,
+        title: `Кашон № ${escapeHtml(boxNum)}`,
         html: `Сигурни ли сте, че поставяте в <b style="color:#0369a1; font-size:1.2em;">Кашон № ${escapeHtml(boxNum)}</b>:<br><br><div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:12px; text-align:left; font-size:0.95em;">${itemsSummaryHtml}<br><hr style="border:none; border-top:1px dashed #cbd5e1; margin:8px 0;"><div style="font-weight:900; color:#0f172a; text-align:right;">Общо за кашона: ${totalQty} бр.</div></div>`,
         icon: 'question',
         showCancelButton: true,
@@ -343,7 +343,17 @@ async function executeBoxAssignment(btn) {
                                     "Дата": new Date().toISOString(),
                                     "Време Старт": r['Време Старт'] || new Date().toISOString()
                                 }]);
-                            if (insErr) throw insErr;
+                            if (insErr) {
+                                try {
+                                    await client
+                                        .from('otcheti')
+                                        .update({ "Количество": rQty })
+                                        .eq('id', r.id);
+                                } catch (rbErr) {
+                                    console.error('Rollback error for report id ' + r.id + ':', rbErr);
+                                }
+                                throw insErr;
+                            }
 
                             remainingToAssign = 0;
                         }
@@ -477,14 +487,17 @@ async function renameBoxByIndex(idx) {
         Swal.fire({ title: 'Преименуване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
         try {
-            const { error: updErr } = await client
+            const { data: updatedRows, error: updErr } = await client
                 .from('otcheti')
                 .update({ "Операция": "Опаковане - Кашон № " + cleanNewBox })
-                .eq('Операция', 'Опаковане - Кашон № ' + oldBoxNum)
                 .eq('Статус', 'Отчетено')
-                .in('id', reportIds);
+                .in('id', reportIds)
+                .select('id');
             
             if (updErr) throw updErr;
+            if (!updatedRows || updatedRows.length === 0) {
+                throw new Error('Не бяха открити записи за преименуване на този кашон.');
+            }
 
             Swal.fire('Успешно!', `Кашон № ${escapeHtml(oldBoxNum)} беше преименуван на № ${escapeHtml(cleanNewBox)}.`, 'success').then(() => {
                 loadTasks(false);
@@ -520,14 +533,17 @@ async function unpackBoxByIndex(idx) {
             Swal.fire({ title: 'Разопаковане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
             try {
-                const { error: updErr } = await client
+                const { data: updatedRows, error: updErr } = await client
                     .from('otcheti')
                     .update({ "Операция": "Опаковане" })
-                    .eq('Операция', 'Опаковане - Кашон № ' + boxNum)
                     .eq('Статус', 'Отчетено')
-                    .in('id', reportIds);
+                    .in('id', reportIds)
+                    .select('id');
                 
                 if (updErr) throw updErr;
+                if (!updatedRows || updatedRows.length === 0) {
+                    throw new Error('Не бяха открити записи за разопаковане на този кашон.');
+                }
 
                 Swal.fire('Разопакован!', `Детайлите от Кашон № ${escapeHtml(boxNum)} бяха върнати в чакащи за кашон.`, 'success').then(() => {
                     loadTasks(false);

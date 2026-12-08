@@ -226,7 +226,7 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
             return;
         }
 
-        const expectedPassword = data[0].password;
+        const expectedPassword = String(data[0].password ?? '').trim();
         if (!expectedPassword) {
             Swal.fire({
                 icon: 'info',
@@ -237,7 +237,7 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
             return;
         }
 
-        if (enteredPassword.trim() !== expectedPassword.trim()) {
+        if (String(enteredPassword || '').trim() !== expectedPassword) {
             Swal.fire({
                 icon: 'error',
                 title: 'Грешна парола!',
@@ -276,6 +276,23 @@ function closeTerminalDossier() {
 // ========================================================
 // ТАБ 1: ДОКУМЕНТИ И ФИШОВЕ
 // ========================================================
+async function listAllTermDossierFiles(folderPath) {
+    const allFiles = [];
+    const pageSize = 100;
+    let offset = 0;
+    while (offset < 50000) {
+        const { data, error } = await termDosietaClient.storage
+            .from('dosieta')
+            .list(folderPath, { limit: pageSize, offset });
+        if (error) return { data: allFiles, error };
+        if (!Array.isArray(data) || data.length === 0) break;
+        allFiles.push(...data);
+        if (data.length < pageSize) break;
+        offset += data.length;
+    }
+    return { data: allFiles, error: null };
+}
+
 async function loadTermDocs(email) {
     const listDiv = document.getElementById('termDocsList');
     if (!listDiv) return;
@@ -283,7 +300,7 @@ async function loadTermDocs(email) {
 
     try {
         const folderEmail = dossierNorm(email);
-        const { data, error } = await termDosietaClient.storage.from('dosieta').list(folderEmail);
+        const { data, error } = await listAllTermDossierFiles(folderEmail);
         if (error) throw error;
 
         currentTermDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
@@ -485,6 +502,7 @@ async function loadTermAttendance(email) {
             .from('chekiraniya')
             .select('*')
             .ilike('Имейл', escapeDossierIlike(String(email || '').trim()))
+            .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
             .order('Време', { ascending: false })
             .limit(50);
 
@@ -543,7 +561,12 @@ function renderTermAttendanceList() {
     const listDiv = document.getElementById('termAttendanceList');
     if (!listDiv) return;
 
-    if (!currentTermAttendance || currentTermAttendance.length === 0) {
+    const allowedActions = ['Влизане', 'Излизане', 'Авто излизане'];
+    const attendanceItems = (currentTermAttendance || []).filter(item =>
+        allowedActions.includes(String(item && item['Действие'] ? item['Действие'] : '').trim())
+    );
+
+    if (attendanceItems.length === 0) {
         listDiv.innerHTML = `
             <div style="text-align:center; padding:35px 20px; color:#94a3b8; background:white; border:1px dashed #cbd5e1; border-radius:12px;">
                 <div style="font-size:2.2em; margin-bottom:8px;">🕒</div>
@@ -555,10 +578,10 @@ function renderTermAttendanceList() {
     }
 
     let html = '<div style="display:flex; flex-direction:column; gap:8px;">';
-    currentTermAttendance.forEach(item => {
+    attendanceItems.forEach(item => {
         const parsedTime = parseDossierUtcDate(item['Време']);
         const timeStr = parsedTime ? parsedTime.toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        const action = String(item['Действие'] || '');
+        const action = String(item['Действие'] || '').trim();
         const note = String(item['Бележка'] || '');
         const loc = String(item['Локация'] || '').trim();
 
@@ -567,7 +590,7 @@ function renderTermAttendanceList() {
             actionHtml = `<span style="background:#dcfce7; color:#15803d; border:1px solid #bbf7d0; padding:3px 10px; border-radius:14px; font-weight:800; font-size:0.82em;">🟢 Влизане</span>`;
         } else if (action === 'Излизане') {
             actionHtml = `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; padding:3px 10px; border-radius:14px; font-weight:800; font-size:0.82em;">🔴 Излизане</span>`;
-        } else {
+        } else if (action === 'Авто излизане') {
             actionHtml = `<span style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:3px 10px; border-radius:14px; font-weight:800; font-size:0.82em;">🕒 Авто излизане</span>`;
         }
 
@@ -1339,7 +1362,7 @@ window.checkDossierNotifications = async function (force = false) {
         const curMonthName = DOSSIER_MONTHS_BG[now.getMonth()];
 
         const [docsRes, persRes, auditsRes, workers3sRes, salaryRes, protoRes] = await Promise.all([
-            termDosietaClient.storage.from('dosieta').list(emailNorm),
+            listAllTermDossierFiles(emailNorm),
             termDosietaClient.from('personal').select('Име').ilike('Имейл', escapeDossierIlike(emailNorm)).limit(1),
             fetchDossierRowsPaged('audit_3s_logs', 'id, sector, target_type, target_name', null, { col: 'created_at', asc: false }),
             termDosietaClient.from('audit_3s_workers').select('sector, worker_name').eq('is_active', true),

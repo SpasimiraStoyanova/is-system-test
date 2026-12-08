@@ -578,7 +578,8 @@
           Swal.fire('Отказан достъп', 'Достъпът на вашия профил е временно блокиран.', 'error');
           return;
         }
-        if (!userRow.password) {
+        const expectedPassword = String(userRow.password ?? '').trim();
+        if (!expectedPassword) {
           Swal.fire({
             icon: 'info',
             title: 'Няма зададена парола',
@@ -588,7 +589,7 @@
           return;
         }
 
-        if (userRow.password.trim() !== password) {
+        if (expectedPassword !== String(password || '').trim()) {
           Swal.fire({
             icon: 'error',
             title: 'Грешна парола!',
@@ -668,13 +669,32 @@
 
       try {
         const normTarget = (v) => String(v || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+        const escapeIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+        const escapePgOrVal = (v) => `"${String(v || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
         const userNameNorm = normTarget(currentUser.name);
         const userEmailNorm = normTarget(currentUser.email);
+
+        const targetVariants = Array.from(new Set([
+          String(currentUser.name || '').trim(),
+          String(currentUser.name || '').replace(/[\u00A0\s]+/g, ' ').trim(),
+          String(currentUser.email || '').trim()
+        ].filter(Boolean)));
+
+        if (targetVariants.length === 0) {
+          banner.style.display = 'none';
+          return;
+        }
+
+        const orFilter = targetVariants
+          .map(v => `target_name.ilike.${escapePgOrVal(escapeIlike(v))}`)
+          .join(',');
+
         const { data: rawAudits, error } = await portalClient
           .from('audit_3s_logs')
           .select('*')
+          .or(orFilter)
           .order('created_at', { ascending: false })
-          .limit(200);
+          .limit(50);
         if (error) throw error;
 
         const data = (rawAudits || []).filter(a => {
@@ -828,8 +848,19 @@
 
       try {
         const folderEmail = String(currentUser.email || '').trim().toLowerCase();
-        const { data, error } = await portalClient.storage.from('dosieta').list(folderEmail);
-        if (error) throw error;
+        const data = [];
+        const pageSize = 100;
+        let offset = 0;
+        while (offset < 50000) {
+          const { data: pageData, error } = await portalClient.storage
+            .from('dosieta')
+            .list(folderEmail, { limit: pageSize, offset });
+          if (error) throw error;
+          if (!Array.isArray(pageData) || pageData.length === 0) break;
+          data.push(...pageData);
+          if (pageData.length < pageSize) break;
+          offset += pageData.length;
+        }
 
         allUserDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
         // Sort newest first

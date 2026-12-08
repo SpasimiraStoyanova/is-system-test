@@ -1194,8 +1194,7 @@ window.loadInvoiceArchive = async function() {
     tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Зареждане на архивирани фактури...</td></tr>';
 
     try {
-        const { data, error } = await client.from('acc_invoices_archive').select('*').order('created_at', { ascending: false });
-        if (error) throw error;
+        const data = await fetchAllRows(() => client.from('acc_invoices_archive').select('*').order('created_at', { ascending: false }).order('id', { ascending: false }));
 
         archivedInvoicesList = data || [];
         if (badge) badge.innerText = `${archivedInvoicesList.length} архивирани фактури`;

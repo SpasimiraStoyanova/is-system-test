@@ -147,8 +147,8 @@ async function fetchAndRenderData() {
     document.getElementById('loading').style.display = 'flex';
     
     // Convert to ISO range covering full days in UTC relative to local
-    let startIso = new Date(dateFrom + 'T00:00:00').toISOString();
-    let endIso = new Date(dateTo + 'T23:59:59').toISOString();
+    let startIso = new Date(dateFrom + 'T00:00:00.000').toISOString();
+    let endIso = new Date(dateTo + 'T23:59:59.999').toISOString();
     
     try {
         const [otchetiData, routesData] = await Promise.all([

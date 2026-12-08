@@ -29,6 +29,25 @@ function parseReportLocalDate(dateStr) {
     return new Date(dateStr);
 }
 
+function normalizeReportUtc(val) {
+    if (typeof normalizeUtcIsoString === 'function') return normalizeUtcIsoString(val);
+    const pVal = String(val || '').trim();
+    if (pVal.includes('T') && !pVal.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(pVal)) {
+        return pVal + 'Z';
+    }
+    return pVal;
+}
+
+function isReportDiscrepancyNote(notesStr) {
+    if (!notesStr) return false;
+    try {
+        const parsed = JSON.parse(notesStr);
+        return Boolean(parsed && parsed.type === 'discrepancy');
+    } catch (e) {
+        return /"type"\s*:\s*"discrepancy"/.test(String(notesStr));
+    }
+}
+
 function escapeReportHtml(str) {
     if (str === undefined || str === null) return '';
     return String(str)
@@ -104,10 +123,48 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
                 if (ord && ord.column) q = q.order(ord.column, { ascending: ord.ascending !== false });
                 return q.limit(1000);
             };
+        const invPromise = (typeof window.computeSkladData === 'function')
+            ? window.computeSkladData().then(rows => ({ data: rows || [], fromCompute: true }), () => ({ data: [], fromCompute: true }))
+            : Promise.all([
+                fetchAll('inventory', '*').then(res => res, () => ({ data: [] })),
+                fetchAll('sklad_bufferi', '*').then(res => res, () => ({ data: [] }))
+            ]).then(([iRes, bRes]) => {
+                const invRows = iRes.data || [];
+                const bufRows = bRes.data || [];
+                const bufMap = {};
+                bufRows.forEach(b => {
+                    const c = String(b['ID Детайл'] || '').trim().toLowerCase();
+                    const op = String(b['Операция'] || '').trim().toLowerCase() || 'готов продукт';
+                    bufMap[c + '||' + op] = parseFloat(b['Буфер']) || 0;
+                });
+                const merged = invRows.map(inv => {
+                    const c = String(inv['ID Детайл'] || '').trim().toLowerCase();
+                    const op = String(inv['Операция'] || '').trim().toLowerCase();
+                    return Object.assign({}, inv, {
+                        'Минимално количество/Буфер': bufMap[c + '||' + op] || 0
+                    });
+                });
+                bufRows.forEach(b => {
+                    const c = String(b['ID Детайл'] || '').trim().toLowerCase();
+                    const opRaw = String(b['Операция'] || '').trim() || 'Готов продукт';
+                    const op = opRaw.toLowerCase();
+                    const buf = parseFloat(b['Буфер']) || 0;
+                    if (buf > 0 && !merged.some(m => String(m['ID Детайл'] || '').trim().toLowerCase() === c && String(m['Операция'] || '').trim().toLowerCase() === op)) {
+                        merged.push({
+                            'ID Детайл': b['ID Детайл'],
+                            'Операция': opRaw,
+                            'Общо': 0,
+                            'Минимално количество/Буфер': buf
+                        });
+                    }
+                });
+                return { data: merged, fromCompute: false };
+            });
+
         const [otchetiRes, skladRes, invRes, eventsRes, persRes, reqsRes] = await Promise.all([
             fetchAll('otcheti', '*', q => q.gte('Дата', startIso).lte('Дата', endIso), { column: 'Дата', ascending: false }).then(res => res, () => ({ data: [] })),
             fetchAll('sklad', '*').then(res => res, () => ({ data: [] })),
-            fetchAll('inventory', '*').then(res => res, () => ({ data: [] })),
+            invPromise,
             fetchAll('factory_events', '*').then(res => res, () => ({ data: [] })),
             fetchAll('personal', 'Имейл, Име, Длъжност').then(res => res, () => ({ data: [] })),
             fetchAll('material_requests', '*').then(res => res, () => ({ data: [] }))
@@ -118,8 +175,8 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         const inventory = invRes.data || [];
         const events = eventsRes.data || [];
         const personal = persRes.data || [];
-        const pendingDiscrepancies = (reqsRes && reqsRes.data ? reqsRes.data : []).filter(r => 
-            r.status === 'Чакаща' && r.notes && r.notes.includes('"type":"discrepancy"')
+        const pendingDiscrepancies = (reqsRes && reqsRes.data ? reqsRes.data : []).filter(r =>
+            r.status === 'Чакаща' && isReportDiscrepancyNote(r.notes)
         );
 
         // Personal mapping
@@ -131,18 +188,33 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         // 1. Production KPIs
         let totalProducedQty = 0;
         let totalScrapQty = 0;
-        let totalReportsCount = otcheti.length;
+        let totalReportsCount = 0;
         const activeOperatorsSet = new Set();
         const itemStats = {}; // { 'Part': { code, produced, scrap, ops: Set, lastDate } }
         const operatorStats = {}; // { 'Operator': { name, produced, scrap, count } }
+        const excludedStatuses = new Set(['започната', 'прекъсната', 'авто-приключена']);
 
         otcheti.forEach(r => {
-            const opName = String(r['Оператор'] || 'Неизвестен').trim();
+            const rawOpName = String(r['Оператор'] || '').trim();
+            const rawOpLower = rawOpName.toLowerCase();
+            const status = String(r['Статус'] || '').trim();
+            const statusLower = status.toLowerCase();
+            if (
+                rawOpName === 'СИСТЕМА (Бракуван Компонент)' ||
+                rawOpLower.startsWith('система (корекция') ||
+                rawOpName === 'СИСТЕМА (Експедиция)' ||
+                rawOpName === 'СИСТЕМА (Ръчно добавен)' ||
+                excludedStatuses.has(statusLower)
+            ) {
+                return;
+            }
+
+            const opName = rawOpName || 'Неизвестен';
             activeOperatorsSet.add(opName);
+            totalReportsCount += 1;
 
             const part = String(r['ID Детайл'] || 'Н/А').trim();
             const qty = parseFloat(r['Количество']) || 0;
-            const status = String(r['Статус'] || '').trim();
             const operation = String(r['Операция'] || '').trim();
             const isScrap = status === 'Брак' || operation.toLowerCase().includes('брак');
 
@@ -373,7 +445,7 @@ function renderReportUI(data) {
                                     const total = it.produced + it.scrap;
                                     const pct = total > 0 ? ((it.scrap / total) * 100).toFixed(1) : '0';
                                     const opsList = Array.from(it.ops).join(', ') || '—';
-                                    const lastDateStr = it.lastDate ? new Date(it.lastDate).toLocaleDateString('bg-BG') : '—';
+                                    const lastDateStr = it.lastDate ? new Date(normalizeReportUtc(it.lastDate)).toLocaleDateString('bg-BG') : '—';
                                     return `
                                         <tr>
                                             <td style="font-weight: 800; color:#1e293b;">${escapeReportHtml(it.code)}</td>
@@ -492,7 +564,7 @@ function renderReportUI(data) {
                                                 ${e.event_date ? parseReportLocalDate(e.event_date).toLocaleDateString('bg-BG') : '—'}
                                                 ${isOverdue ? '<span style="color:#b91c1c; font-size:0.75em; margin-left:4px;">(Просрочено!)</span>' : ''}
                                             </td>
-                                            <td style="font-weight:800; color:#4338ca;">${escapeReportHtml(e.machine_name || 'Н/А')}</td>
+                                            <td style="font-weight:800; color:#4338ca;">${escapeReportHtml(e.machine_name || e.category || 'Цял завод')}</td>
                                             <td style="font-weight:600; color:#1e293b;">${escapeReportHtml(e.title || 'Поддръжка')}</td>
                                             <td style="text-align:center;"><span class="resolver-pill" style="background:#fee2e2; color:#b91c1c; font-size:0.75em;">${escapeReportHtml(e.priority || 'Нормален')}</span></td>
                                             <td style="text-align:right;"><span class="resolver-pill" style="background:#fef3c7; color:#92400e; font-size:0.75em;">⏳ В очакване</span></td>
@@ -513,10 +585,11 @@ function toggleCustomReportDates(e) {
     const evt = e || window.event;
     currentReportPeriod = 'custom';
     const row = document.getElementById('reportCustomDatesRow');
-    if (row) row.style.display = row.style.display === 'none' ? 'flex' : 'none';
+    if (row) row.style.display = 'flex';
     const pills = document.querySelectorAll('.report-pill-btn');
     pills.forEach(p => p.classList.remove('active'));
-    if (evt && evt.target) evt.target.classList.add('active');
+    const btn = evt && evt.target ? evt.target.closest('.report-pill-btn') : null;
+    if (btn) btn.classList.add('active');
 }
 
 function generateReportTextSummary() {
@@ -552,7 +625,8 @@ function generateReportTextSummary() {
     if (d.upcomingEvents.length > 0) {
         text += `\n🔧 *ПРЕДСТОЯЩ СЕРВИЗ & ПОДДРЪЖКА:*\n`;
         d.upcomingEvents.slice(0, 3).forEach(e => {
-            text += `• ${e.machine_name}: ${e.title} (${e.event_date})\n`;
+            const targetObj = e.machine_name || e.category || 'Цял завод';
+            text += `• ${targetObj}: ${e.title || 'Поддръжка'} (${e.event_date || '—'})\n`;
         });
     }
 

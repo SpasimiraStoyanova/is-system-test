@@ -288,12 +288,13 @@ async function loadData() {
 
     try {
         const selectedMonth = document.getElementById('month-picker').value || getMonthString();
-        
-        let dStart = new Date(selectedMonth + '-01');
+        const [selYear, selMonth] = selectedMonth.split('-').map(Number);
+
+        let dStart = new Date(selYear, selMonth - 1, 1);
         dStart.setMonth(dStart.getMonth() - 1);
         let prevMonthStr = `${dStart.getFullYear()}-${String(dStart.getMonth() + 1).padStart(2,'0')}-01`;
 
-        let dEnd = new Date(selectedMonth + '-01');
+        let dEnd = new Date(selYear, selMonth - 1, 1);
         dEnd.setMonth(dEnd.getMonth() + 2);
         dEnd.setDate(0);
         let nextMonthStr = `${dEnd.getFullYear()}-${String(dEnd.getMonth() + 1).padStart(2,'0')}-${String(dEnd.getDate()).padStart(2,'0')}`;
@@ -1163,7 +1164,7 @@ function renderMonthlyOverview() {
         let opDone = 0;
         rangeOtcheti.forEach(r => {
             if (String(r['Оператор']).trim() === opName) {
-                let isBobini = globalState.targetItems.some(item => 
+                let isBobini = overviewItems.some(item => 
                     normalizeStr(r['ID Детайл']) === normalizeStr(item.detailName) && 
                     normalizeStr(r['Операция']) === normalizeStr(item.operationName)
                 );

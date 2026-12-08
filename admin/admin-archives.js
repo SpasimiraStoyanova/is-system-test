@@ -58,6 +58,11 @@ async function loadArchiveFallbackData(targetMonth, targetYear, planRows, bomDat
     };
 }
 
+const ARCHIVE_BG_MONTH_MAP = {
+    'януари': 0, 'февруари': 1, 'март': 2, 'април': 3, 'май': 4, 'юни': 5,
+    'юли': 6, 'август': 7, 'септември': 8, 'октомври': 9, 'ноември': 10, 'декември': 11
+};
+
 async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false) {
     try {
         if (!isManual) {
@@ -97,7 +102,7 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
             .limit(1);
         
         let startData = [];
-        if (startSnapRes.data && startSnapRes.data.length > 0) {
+        if (startSnapRes.data && startSnapRes.data.length > 0 && Array.isArray(startSnapRes.data[0].inventory_data)) {
             startData = startSnapRes.data[0].inventory_data;
         }
 
@@ -117,13 +122,29 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
         let bomData = bomRes.data || [];
         let nomData = nomRes.data || [];
 
-        // 5. Отчети за брака и изпълнението
-        let otchetiData = [];
+        // 5. Отчети за брака и изпълнението (по ID План + необвързани отчети от същия месец)
+        let otchetiMap = new Map();
         if (planIds.length > 0) {
             const otchetiRes = await fetchAllArchiveRows('otcheti', '*', q => q.in('ID План', planIds));
             if (otchetiRes.error) throw otchetiRes.error;
-            otchetiData = otchetiRes.data || [];
+            (otchetiRes.data || []).forEach(r => otchetiMap.set(r.id, r));
         }
+        const monthIdx = ARCHIVE_BG_MONTH_MAP[String(targetMonth || '').trim().toLowerCase()];
+        const yearNum = parseInt(targetYear, 10);
+        if (monthIdx !== undefined && !isNaN(yearNum)) {
+            const mStartIso = new Date(yearNum, monthIdx, 1, 0, 0, 0, 0).toISOString();
+            const mEndIso = new Date(yearNum, monthIdx + 1, 0, 23, 59, 59, 999).toISOString();
+            const unlinkedRes = await fetchAllArchiveRows(
+                'otcheti',
+                '*',
+                q => q.is('ID План', null).gte('Дата', mStartIso).lte('Дата', mEndIso)
+            );
+            if (unlinkedRes.error) throw unlinkedRes.error;
+            (unlinkedRes.data || []).forEach(r => {
+                if (!otchetiMap.has(r.id)) otchetiMap.set(r.id, r);
+            });
+        }
+        let otchetiData = Array.from(otchetiMap.values());
             
         let itemDiffs = {}; 
         startData.forEach(row => {
@@ -162,21 +183,59 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
             generated_at: new Date().toISOString()
         };
 
-        // Записваме краен snapshot и архива
-        const { error: snapErr } = await client.from('plan_snapshots').insert([{
-            plan_name: targetMonth,
-            plan_year: targetYear,
-            snapshot_type: 'end',
-            inventory_data: endSkladRes
-        }]);
-        if (snapErr) throw snapErr;
+        // Записваме или обновяваме краен snapshot и архива за същия месец и година
+        const nowIso = new Date().toISOString();
+        const { data: existingEndSnaps, error: snapFindErr } = await client.from('plan_snapshots')
+            .select('id')
+            .eq('plan_name', targetMonth)
+            .eq('plan_year', targetYear)
+            .eq('snapshot_type', 'end')
+            .order('created_at', { ascending: false });
+        if (snapFindErr) throw snapFindErr;
+        if (existingEndSnaps && existingEndSnaps.length > 0) {
+            const extraSnapIds = existingEndSnaps.slice(1).map(s => s.id);
+            if (extraSnapIds.length > 0) {
+                const { error: delSnapErr } = await client.from('plan_snapshots').delete().in('id', extraSnapIds);
+                if (delSnapErr) throw delSnapErr;
+            }
+            const { error: snapUpdErr } = await client.from('plan_snapshots')
+                .update({ inventory_data: endSkladRes, created_at: nowIso })
+                .eq('id', existingEndSnaps[0].id);
+            if (snapUpdErr) throw snapUpdErr;
+        } else {
+            const { error: snapErr } = await client.from('plan_snapshots').insert([{
+                plan_name: targetMonth,
+                plan_year: targetYear,
+                snapshot_type: 'end',
+                inventory_data: endSkladRes
+            }]);
+            if (snapErr) throw snapErr;
+        }
 
-        const { error: archErr } = await client.from('plan_archives').insert([{
-            plan_name: targetMonth,
-            plan_year: targetYear,
-            archive_data: finalArchiveData
-        }]);
-        if (archErr) throw archErr;
+        const { data: existingArchs, error: archFindErr } = await client.from('plan_archives')
+            .select('id')
+            .eq('plan_name', targetMonth)
+            .eq('plan_year', targetYear)
+            .order('created_at', { ascending: false });
+        if (archFindErr) throw archFindErr;
+        if (existingArchs && existingArchs.length > 0) {
+            const extraArchIds = existingArchs.slice(1).map(a => a.id);
+            if (extraArchIds.length > 0) {
+                const { error: delArchErr } = await client.from('plan_archives').delete().in('id', extraArchIds);
+                if (delArchErr) throw delArchErr;
+            }
+            const { error: archUpdErr } = await client.from('plan_archives')
+                .update({ archive_data: finalArchiveData, created_at: nowIso })
+                .eq('id', existingArchs[0].id);
+            if (archUpdErr) throw archUpdErr;
+        } else {
+            const { error: archErr } = await client.from('plan_archives').insert([{
+                plan_name: targetMonth,
+                plan_year: targetYear,
+                archive_data: finalArchiveData
+            }]);
+            if (archErr) throw archErr;
+        }
         
         console.log(`Архивът за ${targetMonth} ${targetYear} е генериран успешно!`);
         return true;
@@ -332,10 +391,21 @@ async function renderArchivesTab() {
         </div>
     `;
 
-    const { data, error } = await fetchAllArchiveRows('plan_archives', '*', null, { column: 'created_at', ascending: false });
+    const [{ data, error }, plansSummaryRes] = await Promise.all([
+        fetchAllArchiveRows('plan_archives', 'id, plan_name, plan_year, created_at', null, { column: 'created_at', ascending: false }),
+        fetchAllArchiveRows('plan', '"Месец", "Година"')
+    ]);
     if (error) {
         tableBody.innerHTML = `<tr><td colspan="4" style="color:#ef4444; padding:20px;">Грешка: ${archEsc(error.message)}</td></tr>`;
         return;
+    }
+
+    const planCountsByPeriod = {};
+    if (plansSummaryRes && !plansSummaryRes.error && Array.isArray(plansSummaryRes.data)) {
+        plansSummaryRes.data.forEach(p => {
+            const key = `${String(p['Месец'] || '').trim().toLowerCase()}||${String(p['Година'] || '').trim()}`;
+            planCountsByPeriod[key] = (planCountsByPeriod[key] || 0) + 1;
+        });
     }
 
     if (!data || data.length === 0) {
@@ -361,12 +431,8 @@ async function renderArchivesTab() {
         let dateObj = new Date(arch.created_at);
         let dateStr = dateObj.toLocaleDateString('bg-BG') + ' ' + dateObj.toLocaleTimeString('bg-BG', { hour: '2-digit', minute: '2-digit' });
         
-        let planCount = 0;
-        if (arch.archive_data && arch.archive_data.plans) {
-            planCount = arch.archive_data.plans.length;
-        } else if (arch.archive_data && arch.archive_data.details) {
-            planCount = Object.keys(arch.archive_data.details).length;
-        }
+        const periodKey = `${String(arch.plan_name || '').trim().toLowerCase()}||${String(arch.plan_year || '').trim()}`;
+        const planCount = planCountsByPeriod[periodKey] || 0;
 
         const safeId = Number(arch.id);
         const encName = encodeURIComponent(String(arch.plan_name ?? ''));
@@ -480,7 +546,7 @@ async function openArchiveTreeModal(archiveId) {
                 let effectiveMult = multiplier * childMult;
                 let totalNeeded = rootTargetQty * effectiveMult;
 
-                uniquePartsSet.add(childCode);
+                if (childCode) uniquePartsSet.add(childCode.toLowerCase());
 
                 let nom = nomMap[childCode.toLowerCase()] || {};
                 let childName = nom['Вътрешно име'] || childCode;
@@ -563,7 +629,7 @@ async function openArchiveTreeModal(archiveId) {
             totalUnits += targetQty;
 
             let rootCode = codeByName[rootName.toLowerCase()] || rootName;
-            uniquePartsSet.add(rootCode);
+            if (rootCode) uniquePartsSet.add(rootCode.toLowerCase());
 
             let nom = nomMap[rootCode.toLowerCase()] || {};
             let displayTitle = nom['Вътрешно име'] || rootName;

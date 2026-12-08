@@ -6,8 +6,34 @@ async function processPDF(event) {
         return window.showViewerReadOnlyAlert();
     }
     const file = event.target.files[0]; if (!file) return; event.target.value = ''; 
-    const { value: formValues } = await Swal.fire({ title: 'Детайли за плана', html: '<label style="display:block; text-align:left; font-size:14px; margin-bottom:5px;">Месец на плана:</label><input id="swal-month" class="swal2-input" value="Юни"><label style="display:block; text-align:left; font-size:14px; margin-top:15px; margin-bottom:5px;">Година:</label><input id="swal-year" type="number" class="swal2-input" value="2026">', focusConfirm: false, showCancelButton: true, confirmButtonText: 'Продължи', cancelButtonText: 'Отказ', preConfirm: () => [document.getElementById('swal-month').value.trim(), document.getElementById('swal-year').value.trim()] });
-    if (!formValues) return; const [targetMonth, targetYear] = [formValues[0], parseInt(formValues[1])];
+    const { value: formValues } = await Swal.fire({
+        title: 'Детайли за плана',
+        html: '<label style="display:block; text-align:left; font-size:14px; margin-bottom:5px;">Месец на плана:</label><input id="swal-month" class="swal2-input" value="Юни"><label style="display:block; text-align:left; font-size:14px; margin-top:15px; margin-bottom:5px;">Година:</label><input id="swal-year" type="number" class="swal2-input" value="2026">',
+        focusConfirm: false,
+        showCancelButton: true,
+        confirmButtonText: 'Продължи',
+        cancelButtonText: 'Отказ',
+        preConfirm: () => {
+            const m = document.getElementById('swal-month').value.trim();
+            const yStr = document.getElementById('swal-year').value.trim();
+            const yNum = Number(yStr);
+            if (!m) {
+                Swal.showValidationMessage('Моля, въведете месец на плана!');
+                return false;
+            }
+            if (!yStr || !Number.isInteger(yNum) || yNum < 2000 || yNum > 2100) {
+                Swal.showValidationMessage('Моля, въведете валидна година (напр. 2026)!');
+                return false;
+            }
+            return [m, yNum];
+        }
+    });
+    if (!formValues) return;
+    const [targetMonth, targetYear] = [formValues[0], parseInt(formValues[1], 10)];
+    if (!targetMonth || !Number.isInteger(targetYear) || targetYear < 2000 || targetYear > 2100) {
+        Swal.fire('Грешка', 'Невалиден месец или година за плана.', 'error');
+        return;
+    }
     Swal.fire({ title: 'Прецизно сканиране...', text: 'Сверяване с Номенклатура и изолиране на колоните...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
     try {
@@ -28,7 +54,21 @@ async function processPDF(event) {
                 start += step;
             }
         }
-        let nomSet = new Set(); if (nomData) { nomData.forEach(n => { if (n['ID Детайл']) nomSet.add(String(n['ID Детайл']).trim().toUpperCase()); if (n['Вътрешно име']) nomSet.add(String(n['Вътрешно име']).trim().toUpperCase()); }); }
+        const nomCanonicalMap = new Map();
+        if (nomData) {
+            nomData.forEach(n => {
+                const detId = String(n['ID Детайл'] || '').trim();
+                if (detId && !nomCanonicalMap.has(detId.toUpperCase())) {
+                    nomCanonicalMap.set(detId.toUpperCase(), detId);
+                }
+            });
+            nomData.forEach(n => {
+                const intName = String(n['Вътрешно име'] || '').trim();
+                if (intName) {
+                    nomCanonicalMap.set(intName.toUpperCase(), intName);
+                }
+            });
+        }
         const arrayBuffer = await file.arrayBuffer(); const pdf = await pdfjsLib.getDocument({data: arrayBuffer}).promise; let extractedPlan = []; 
         
         for (let i = 1; i <= pdf.numPages; i++) {
@@ -44,9 +84,10 @@ async function processPDF(event) {
                     let partItem = row.items.find((i, idx) => idx > qtyIndex && i.x > 50 && i.x < 250);
                     if (partItem) {
                         let qty = parseInt(qtyItem.text.replace(/,/g, ''), 10);
-                        let partCode = partItem.text.toUpperCase();
-                        if (qty > 0 && qty < 100000 && partCode.length > 2 && !partCode.includes("PART")) {
-                            extractedPlan.push({ 'Вътрешно име': partCode, 'Целево количество': qty, 'Месец': targetMonth, 'Година': targetYear, 'Статус': 'Активен', _existsInNom: nomSet.has(partCode) });
+                        let partUpper = partItem.text.trim().toUpperCase();
+                        let partCode = nomCanonicalMap.get(partUpper) || partUpper;
+                        if (qty > 0 && qty < 100000 && partUpper.length > 2 && !partUpper.includes("PART")) {
+                            extractedPlan.push({ 'Вътрешно име': partCode, 'Целево количество': qty, 'Месец': targetMonth, 'Година': targetYear, 'Статус': 'Активен', _existsInNom: nomCanonicalMap.has(partUpper) });
                         }
                     }
                 }
@@ -65,14 +106,16 @@ async function processPDF(event) {
         extractedPlan.forEach(p => {
             let code = String(p['Вътрешно име'] || '').trim().toLowerCase();
             if (phantoms[code]) {
-                let phantomName = phantoms[code];
+                let phantomRaw = phantoms[code];
+                let phantomUpper = phantomRaw.toUpperCase();
+                let phantomName = nomCanonicalMap.get(phantomUpper) || phantomRaw;
                 phantomRows.push({
                     'Вътрешно име': phantomName,
                     'Целево количество': p['Целево количество'],
                     'Месец': p['Месец'],
                     'Година': p['Година'],
                     'Статус': p['Статус'] || 'Активен',
-                    _existsInNom: nomSet.has(phantomName.toUpperCase()),
+                    _existsInNom: nomCanonicalMap.has(phantomUpper),
                     _isPhantom: true,
                     _forResolver: p['Вътрешно име']
                 });
@@ -127,8 +170,13 @@ async function processPDF(event) {
                 console.error("Грешка при запазване на начален snapshot:", snapErr);
             }
 
+            if (typeof window.invalidateAdminCache === 'function') {
+                window.invalidateAdminCache('plan');
+            }
             Swal.fire({ icon: 'success', title: 'Успех!', text: `Планът беше добавен успешно. Началният склад е запаметен.`, timer: 2000, showConfirmButton: false }); 
-            loadCurrentTableData(); 
+            if (typeof loadCurrentTableData === 'function') {
+                loadCurrentTableData(true);
+            } 
         }
     } catch (err) { console.error(err); Swal.fire('Грешка при импорта', err.message, 'error'); }
 }

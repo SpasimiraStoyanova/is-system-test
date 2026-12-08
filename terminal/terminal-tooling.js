@@ -352,7 +352,8 @@ window.openTerminalToolingRequestModal = async function() {
             const machSelect = document.getElementById('swalToolMachineSelect');
             const chosenMachine = machSelect ? machSelect.value.trim() : defaultMach;
             const item = document.getElementById('swalToolItem').value.trim();
-            const qty = parseFloat(document.getElementById('swalToolQty').value) || 10;
+            const rawQty = document.getElementById('swalToolQty').value.trim();
+            const qty = Number(rawQty);
             const notes = document.getElementById('swalToolNotes').value.trim();
             if (!chosenMachine) {
                 Swal.showValidationMessage('Моля, изберете за коя машина е заявката!');
@@ -360,6 +361,10 @@ window.openTerminalToolingRequestModal = async function() {
             }
             if (!item) {
                 Swal.showValidationMessage('Моля, въведете име или код на инструмента/пластината!');
+                return false;
+            }
+            if (!rawQty || !Number.isFinite(qty) || qty <= 0) {
+                Swal.showValidationMessage('Моля, въведете валидно количество (по-голямо от 0)!');
                 return false;
             }
             return {
@@ -489,9 +494,15 @@ window.openTerminalAssignedToolsModal = async function() {
                     let calStatusHtml = '<span style="color:#64748b; font-size:0.85em;">Без срок</span>';
                     if (t.calibration_due) {
                         let today = new Date(); today.setHours(0,0,0,0);
-                        let due = new Date(t.calibration_due); due.setHours(0,0,0,0);
-                        let diffDays = Math.ceil((due - today) / (1000 * 60 * 60 * 24));
-                        if (diffDays < 0) {
+                        const calMatch = String(t.calibration_due).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+                        let due = calMatch
+                            ? new Date(Number(calMatch[1]), Number(calMatch[2]) - 1, Number(calMatch[3]), 0, 0, 0, 0)
+                            : new Date(t.calibration_due);
+                        if (!calMatch) due.setHours(0,0,0,0);
+                        let diffDays = Math.round((due - today) / (1000 * 60 * 60 * 24));
+                        if (!Number.isFinite(diffDays)) {
+                            calStatusHtml = `<span style="color:#64748b; font-size:0.85em;">${escapeHtml(t.calibration_due)}</span>`;
+                        } else if (diffDays < 0) {
                             calStatusHtml = `<span style="color:#dc2626; font-weight:800; background:#fef2f2; border:1px solid #fecaca; padding:2px 6px; border-radius:4px; font-size:0.82em;">🚨 ИЗТЕКЛА (${escapeHtml(t.calibration_due)})</span>`;
                         } else if (diffDays <= 30) {
                             calStatusHtml = `<span style="color:#d97706; font-weight:700; background:#fffbeb; border:1px solid #fde68a; padding:2px 6px; border-radius:4px; font-size:0.82em;">⚠️ До ${escapeHtml(t.calibration_due)} (${diffDays} дни)</span>`;
