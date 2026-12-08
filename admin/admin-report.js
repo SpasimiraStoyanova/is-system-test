@@ -192,7 +192,7 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         const activeOperatorsSet = new Set();
         const itemStats = {}; // { 'Part': { code, produced, scrap, ops: Set, lastDate } }
         const operatorStats = {}; // { 'Operator': { name, produced, scrap, count } }
-        const excludedStatuses = new Set(['започната', 'прекъсната', 'авто-приключена']);
+        const excludedStatuses = new Set(['започната', 'прекъсната', 'авто-приключена', 'изпратено']);
 
         otcheti.forEach(r => {
             const rawOpName = String(r['Оператор'] || '').trim();
@@ -200,10 +200,9 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
             const status = String(r['Статус'] || '').trim();
             const statusLower = status.toLowerCase();
             if (
-                rawOpName === 'СИСТЕМА (Бракуван Компонент)' ||
-                rawOpLower.startsWith('система (корекция') ||
-                rawOpName === 'СИСТЕМА (Експедиция)' ||
-                rawOpName === 'СИСТЕМА (Ръчно добавен)' ||
+                rawOpLower.startsWith('система (') ||
+                rawOpLower.startsWith('система(') ||
+                rawOpLower.includes('💉 система') ||
                 excludedStatuses.has(statusLower)
             ) {
                 return;

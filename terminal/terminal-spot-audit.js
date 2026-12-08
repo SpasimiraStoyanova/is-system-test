@@ -110,7 +110,7 @@ async function checkPendingSpotAudits() {
             if (audit.target_worker && audit.target_worker.trim() !== '' && audit.target_worker !== 'ВСИЧКИ') {
                 let curOp = normalizeAuditStr(currentOperator);
                 let targetW = normalizeAuditStr(audit.target_worker);
-                if (curOp !== targetW && !curOp.includes(targetW) && !targetW.includes(curOp)) {
+                if (!curOp || (curOp !== targetW && !curOp.includes(targetW) && !targetW.includes(curOp))) {
                     // Тази ревизия е насочена персонално към друг колега
                     return false;
                 }
@@ -765,7 +765,9 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     ? (() => { try { return JSON.parse(fallbackDiscReqs[0].notes); } catch(e) { return {}; } })()
                     : {};
                 const targetCascadePart = nextOp.part || auditNotes.audit_target_part || (audit && audit.part_code) || partName;
-                const stepMissingQty = nextOp.missingQty || cascadeQty;
+                const stepMissingQty = (evaluation.overReportedQty > 0)
+                    ? cascadeQty
+                    : (nextOp.missingQty ? Math.min(nextOp.missingQty, cascadeQty) : cascadeQty);
                 const nextNotes = {
                     type: 'discrepancy',
                     phase: 'reconciliation_cascade',
@@ -807,7 +809,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                 const nextReasons = `Разминаване в отчетите: Ревизията на Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди ${evaluation.reportedQty} бр. при очаквани ${evaluation.expectedQty} бр. (${cascadeQty} бр. са преминали транзит). Моля, доотчетете ${cascadeQty} бр. на Оп. ${nextOp.opNum} (${nextOp.opName}) на ${nextOp.machine}!${extraTxt}`;
 
                 if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
-                    await client
+                    const { error: reqUpdErr } = await client
                         .from('material_requests')
                         .update({
                             target_part: targetCascadePart,
@@ -818,8 +820,9 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                             notes: JSON.stringify(nextNotes)
                         })
                         .eq('id', fallbackDiscReqs[0].id);
+                    if (reqUpdErr) throw reqUpdErr;
                 } else {
-                    await client
+                    const { error: reqInsErr } = await client
                         .from('material_requests')
                         .insert([{
                             task_id: 'reconcile_' + Date.now(),
@@ -835,6 +838,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                             target_machine: nextOp.machine,
                             notes: JSON.stringify(nextNotes)
                         }]);
+                    if (reqInsErr) throw reqInsErr;
                 }
             } else if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
                 const hasIssue = evaluation.overReportedQty > 0 || evaluation.remainingDiff < 0;
@@ -869,10 +873,11 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                     updPayload.resolved_at = new Date().toISOString();
                     updPayload.resolved_by = `${worker} (потвърден транзит ${cascadeQty} бр.)`;
                 }
-                await client
+                const { error: updTransitErr } = await client
                     .from('material_requests')
                     .update(updPayload)
                     .eq('id', fallbackDiscReqs[0].id);
+                if (updTransitErr) throw updTransitErr;
                 if (!hasIssue && typeof window.tryPromoteWaitingParentBarriers === 'function') {
                     let prevNotes = {};
                     try { prevNotes = JSON.parse(fallbackDiscReqs[0].notes || '{}'); } catch (e) {}
@@ -903,7 +908,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
             const alertReasons = `🚨 Внимание: Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди физическа наличност от ${evaluation.reportedQty} бр. (очаквани ${evaluation.expectedQty} бр.)! Грешка при отчет на Оп. ${reportedOpNum} (${reportedOpName}) - надписани ${rawMissingQty} бр. Сигнал към Началник смяна.`;
 
             if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
-                await client
+                const { error: reqOverUpdErr } = await client
                     .from('material_requests')
                     .update({
                         target_machine: reportedMachine || 'Склад',
@@ -913,8 +918,9 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                         notes: JSON.stringify(alertNotes)
                     })
                     .eq('id', fallbackDiscReqs[0].id);
+                if (reqOverUpdErr) throw reqOverUpdErr;
             } else {
-                await client
+                const { error: reqOverInsErr } = await client
                     .from('material_requests')
                     .insert([{
                         task_id: 'overrep_' + Date.now(),
@@ -930,6 +936,7 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                         target_machine: reportedMachine || 'Склад',
                         notes: JSON.stringify(alertNotes)
                     }]);
+                if (reqOverInsErr) throw reqOverInsErr;
             }
         }
     } catch(err) {

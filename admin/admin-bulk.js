@@ -157,6 +157,8 @@
                                 'Остатък': currentOstatuk + qty
                             }).eq('ID Детайл', matchedKey);
                             if (updSkErr) throw updSkErr;
+                        } else {
+                            throw new Error(`Материалът "${itemCode}" не е намерен в Склад Материали.`);
                         }
                     } catch (skladUpdateErr) {
                         await client.from('porachki_materiali')

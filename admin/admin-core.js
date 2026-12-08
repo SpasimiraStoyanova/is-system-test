@@ -880,6 +880,11 @@ function initializeApp() {
         if (res.data) globalActivePlansForDropdown = res.data;
     });
     buildNavbar(); loadCurrentTableData(); runInvisibleAutoCheckout(); loadFormDatalists();
+    if (!window._autoCheckoutIntervalId) {
+        window._autoCheckoutIntervalId = setInterval(() => {
+            if (typeof runInvisibleAutoCheckout === 'function') runInvisibleAutoCheckout();
+        }, 5 * 60 * 1000);
+    }
     if (typeof window.initAdminRealtimeWatcher === 'function') window.initAdminRealtimeWatcher();
     if (typeof window.initMaterialOrders === 'function') window.initMaterialOrders();
     if (typeof window.initToolingRequests === 'function') window.initToolingRequests();
@@ -2934,11 +2939,16 @@ async function computeSkladData() {
     const table = 'inventory';
     const [invRes, nomRes, bufferRes, routeRes, pRes] = await Promise.all([
         fetchAll(table, null, '"ID Детайл", "Операция", "Количество"'),
-        fetchAll('Номенклатура', null, '"ID Детайл", "Вътрешно име", "Местоположение"'),
+        fetchAll('Номенклатура', null, '"ID Детайл", "Вътрешно име"'),
         fetchAll('sklad_bufferi', null, '"ID Детайл", "Буфер", "% Брак", "Операция"'),
         fetchAll('marshruti', null, '"Код на детайла", "Име на операция", "№ Операция", "Инструкция за оставяне"'),
         window.fetchAllAdminRows('otcheti', '"ID Детайл", "Количество", "Операция"', q => q.ilike('Операция', '%Опаковане%').eq('Статус', 'Отчетено'))
     ]);
+    const firstErr = invRes.error || nomRes.error || bufferRes.error || routeRes.error || pRes.error;
+    if (firstErr) {
+        console.error('Грешка при зареждане на Склад данни:', firstErr);
+        throw firstErr;
+    }
 
     let bufferEntriesMap = {};
     let bufferEntriesList = [];
@@ -2960,12 +2970,10 @@ async function computeSkladData() {
     }
 
     let nomNameMap = {};
-    let nomLocMap = {};
     if (nomRes.data) {
         nomRes.data.forEach(n => {
             let c = String(n['ID Детайл']).trim().toLowerCase();
             nomNameMap[c] = n['Вътрешно име'] || n['ID Детайл'];
-            nomLocMap[c] = String(n['Местоположение'] || '').trim();
         });
     }
 
@@ -3048,7 +3056,7 @@ async function computeSkladData() {
 
         let loc = '';
         if (isGpItem) {
-            loc = nomLocMap[code] || lastDropoffMap[code] || 'Склад Готови Детайли';
+            loc = lastDropoffMap[code] || 'Склад Готови Детайли';
         } else {
             loc = (routeMap[code] && routeMap[code][opKey]) ? routeMap[code][opKey] : 'Буфер';
         }
@@ -3086,7 +3094,7 @@ async function computeSkladData() {
                 "RawPlanId": "",
                 "ID Детайл": code.toUpperCase(),
                 "Име": nomNameMap[code] || code,
-                "Локация": (targetOpKey === 'готов продукт') ? (nomLocMap[code] || lastDropoffMap[code] || 'Склад Готови Детайли') : ((routeMap[code] && routeMap[code][targetOpKey]) ? routeMap[code][targetOpKey] : 'Буфер'),
+                "Локация": (targetOpKey === 'готов продукт') ? (lastDropoffMap[code] || 'Склад Готови Детайли') : ((routeMap[code] && routeMap[code][targetOpKey]) ? routeMap[code][targetOpKey] : 'Буфер'),
                 "Операция": targetOpDisplay,
                 "Оригинална Операция": targetOpDisplay,
                 "Общо": 0,
@@ -3148,7 +3156,8 @@ async function saveForm(e) {
                     let opName = opNameNormalized;
                     let tName = 'inventory';
 
-                    let query = client.from(tName).select('*').ilike('ID Детайл', cleanDet).ilike('Операция', opName);
+                    const escEditIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+                    let query = client.from(tName).select('*').ilike('ID Детайл', escEditIlike(cleanDet)).ilike('Операция', escEditIlike(opName));
                     let { data: currData, error: currFetchErr } = await query;
                     if (currFetchErr) {
                         Swal.close();
@@ -3174,11 +3183,11 @@ async function saveForm(e) {
                     const adminActor = getAdminDisplayName();
                     let auditNewData = { "ID Детайл": cleanDet, "Разлика": (qty !== 0 ? qty : -defectsQty), "Ново Количество": newTotal, "Операция": opName };
 
-                    await insertAdminAuditLog({ table_name: tName, action_type: 'MANUAL_ADJUSTMENT', old_data: { "Количество": currentStock }, new_data: auditNewData });
-
                     let payload = { "ID Детайл": exactDet, "Операция": exactOp, "Количество": newTotal };
                     let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
                     if (upsertErr) throw upsertErr;
+
+                    await insertAdminAuditLog({ table_name: tName, action_type: 'MANUAL_ADJUSTMENT', old_data: { "Количество": currentStock }, new_data: auditNewData });
 
                     if (qty !== 0) {
                         let otchetiPayload = {
@@ -3209,12 +3218,13 @@ async function saveForm(e) {
                     }
                 }
 
+                const escSkladIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
                 if (bufferQty !== 0 || scrapInput !== "") {
                     Swal.fire({ title: 'Запазване на буфер...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
                     let currentBuffer = 0;
                     let currentScrap = 0;
-                    let queryBuf = client.from('sklad_bufferi').select('Буфер, "% Брак"').ilike('ID Детайл', det);
-                    if (normalizedAddOp) queryBuf = queryBuf.ilike('Операция', normalizedAddOp);
+                    let queryBuf = client.from('sklad_bufferi').select('Буфер, "% Брак"').ilike('ID Детайл', escSkladIlike(det));
+                    if (normalizedAddOp) queryBuf = queryBuf.ilike('Операция', escSkladIlike(normalizedAddOp));
                     const { data: bufData } = await queryBuf;
                     if (bufData && bufData.length > 0) {
                         currentBuffer = parseFloat(bufData[0]['Буфер']) || 0;
@@ -3222,8 +3232,8 @@ async function saveForm(e) {
                     }
                     const newBufferTotal = currentBuffer + bufferQty;
                     const newScrap = scrapInput !== "" ? parseFloat(scrapInput) : currentScrap;
-                    let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', det);
-                    if (normalizedAddOp) delBuf = delBuf.ilike('Операция', normalizedAddOp);
+                    let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', escSkladIlike(det));
+                    if (normalizedAddOp) delBuf = delBuf.ilike('Операция', escSkladIlike(normalizedAddOp));
                     const { error: delBufErr } = await delBuf;
                     if (delBufErr) throw delBufErr;
                     const { error: bufError } = await client.from('sklad_bufferi').insert([{ "ID Детайл": det, "Операция": normalizedAddOp, "Буфер": newBufferTotal, "% Брак": newScrap }]);
@@ -3248,7 +3258,8 @@ async function saveForm(e) {
                     if (opName === 'готов детайл') opName = 'готов продукт';
                     let cleanDet = det.trim();
 
-                    let query = client.from(tName).select('*').ilike('ID Детайл', cleanDet).ilike('Операция', opName);
+                    const escEditIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+                    let query = client.from(tName).select('*').ilike('ID Детайл', escEditIlike(cleanDet)).ilike('Операция', escEditIlike(opName));
                     let { data: currData, error: currFetchErr } = await query;
                     if (currFetchErr) {
                         Swal.close();
@@ -3303,8 +3314,9 @@ async function saveForm(e) {
 
                 let bufOp = op.trim();
                 if (bufOp.toLowerCase() === 'готов детайл') bufOp = 'готов продукт';
-                let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', det);
-                if (bufOp) delBuf = delBuf.ilike('Операция', bufOp);
+                const escBufIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+                let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', escBufIlike(det));
+                if (bufOp) delBuf = delBuf.ilike('Операция', escBufIlike(bufOp));
                 const { error: delBufErr } = await delBuf;
                 if (delBufErr) throw delBufErr;
                 const { error: bufError } = await client.from('sklad_bufferi').insert([{ "ID Детайл": det, "Операция": bufOp, "Буфер": newBuffer, "% Брак": newScrap }]);
@@ -3405,6 +3417,7 @@ async function saveForm(e) {
             return;
         }
     }
+    let planAlreadyUpdatedOnShip = false;
     try {
         if (currentTab === 'plan' && payload['Статус'] === '🚚 Изпратен') {
             let oldStatus = isEditMode ? globalRows[editingIndex]['Статус'] : null;
@@ -3415,7 +3428,8 @@ async function saveForm(e) {
 
                 Swal.fire({ title: 'Проверка на маршрут и наличности...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-                const { data: routeData, error: routeErr } = await client.from('marshruti').select('*').ilike('Код на детайла', String(detailID || '').trim());
+                const escShipIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+                const { data: routeData, error: routeErr } = await client.from('marshruti').select('*').ilike('Код на детайла', escShipIlike(detailID));
                 if (routeErr) throw routeErr;
 
                 let selectedOp = '';
@@ -3427,7 +3441,7 @@ async function saveForm(e) {
                     throw new Error("Не е намерена маршрутна карта за този детайл. Не може да се определи последната операция!");
                 }
 
-                const { data: stockData, error: stockErr } = await client.from('inventory').select('*').ilike('ID Детайл', String(detailID || '').trim());
+                const { data: stockData, error: stockErr } = await client.from('inventory').select('*').ilike('ID Детайл', escShipIlike(detailID));
                 if (stockErr) throw stockErr;
 
                 let availableStock = 0;
@@ -3446,10 +3460,31 @@ async function saveForm(e) {
                 }
 
                 Swal.fire({ title: 'Изписване от склад...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-                const shipPlanIdVal = (isEditMode && globalRows[editingIndex] && globalRows[editingIndex].id !== undefined) ? String(globalRows[editingIndex].id) : null;
+                const shipPlanRow = (isEditMode && globalRows[editingIndex]) ? globalRows[editingIndex] : null;
+                const shipPlanIdVal = (shipPlanRow && shipPlanRow.id !== undefined) ? String(shipPlanRow.id) : null;
+
+                if (isEditMode && shipPlanRow) {
+                    const { data: claimedPlan, error: claimErr } = await client
+                        .from(config.table)
+                        .update(payload)
+                        .eq(config.key, shipPlanRow[config.key])
+                        .neq('Статус', '🚚 Изпратен')
+                        .select();
+                    if (claimErr) throw claimErr;
+                    if (!claimedPlan || claimedPlan.length === 0) {
+                        throw new Error('Този план вече е бил експедиран от друг потребител.');
+                    }
+                    planAlreadyUpdatedOnShip = true;
+                }
+
                 let otchetiPayload = { "ID План": shipPlanIdVal, "ID Детайл": detailID, "Операция": selectedOp, "Количество": -qtyToDeduct, "Статус": "Отчетено", "Оператор": `СИСТЕМА (Експедиция) — ${getAdminDisplayName()}`, "Дата": new Date().toISOString() };
                 const { error: otchetiErr } = await client.from('otcheti').insert([otchetiPayload]);
-                if (otchetiErr) throw otchetiErr;
+                if (otchetiErr) {
+                    if (planAlreadyUpdatedOnShip && shipPlanRow) {
+                        await client.from(config.table).update({ 'Статус': oldStatus || 'Завършен' }).eq(config.key, shipPlanRow[config.key]);
+                    }
+                    throw otchetiErr;
+                }
 
                 // Маркираме опакованите кашони за този план като 'Изпратено', за да не се приспадат двойно като 'Запазени'
                 if (shipPlanIdVal) {
@@ -3526,8 +3561,10 @@ async function saveForm(e) {
                 }
                 Swal.fire({ icon: 'success', title: 'Успешно запазено!', timer: 1000, showConfirmButton: false });
             } else {
-                const { error } = await client.from(config.table).update(payload).eq(config.key, keyVal);
-                if (error) throw error;
+                if (!planAlreadyUpdatedOnShip) {
+                    const { error } = await client.from(config.table).update(payload).eq(config.key, keyVal);
+                    if (error) throw error;
+                }
                 Swal.fire({ icon: 'success', title: 'Успешно запазено!', timer: 1000, showConfirmButton: false });
 
                 if (currentTab === 'plan' && payload['Статус'] === '🚚 Изпратен') {
@@ -3866,12 +3903,30 @@ window.massLogisticsAction = async function (month, year) {
 
         // 1. Взимаме детайлите, които ще бъдат изпратени
         const { data: detailsToShip, error: fetchErr } = await client.from('plan')
-            .select('id, "Вътрешно име", "Целево количество"')
+            .select('id, "Вътрешно име", "Целево количество", "Статус"')
             .eq('Месец', month).eq('Година', year).in('Статус', ['Завършен', '📦 Опакован']);
 
         if (fetchErr) throw fetchErr;
 
+        let shippedCount = 0;
         if (detailsToShip && detailsToShip.length > 0) {
+            const origStatusById = {};
+            detailsToShip.forEach(d => { origStatusById[d.id] = d['Статус']; });
+            const rawPlanIds = detailsToShip.map(d => d.id);
+
+            // Атомарно маркираме само плановете, които все още не са изпратени (защита от двойна експедиция)
+            const { data: claimedPlans, error: claimErr } = await client.from('plan')
+                .update({ 'Статус': '🚚 Изпратен' })
+                .in('id', rawPlanIds)
+                .in('Статус', ['Завършен', '📦 Опакован'])
+                .select('id, "Вътрешно име", "Целево количество"');
+
+            if (claimErr) throw claimErr;
+            if (!claimedPlans || claimedPlans.length === 0) {
+                Swal.fire('Информация', 'Плановете за този период вече са експедирани.', 'info');
+                return;
+            }
+
             const nomRes = await window.fetchAllAdminRows('Номенклатура', '*');
             const nomMap = {};
             if (!nomRes.error && nomRes.data) {
@@ -3881,9 +3936,9 @@ window.massLogisticsAction = async function (month, year) {
                 });
             }
 
-            // 2. Подготвяме отчетите за Експедиция
+            // 2. Подготвяме отчетите за Експедиция само за реално заключените планове
             const adminActor = getAdminDisplayName();
-            let otchetiInserts = detailsToShip.map(d => {
+            let otchetiInserts = claimedPlans.map(d => {
                 let idDetail = nomMap[d["Вътрешно име"]] || d["Вътрешно име"];
                 return {
                     "ID План": String(d.id),
@@ -3896,13 +3951,18 @@ window.massLogisticsAction = async function (month, year) {
                 };
             });
 
-            // 3. Инсъртваме отчетите (Това ще извика тригера и ще извади от склада)
+            // 3. Инсъртваме отчетите (с откат на plan при грешка)
             const { error: insErr } = await client.from('otcheti').insert(otchetiInserts);
-            if (insErr) throw insErr;
+            if (insErr) {
+                for (const cp of claimedPlans) {
+                    await client.from('plan').update({ 'Статус': origStatusById[cp.id] || 'Завършен' }).eq('id', cp.id);
+                }
+                throw insErr;
+            }
 
             // 3.5. Обновяваме статуса на всички записи за 'Опаковане' свързани с тези планове на 'Изпратено',
             // за да изчезнат от колоната 'Запазени'
-            const planIds = detailsToShip.map(d => String(d.id));
+            const planIds = claimedPlans.map(d => String(d.id));
             if (planIds.length > 0) {
                 const { error: updPackErr } = await client.from('otcheti')
                     .update({ 'Статус': 'Изпратено' })
@@ -3911,19 +3971,10 @@ window.massLogisticsAction = async function (month, year) {
                     .eq('Статус', 'Отчетено');
                 if (updPackErr) console.error("Грешка при изпращане на кашоните:", updPackErr);
             }
+            shippedCount = claimedPlans.length;
         }
 
-        // 4. Обновяваме статуса им на '🚚 Изпратен' само за записите от Стъпка 1
-        if (detailsToShip && detailsToShip.length > 0) {
-            const rawPlanIds = detailsToShip.map(d => d.id);
-            const { error: updErr } = await client.from('plan')
-                .update({ 'Статус': '🚚 Изпратен' })
-                .in('id', rawPlanIds);
-
-            if (updErr) throw updErr;
-        }
-
-        Swal.fire({ icon: 'success', title: 'Успешно!', text: `Изпратени са ${detailsToShip ? detailsToShip.length : 0} записа.`, timer: 2000, showConfirmButton: false });
+        Swal.fire({ icon: 'success', title: 'Успешно!', text: `Изпратени са ${shippedCount} записа.`, timer: 2000, showConfirmButton: false });
 
         document.getElementById('logisticsModalBackdrop').style.display = 'none';
 

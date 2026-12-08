@@ -129,8 +129,8 @@ window.runPlanValidation = async function() {
     if (statusText) statusText.innerText = 'Зареждане...';
 
     try {
-        // 1. Fetch plans for selected month/year (paginated)
-        const plans = await fetchAllValidatorRows('plan', '*', q => q.eq('Месец', selectedMonth).eq('Година', selectedYear));
+        // 1. Fetch active plans for selected month/year (paginated)
+        const plans = await fetchAllValidatorRows('plan', '*', q => q.eq('Месец', selectedMonth).eq('Година', selectedYear).eq('Статус', 'Активен'));
 
         if (!plans || plans.length === 0) {
             content.innerHTML = `
@@ -322,10 +322,11 @@ window.runPlanValidation = async function() {
 
         // 3. Analyze each detail in the plan
         validatorResults = plans.map(p => {
-            const rawCode = String(p['ID Детайл'] || '').trim();
             const rawName = String(p['Вътрешно име'] || '').trim();
-            const upperCode = rawCode.toUpperCase();
             const upperName = rawName.toUpperCase();
+            const nomByPlan = nomMap[upperName] || null;
+            const rawCode = nomByPlan ? String(nomByPlan['ID Детайл'] || '').trim() : rawName;
+            const upperCode = rawCode.toUpperCase();
             const targetQty = parseFloat(p['Целево количество']) || 0;
             const status = String(p['Статус'] || 'Активен');
 

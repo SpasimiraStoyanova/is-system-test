@@ -126,8 +126,11 @@ async function fetchAllRows(buildQuery) {
 }
 
 let firstLoad = true;
+let isMonitorHrLoading = false;
 
 async function loadData() {
+    if (isMonitorHrLoading) return;
+    isMonitorHrLoading = true;
     if (firstLoad) {
         document.getElementById('loading').style.display = 'flex';
         document.getElementById('main-layout').style.display = 'none';
@@ -172,7 +175,11 @@ async function loadData() {
         }
     } catch (error) {
         console.error('Грешка при зареждане:', error);
-        document.getElementById('loading').innerHTML = '<div style="color:#ef4444;">Грешка при зареждане на данните.</div>';
+        if (firstLoad) {
+            document.getElementById('loading').innerHTML = '<div style="color:#ef4444;">Грешка при зареждане на данните.</div>';
+        }
+    } finally {
+        isMonitorHrLoading = false;
     }
 }
 
@@ -295,8 +302,22 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName, selectedDate
             
             if (status === 'Започната' && !closedExcessTasks.has(opDetailKey)) {
                 let startTime = new Date(normalizeIso(row['Време Старт'] || row['Дата']));
-                let now = new Date();
-                let diffMins = !isNaN(startTime.getTime()) ? Math.max(0, Math.floor((now - startTime) / 60000)) : 0;
+                const normName = normalizePersonKey(name);
+                const lastUserCheckin = latestCheckins[normName];
+                // Ако операторът вече е приключил смяната си (Излизане / Авто излизане) след старта на задачата, не я показваме като активна
+                if (lastUserCheckin && !lastUserCheckin.isIn && !isNaN(startTime.getTime()) && lastUserCheckin.t >= startTime.getTime()) {
+                    return;
+                }
+                // За минали дни без чекиране за излизане, ограничаваме края до 17:00 ч. (или края на избрания ден)
+                let endMs = Date.now();
+                if (!isSelectedToday) {
+                    const cap17 = new Date(startTime);
+                    cap17.setHours(17, 0, 0, 0);
+                    endMs = (!isNaN(cap17.getTime()) && cap17.getTime() > startTime.getTime())
+                        ? Math.min(cap17.getTime(), fallbackDayEndMs)
+                        : fallbackDayEndMs;
+                }
+                let diffMins = !isNaN(startTime.getTime()) ? Math.max(0, Math.floor((endMs - startTime.getTime()) / 60000)) : 0;
                 
                 let timeStr = diffMins > 60 
                     ? `${Math.floor(diffMins/60)} ч. ${diffMins%60} мин.` 

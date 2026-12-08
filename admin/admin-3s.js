@@ -388,15 +388,14 @@ async function saveSectorAuditor() {
     try {
         let existing = audit3sAuditorsCache.find(a => a.sector === current3sSector);
         if (existing) {
-            let updatePayload = { auditor_name: name };
-            if (email) updatePayload.email = email;
+            let updatePayload = { auditor_name: name, email: email || null };
             const { error } = await client
                 .from('audit_3s_auditors')
                 .update(updatePayload)
                 .eq('id', existing.id);
             if (error) throw error;
             existing.auditor_name = name;
-            if (email) existing.email = email;
+            existing.email = email || null;
         } else {
             const { data, error } = await client
                 .from('audit_3s_auditors')
@@ -808,7 +807,7 @@ function view3sLogDetails(logId) {
             <div style="max-height:300px; overflow-y:auto; border-top:1px solid #e2e8f0; padding-top:10px;">
                 ${answersHtml || '<p style="color:#94a3b8;">Няма детайлни отговори.</p>'}
             </div>
-            ${log.photo_url ? `<div style="margin-top:10px;"><a href="${escape3sHtml(log.photo_url)}" target="_blank" style="color:#4338ca; font-weight:800; font-size:0.9em;">📷 Отвори прикачената снимка в пълен размер ➔</a></div>` : ''}
+            ${(log.photo_url && /^https?:\/\//i.test(String(log.photo_url).trim())) ? `<div style="margin-top:10px;"><a href="${escape3sHtml(log.photo_url)}" target="_blank" rel="noopener noreferrer" style="color:#4338ca; font-weight:800; font-size:0.9em;">📷 Отвори прикачената снимка в пълен размер ➔</a></div>` : ''}
         `,
         width: 650,
         confirmButtonText: 'Затвори'

@@ -439,9 +439,16 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       checkInPromise = fetchUserCheckInStatus();
   } else {
       const checkRes = await fetchUserCheckInStatus();
-      if (checkRes === null && isUserCheckedIn) {
+      if (checkRes === null) {
+          window._needsCheckInSync = true;
+          if (!isUserCheckedIn) {
+              document.getElementById('mainAppContent').style.display = 'none';
+              document.getElementById('bigLoginScreen').style.display = 'flex';
+              return;
+          }
           // Запазваме текущия статус при временна мрежова грешка
       } else {
+          window._needsCheckInSync = false;
           isUserCheckedIn = Boolean(checkRes);
       }
       if (!isUserCheckedIn) {
@@ -2194,7 +2201,16 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
       if (typeof checkIdleWorkerReminder === 'function') {
           checkIdleWorkerReminder();
       }
-  } catch (err) { console.error(err); document.getElementById('tasksContainer').innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>'; }
+  } catch (err) {
+      console.error(err);
+      const hasRenderedTasks = Boolean(window._hasCompletedInitialTerminalLoad);
+      if (!isSilent && !hasRenderedTasks) {
+          const cont = document.getElementById('tasksContainer');
+          if (cont) cont.innerHTML = '<div style="text-align:center; padding: 40px; color:#ef4444; font-weight:bold;">❌ Грешка:<br>' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+      } else if (!isSilent && typeof Swal !== 'undefined' && !Swal.isVisible()) {
+          Swal.fire({ toast: true, position: 'top', icon: 'warning', title: 'Временна грешка при връзката. Текущият екран е запазен.', timer: 2500, showConfirmButton: false });
+      }
+  }
   } finally {
       if (window._activeLoadTasksToken === myLoadSeq) {
           window._isTerminalTasksLoading = false;

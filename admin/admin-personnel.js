@@ -1,10 +1,5 @@
-const DOSIETA_STORAGE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-const DOSIETA_STORAGE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-
-// Dedicated client for file storage (dosieta bucket)
-const dosietaClient = (typeof supabase !== 'undefined' && supabase.createClient)
-    ? supabase.createClient(DOSIETA_STORAGE_URL, DOSIETA_STORAGE_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
-    : client;
+// Use authenticated admin Supabase client for file storage (dosieta bucket)
+const dosietaClient = client;
 
 const DOC_CATEGORIES = {
     'salary': {
@@ -957,8 +952,11 @@ async function deleteWorkerDoc(encodedName, encodedCleanName) {
     }
 }
 
+let _isRunningAutoCheckout = false;
 async function runInvisibleAutoCheckout() {
+    if (_isRunningAutoCheckout) return;
     if (typeof isViewerMode === 'function' && isViewerMode()) return;
+    _isRunningAutoCheckout = true;
     try {
         const { data, error } = await (typeof window.fetchAllAdminRows === 'function'
             ? window.fetchAllAdminRows('chekiraniya', '*', q => q.in('Действие', ['Влизане', 'Излизане', 'Авто излизане']), { column: 'Време', ascending: false })
@@ -1006,10 +1004,12 @@ async function runInvisibleAutoCheckout() {
                 let email = String(item['Имейл'] || '').trim();
                 let name = emailToName[email.toLowerCase()];
                 if (name) {
-                    await client.from('otcheti').delete().ilike('Оператор', name).eq('Статус', 'Започната');
+                    const safeName = String(name).replace(/[\\%_]/g, '\\$&');
+                    await client.from('otcheti').delete().ilike('Оператор', safeName).eq('Статус', 'Започната');
                 }
                 if (email) {
-                    await client.from('otcheti').delete().ilike('Оператор', `%${email}%`).eq('Статус', 'Започната');
+                    const safeEmail = String(email).replace(/[\\%_]/g, '\\$&');
+                    await client.from('otcheti').delete().ilike('Оператор', `%${safeEmail}%`).eq('Статус', 'Започната');
                 }
             }
 
@@ -1019,4 +1019,5 @@ async function runInvisibleAutoCheckout() {
             }
         }
     } catch (e) { console.error("Auto checkout error", e); }
+    finally { _isRunningAutoCheckout = false; }
 }

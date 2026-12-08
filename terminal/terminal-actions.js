@@ -1855,7 +1855,14 @@ async function forceCancelTask(taskId, taskData, msg) {
 
 // --- OFFLINE SUPPORT ---
 function getOfflineQueue() {
-    return JSON.parse(localStorage.getItem('offlineReportsQueue') || '[]');
+    try {
+        const raw = localStorage.getItem('offlineReportsQueue');
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+        console.warn('Corrupted offlineReportsQueue reset:', e);
+        return [];
+    }
 }
 
 function saveToOfflineQueue(insertsArray, taskId, successMsg, keepTaken = false) {
@@ -1866,7 +1873,11 @@ function saveToOfflineQueue(insertsArray, taskId, successMsg, keepTaken = false)
         taskId: taskId,
         successMsg: successMsg
     });
-    localStorage.setItem('offlineReportsQueue', JSON.stringify(queue));
+    try {
+        localStorage.setItem('offlineReportsQueue', JSON.stringify(queue));
+    } catch (e) {
+        console.error('Failed saving offlineReportsQueue:', e);
+    }
     if (taskId) {
         let val = parseFloat(insertsArray[0]['Количество']) || 0;
         let isScrap = insertsArray[0]['Статус'] === 'Брак';

@@ -78,12 +78,18 @@ async function processPDF(event) {
             validItems.forEach(item => { let added = false; for (let row of rows) { if (Math.abs(row.y - item.y) < 5) { row.items.push(item); added = true; break; } } if (!added) rows.push({ y: item.y, items: [item] }); });
             rows.forEach(row => {
                 row.items.sort((a, b) => a.x - b.x); 
-                let qtyIndex = row.items.findIndex(i => i.x < 80 && /^[\d,.]+$/.test(i.text.replace(/,/g, '')));
+                let qtyIndex = row.items.findIndex(i => i.x < 80 && /^[\d,.]+$/.test(i.text.trim()));
                 if (qtyIndex !== -1) {
                     let qtyItem = row.items[qtyIndex];
                     let partItem = row.items.find((i, idx) => idx > qtyIndex && i.x > 50 && i.x < 250);
                     if (partItem) {
-                        let qty = parseInt(qtyItem.text.replace(/,/g, ''), 10);
+                        let cleanQtyStr = qtyItem.text.trim().replace(/\s+/g, '');
+                        if (/^\d{1,3}([.,]\d{3})+$/.test(cleanQtyStr)) {
+                            cleanQtyStr = cleanQtyStr.replace(/[.,]/g, '');
+                        } else {
+                            cleanQtyStr = cleanQtyStr.replace(/,/g, '');
+                        }
+                        let qty = parseInt(cleanQtyStr, 10);
                         let partUpper = partItem.text.trim().toUpperCase();
                         let partCode = nomCanonicalMap.get(partUpper) || partUpper;
                         if (qty > 0 && qty < 100000 && partUpper.length > 2 && !partUpper.includes("PART")) {
@@ -158,6 +164,11 @@ async function processPDF(event) {
                     skladDataRes = await window.computeSkladData();
                 }
                 if (skladDataRes) {
+                    await client.from('plan_snapshots')
+                        .delete()
+                        .eq('plan_name', targetMonth)
+                        .eq('plan_year', targetYear)
+                        .eq('snapshot_type', 'start');
                     const { error: snapErr } = await client.from('plan_snapshots').insert([{
                         plan_name: targetMonth,
                         plan_year: targetYear,

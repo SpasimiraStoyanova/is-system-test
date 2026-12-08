@@ -1626,7 +1626,7 @@ window.show3sDetailsModal = function (idx) {
             <td style="padding:6px 8px;"><b>${a.audit_date || (a.created_at || '').split('T')[0]}</b></td>
             <td style="padding:6px 8px;">${salEsc(a.sector || '—')}</td>
             <td style="padding:6px 8px; font-weight:900;">${a.percentage}% (${a.total_points}/${a.max_points} т.)</td>
-            <td style="padding:6px 8px;">${a.photo_url ? `<a href="${salEsc(a.photo_url)}" target="_blank">🖼️ Снимка</a>` : '—'}</td>
+            <td style="padding:6px 8px;">${(a.photo_url && /^https?:\/\//i.test(String(a.photo_url).trim())) ? `<a href="${salEsc(a.photo_url)}" target="_blank" rel="noopener noreferrer">🖼️ Снимка</a>` : '—'}</td>
             <td style="padding:6px 8px; text-align:right;">
                 ${isViewer ? '' : `<button type="button" onclick="toggle3sIndExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${a.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${a.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
             </td>
@@ -1638,7 +1638,7 @@ window.show3sDetailsModal = function (idx) {
             <td style="padding:6px 8px;"><b>${a.audit_date || (a.created_at || '').split('T')[0]}</b></td>
             <td style="padding:6px 8px;">${salEsc(a.target_name || '')} (${salEsc(a.sector || '')})</td>
             <td style="padding:6px 8px; font-weight:900;">${a.percentage}%</td>
-            <td style="padding:6px 8px;">${a.photo_url ? `<a href="${salEsc(a.photo_url)}" target="_blank">🖼️ Снимка</a>` : '—'}</td>
+            <td style="padding:6px 8px;">${(a.photo_url && /^https?:\/\//i.test(String(a.photo_url).trim())) ? `<a href="${salEsc(a.photo_url)}" target="_blank" rel="noopener noreferrer">🖼️ Снимка</a>` : '—'}</td>
         </tr>
     `).join('');
 
@@ -1991,19 +1991,20 @@ window.showWorkerPaySlip = function (index) {
 // ==============================================================================
 window.openBonusRulesModal = function () {
     const isViewer = typeof window.isViewerMode === 'function' && window.isViewerMode();
-    const rulesHtml = salaryRulesCache.map((r, idx) => `
+    window._draftSalaryRules = salaryRulesCache.map(r => Object.assign({}, r));
+    const rulesHtml = window._draftSalaryRules.map((r, idx) => `
         <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:10px 12px; margin-bottom:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
                 <b style="color:#1e293b;">${r.category === 'bonus' ? '🟢' : '⚠️'} ${salEsc(r.rule_name)}</b>
                 <label style="font-size:0.85em; font-weight:700;">
-                    <input type="checkbox" ${r.is_active ? 'checked' : ''} ${isViewer ? 'disabled' : ''} onchange="salaryRulesCache[${idx}].is_active = this.checked"> Активно
+                    <input type="checkbox" ${r.is_active ? 'checked' : ''} ${isViewer ? 'disabled' : ''} onchange="if(window._draftSalaryRules[${idx}]) window._draftSalaryRules[${idx}].is_active = this.checked"> Активно
                 </label>
             </div>
             <div style="font-size:0.8em; color:#64748b; margin-bottom:6px;">${salEsc(r.description || '')}</div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                 <div>
                     <label style="font-size:0.76em; font-weight:700; color:#475569;">Толеранс (${salEsc(r.unit)}):</label>
-                    <input type="number" min="0" value="${r.threshold}" ${isViewer ? 'disabled' : ''} onchange="salaryRulesCache[${idx}].threshold = parseInt(this.value,10)||0" style="width:100%; padding:4px 6px; border:1px solid #cbd5e1; border-radius:4px; font-weight:bold; box-sizing:border-box;">
+                    <input type="number" min="0" value="${r.threshold}" ${isViewer ? 'disabled' : ''} onchange="if(window._draftSalaryRules[${idx}]) window._draftSalaryRules[${idx}].threshold = parseInt(this.value,10)||0" style="width:100%; padding:4px 6px; border:1px solid #cbd5e1; border-radius:4px; font-weight:bold; box-sizing:border-box;">
                 </div>
                 <div>
                     <label style="font-size:0.76em; font-weight:700; color:#475569;">${r.category === 'bonus' ? 'Сума (+ EUR):' : 'Удръжка (точки):'}</label>
@@ -2023,8 +2024,9 @@ window.openBonusRulesModal = function () {
         confirmButtonColor: '#2563eb'
     }).then(async res => {
         if (res.isConfirmed && !isViewer) {
+            const rulesToSave = Array.isArray(window._draftSalaryRules) ? window._draftSalaryRules : [];
             try {
-                for (const rule of salaryRulesCache) {
+                for (const rule of rulesToSave) {
                     const { error: ruleErr } = await client.from('salary_bonus_rules').upsert([{
                         rule_code: rule.rule_code,
                         rule_name: rule.rule_name,
@@ -2040,16 +2042,20 @@ window.openBonusRulesModal = function () {
                     }], { onConflict: 'rule_code' });
                     if (ruleErr) throw ruleErr;
                 }
+                salaryRulesCache = rulesToSave;
+                window._draftSalaryRules = null;
                 calculateMonthlySalaries();
             } catch (err) {
                 Swal.fire('Грешка', err.message || 'Неуспешно запазване на правилата.', 'error');
             }
+        } else {
+            window._draftSalaryRules = null;
         }
     });
 };
 
 window.updateBonusRuleAmount = function (idx, val) {
-    const r = salaryRulesCache[idx];
+    const r = (window._draftSalaryRules && window._draftSalaryRules[idx]) || null;
     if (!r) return;
     const amt = parseFloat(val) || 0;
     if (r.category === 'bonus') r.bonus_amount = amt;

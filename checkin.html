@@ -81,6 +81,10 @@
                 <label for="emailInput">Въведете вашия имейл</label>
                 <input type="email" id="emailInput" required placeholder="example@gmail.com" autocomplete="email">
             </div>
+            <div class="form-group">
+                <label for="pinInput">Личен ПИН / Парола</label>
+                <input type="password" id="pinInput" required placeholder="Въведете вашия ПИН" autocomplete="current-password">
+            </div>
             <button type="submit" id="submitBtn" class="btn">Потвърди</button>
         </form>
     </div>
@@ -105,6 +109,7 @@
         const banner = document.getElementById('statusBanner');
         const btn = document.getElementById('submitBtn');
         const emailInput = document.getElementById('emailInput');
+        const pinInput = document.getElementById('pinInput');
 
         // Настройваме цветовете спрямо това кой код е сканиран
         if (actionParam === 'out') {
@@ -315,7 +320,12 @@
             e.preventDefault();
             if (isCheckingInSubmit) return;
             const email = emailInput.value.trim().toLowerCase();
+            const enteredPin = pinInput ? pinInput.value.trim() : '';
             if (!email) return;
+            if (!enteredPin) {
+                Swal.fire('Липсва ПИН!', 'Моля, въведете вашия личен ПИН / парола.', 'warning');
+                return;
+            }
             isCheckingInSubmit = true;
             if (submitBtn) submitBtn.disabled = true;
 
@@ -324,23 +334,33 @@
                 
                 const escapeIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
 
-                const { data: personData, error: personErr } = await client
-                    .from('personal')
-                    .select('Имейл, Име, Статус')
-                    .ilike('Имейл', escapeIlike(email))
-                    .limit(1);
+                const { data: authRes, error: authErr } = await client.rpc('verify_worker_pin', {
+                    p_email: email,
+                    p_pin: enteredPin
+                });
 
-                if (personErr) throw personErr;
-                if (!personData || personData.length === 0) {
-                    Swal.fire('Непознат имейл!', 'Този имейл адрес не е регистриран в списъка на персонала. Моля, проверете за грешка или се свържете с администратор.', 'error');
+                if (authErr) {
+                    const msg = String(authErr.message || '');
+                    if (authErr.code === 'PGRST202' || authErr.code === '42883' || msg.includes('verify_worker_pin')) {
+                        throw new Error('Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+                    }
+                    throw authErr;
+                }
+                if (!authRes || authRes.ok !== true) {
+                    const code = authRes && authRes.code;
+                    if (code === 'NOT_FOUND') {
+                        Swal.fire('Непознат имейл!', 'Този имейл адрес не е регистриран в списъка на персонала. Моля, проверете за грешка или се свържете с администратор.', 'error');
+                    } else if (code === 'BLOCKED') {
+                        Swal.fire('Отказан достъп!', 'Достъпът на вашия профил е временно блокиран.', 'error');
+                    } else if (code === 'NO_PIN') {
+                        Swal.fire('Няма зададен ПИН!', authRes.error || 'За вашия профил все още не е зададен ПИН / парола. Моля, обърнете се към администратор.', 'info');
+                    } else {
+                        Swal.fire('Грешен ПИН!', 'Въведената парола / ПИН код е грешен. Опитайте отново.', 'error');
+                    }
                     return;
                 }
-                if (personData[0]['Статус'] === 'Блокиран') {
-                    Swal.fire('Отказан достъп!', 'Достъпът на вашия профил е временно блокиран.', 'error');
-                    return;
-                }
 
-                const verifiedEmail = String(personData[0]['Имейл'] || email).trim().toLowerCase();
+                const verifiedEmail = String(authRes.email || email).trim().toLowerCase();
 
                 const parseUtcDate = (raw) => {
                     let s = String(raw || '').trim();

@@ -6,12 +6,10 @@ window.pendingIdleTaskReminder = null;
 let idleReminderCheckTimer = null;
 let isIdleReminderChecking = false;
 
-// Белият списък за Push известия в тестовата среда
-const IDLE_TEST_ALLOWED_EMAILS = [
-    'sstoyanova.amci@gmail.com',
-    'amcirazlog@gmail.com',
-    'ivaylo.avr@gmail.com'
-];
+// Списъкът за филтриране е премахнат — всички активни служители получават Push известия
+function isIdlePushAllowedForEmail(email) {
+    return Boolean(email && String(email).trim());
+}
 
 function parseReminderUtcMs(dStr) {
     if (!dStr) return NaN;
@@ -81,17 +79,12 @@ function playIdleReminderChime() {
 }
 
 /**
- * Изпраща Push известие през OneSignal (само за позволените тестови имейли в IS_SYSTEM_TEST)
+ * Изпраща Push известие през OneSignal до служителя
  */
 async function sendIdleReminderPushNotification({ workerName, workerEmail, machine, availableCount, isMorning = false }) {
     if (!workerEmail) return false;
     const cleanEmail = workerEmail.trim().toLowerCase();
-
-    // Защита: в тестова среда изпращаме САМО до тестовия списък
-    if (!IDLE_TEST_ALLOWED_EMAILS.includes(cleanEmail)) {
-        console.log(`[PUSH ЗАЩИТА] ${cleanEmail} не е в тестовия списък. Push известие не се изпраща.`);
-        return false;
-    }
+    if (!isIdlePushAllowedForEmail(cleanEmail)) return false;
 
     const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
     const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";

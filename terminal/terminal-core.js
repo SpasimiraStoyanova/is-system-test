@@ -37,14 +37,16 @@ window.parseSafeUtcDate = function(dStr) {
 async function verifyUserAccess(email) {
     try {
         const cleanEmail = String(email || '').trim();
-        if (!cleanEmail) return { allowed: false, msg: "Непознат имейл адрес! Моля, свържете се с администратор." };
+        if (!cleanEmail) return { allowed: false, transientError: false, msg: "Непознат имейл адрес! Моля, свържете се с администратор." };
         const { data, error } = await client.from('personal').select('Статус, Име').ilike('Имейл', escapeTermIlike(cleanEmail)).limit(1);
-        if (error) return { allowed: false, msg: "Грешка при проверка на достъпа." };
-        if (!data || data.length === 0) return { allowed: false, msg: "Непознат имейл адрес! Моля, свържете се с администратор." };
-        if (data[0]['Статус'] === 'Блокиран') return { allowed: false, msg: "Достъпът ви е временно блокиран!" };
-        return { allowed: true, name: data[0]['Име'] };
+        if (error) {
+            return { allowed: false, transientError: true, msg: "Временна грешка при връзката с базата данни." };
+        }
+        if (!data || data.length === 0) return { allowed: false, transientError: false, msg: "Непознат имейл адрес! Моля, свържете се с администратор." };
+        if (data[0]['Статус'] === 'Блокиран') return { allowed: false, transientError: false, msg: "Достъпът ви е временно блокиран!" };
+        return { allowed: true, transientError: false, name: data[0]['Име'] };
     } catch (err) {
-        return { allowed: false, msg: err.message };
+        return { allowed: false, transientError: true, msg: err.message || "Прекъсване на интернет връзката." };
     }
 }
 
@@ -77,12 +79,18 @@ function hasActiveTerminalWork() {
 async function initTerminal() {
     currentOperator = localStorage.getItem('mes_operator'); currentEmail = localStorage.getItem('mes_email'); let savedMachine = localStorage.getItem('mes_machine');
     
+    let needsReverifyAccess = false;
     if (currentEmail) { 
         let access = await verifyUserAccess(currentEmail);
         if (!access.allowed) {
-            localStorage.removeItem('mes_operator'); localStorage.removeItem('mes_email');
-            Swal.fire('ОТКАЗАН ДОСТЪП', access.msg, 'error').then(() => { location.reload(); });
-            return; 
+            if (access.transientError) {
+                needsReverifyAccess = true;
+                console.warn('Временна мрежова грешка при проверка на достъпа — запазваме локалния профил:', access.msg);
+            } else {
+                localStorage.removeItem('mes_operator'); localStorage.removeItem('mes_email');
+                Swal.fire('ОТКАЗАН ДОСТЪП', access.msg, 'error').then(() => { location.reload(); });
+                return; 
+            }
         }
         if (access.name) {
             currentOperator = access.name;
@@ -132,8 +140,27 @@ async function initTerminal() {
     }
     _terminalInitialized = true;
 
-    setInterval(() => { 
-        if (!hasActiveTerminalWork() && isUserCheckedIn) loadTasks(true); 
+    setInterval(async () => { 
+        if (needsReverifyAccess && currentEmail) {
+            const recheck = await verifyUserAccess(currentEmail);
+            if (recheck.allowed) {
+                needsReverifyAccess = false;
+                if (recheck.name && recheck.name !== currentOperator) {
+                    currentOperator = recheck.name;
+                    localStorage.setItem('mes_operator', currentOperator);
+                    const opEl = document.getElementById('uiOperatorName');
+                    if (opEl) opEl.innerText = currentOperator;
+                }
+            } else if (!recheck.transientError) {
+                needsReverifyAccess = false;
+                localStorage.removeItem('mes_operator'); localStorage.removeItem('mes_email');
+                Swal.fire('ОТКАЗАН ДОСТЪП', recheck.msg, 'error').then(() => { location.reload(); });
+                return;
+            }
+        }
+        if ((!hasActiveTerminalWork() && isUserCheckedIn) || window._needsCheckInSync) {
+            loadTasks(!window._needsCheckInSync);
+        } 
         checkSystemCommands();
     }, 15000); 
 }

@@ -732,30 +732,21 @@
           }
 
           try {
-            const escapeIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
-            const escapePostgrestVal = (v) => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
-            let query = client.from('personal').select('Име, Имейл, password');
-            if (candidateAuditor.email && candidateAuditor.email.trim()) {
-              query = query.or(`Имейл.ilike.${escapePostgrestVal(escapeIlike(candidateAuditor.email))},Име.ilike.${escapePostgrestVal(escapeIlike(candidateAuditor.auditor_name))}`);
-            } else {
-              query = query.ilike('Име', escapeIlike(candidateAuditor.auditor_name));
+            const { data: authRes, error } = await client.rpc('verify_worker_pin', {
+              p_email: (candidateAuditor.email || '').trim(),
+              p_pin: cleanPin,
+              p_name: (candidateAuditor.auditor_name || '').trim()
+            });
+            if (error) {
+              const msg = String(error.message || '');
+              if (error.code === 'PGRST202' || error.code === '42883' || msg.includes('verify_worker_pin')) {
+                Swal.showValidationMessage('⚠️ Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+                return false;
+              }
+              throw error;
             }
-
-            const { data, error } = await query.limit(1);
-            if (error) throw error;
-            if (!data || data.length === 0) {
-              Swal.showValidationMessage('Служителят не е открит в списъка на персонала!');
-              return false;
-            }
-
-            const userRow = data[0];
-            if (!userRow.password || !String(userRow.password).trim()) {
-              Swal.showValidationMessage('Нямате въведен ПИН код в личното досие. Обърнете се към администратор.');
-              return false;
-            }
-
-            if (String(userRow.password).trim() !== cleanPin) {
-              Swal.showValidationMessage('❌ Грешен ПИН код! Моля, опитайте отново.');
+            if (!authRes || authRes.ok !== true) {
+              Swal.showValidationMessage('❌ ' + ((authRes && authRes.error) || 'Грешен ПИН код! Моля, опитайте отново.'));
               return false;
             }
 
@@ -1007,6 +998,7 @@
     function setTargetType(type) {
       if (state.targetType !== type) {
         state.targetType = type;
+        state.answers = {};
         document.getElementById('btnTypeWorker').classList.toggle('active', type === 'worker');
         document.getElementById('btnTypeArea').classList.toggle('active', type === 'area');
 
@@ -1404,7 +1396,9 @@
       document.getElementById('btnRemovePhoto').style.display = 'none';
     }
 
+    let isSaving3sAudit = false;
     async function saveAudit() {
+      if (isSaving3sAudit) return;
       if (!state.isAuthenticatedAuditor || !state.selectedAuditor) {
         Swal.fire({
           icon: 'warning',
@@ -1471,6 +1465,7 @@
       });
 
       let photoUrl = null;
+      isSaving3sAudit = true;
 
       try {
         // Upload photo if present
@@ -1551,6 +1546,8 @@
 
       } catch (err) {
         Swal.fire('Грешка при запис', err.message, 'error');
+      } finally {
+        isSaving3sAudit = false;
       }
     }
 

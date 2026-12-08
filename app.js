@@ -220,6 +220,9 @@ async function initialFetch() {
     }
     
     try {
+        staticCache.nomMap = {};
+        staticCache.routesByDetail = {};
+        staticCache.bomChildrenMap = {};
         const [bomRes, routesRes, nomRes] = await Promise.all([
             fetchAll('bom'),
             fetchAll('marshruti'),
@@ -294,16 +297,16 @@ async function fetchDynamicData() {
 // (already returned)
 
 // --- MAIN PROCESS ---
+let isLiveMonitorLoading = false;
 async function loadData() {
-    if (!staticCache.isLoaded) return;
-    
+    if (isLiveMonitorLoading) return;
+    isLiveMonitorLoading = true;
     try {
-        const dynamicData = await fetchDynamicData();
-        
-        if (dynamicData.plansData.length === 0) {
-            document.getElementById('loading').style.display = 'none';
-            return;
+        if (!staticCache.isLoaded) {
+            await initialFetch();
+            if (!staticCache.isLoaded) return;
         }
+        const dynamicData = await fetchDynamicData();
 
         const { mergedNodes, connections, explicitPlanItems } = buildBOMTree(dynamicData.plansData, dynamicData.skladData);
         const masterData = categorizeParts(mergedNodes, dynamicData.reportsData, explicitPlanItems, connections, dynamicData.plansData, dynamicData.invGpData, dynamicData.invWipData);
@@ -342,6 +345,8 @@ async function loadData() {
     } catch (err) {
         document.getElementById('error-box').innerText = "Грешка: " + err.message;
         document.getElementById('loading').style.display = 'none';
+    } finally {
+        isLiveMonitorLoading = false;
     }
 }
 

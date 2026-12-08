@@ -55,6 +55,7 @@ let currentTermFilter = 'ALL';
 let currentDossierActiveTab = 'docs';
 let currentDossierEmail = '';
 let currentDossierWorkerName = '';
+let currentDossierPin = '';
 let currentTermWork = [];
 let currentTermAttendance = [];
 
@@ -213,42 +214,45 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
     Swal.fire({ title: 'Проверка...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
     try {
-        const { data, error } = await termDosietaClient
-            .from('personal')
-            .select('password, Име')
-            .ilike('Имейл', escapeDossierIlike(email))
-            .limit(1);
+        const cleanEnteredPin = String(enteredPassword || '').trim();
+        const { data: authRes, error } = await termDosietaClient.rpc('verify_worker_pin', {
+            p_email: email,
+            p_pin: cleanEnteredPin
+        });
 
-        if (error) throw error;
+        if (error) {
+            const msg = String(error.message || '');
+            if (error.code === 'PGRST202' || error.code === '42883' || msg.includes('verify_worker_pin')) {
+                throw new Error('Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+            }
+            throw error;
+        }
 
-        if (!data || data.length === 0) {
-            Swal.fire('Грешка', 'Не е намерен запис за вашия имейл.', 'error');
+        if (!authRes || authRes.ok !== true) {
+            const code = authRes && authRes.code;
+            if (code === 'NO_PIN') {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Няма зададена парола',
+                    text: authRes.error || 'За вашия профил все още не е въведена индивидуална парола в базата. Моля, свържете се с администратор/мениджър.',
+                    confirmButtonColor: '#4338ca'
+                });
+            } else if (code === 'WRONG_PIN') {
+                Swal.fire({
+                    icon: 'error',
+                    title: 'Грешна парола!',
+                    text: 'Въведената парола не съвпада. Опитайте отново.',
+                    confirmButtonColor: '#dc2626'
+                });
+            } else {
+                Swal.fire('Грешка', (authRes && authRes.error) || 'Неуспешна проверка на достъпа.', 'error');
+            }
             return;
         }
 
-        const expectedPassword = String(data[0].password ?? '').trim();
-        if (!expectedPassword) {
-            Swal.fire({
-                icon: 'info',
-                title: 'Няма зададена парола',
-                text: 'За вашия профил все още не е въведена индивидуална парола в базата. Моля, свържете се с администратор/мениджър.',
-                confirmButtonColor: '#4338ca'
-            });
-            return;
-        }
-
-        if (String(enteredPassword || '').trim() !== expectedPassword) {
-            Swal.fire({
-                icon: 'error',
-                title: 'Грешна парола!',
-                text: 'Въведената парола не съвпада. Опитайте отново.',
-                confirmButtonColor: '#dc2626'
-            });
-            return;
-        }
-
-        currentDossierEmail = email;
-        currentDossierWorkerName = data[0]['Име'] || currentOperator || email;
+        currentDossierEmail = authRes.email || email;
+        currentDossierWorkerName = authRes.name || currentOperator || email;
+        currentDossierPin = cleanEnteredPin;
 
         Swal.close();
     } catch (err) {
@@ -269,6 +273,7 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
 }
 
 function closeTerminalDossier() {
+    currentDossierPin = '';
     const modal = document.getElementById('termDossierModalBackdrop');
     if (modal) modal.style.display = 'none';
 }
@@ -688,7 +693,7 @@ function toDossierLocalIso(raw) {
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-async function buildLiveDigitalCardHtml(email, workerName) {
+async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = null) {
     const now = new Date();
     const year = now.getFullYear();
     const monthIdx = now.getMonth();
@@ -701,20 +706,28 @@ async function buildLiveDigitalCardHtml(email, workerName) {
     const targetEmail = dossierNorm(email);
     const targetNameNorm = dossierNorm(workerName);
 
-    const [persRes, checkRes, otchRes, auditsRes, workers3sRes, draftLogsRes, rulesRes] = await Promise.all([
-        termDosietaClient.from('personal').select('*').ilike('Имейл', escapeDossierIlike(targetEmail)).limit(1),
+    const [persRes, checkRes, otchRes, auditsRes, workers3sRes, salaryRpcFallback, rulesRes] = await Promise.all([
+        termDosietaClient.from('personal').select('Име, Длъжност').ilike('Имейл', escapeDossierIlike(targetEmail)).limit(1),
         fetchDossierRowsPaged('chekiraniya', '*', q => q.gte('Време', qFrom).lte('Време', qTo), { col: 'Време', asc: true }),
         fetchDossierRowsPaged('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата"', q => q.gte('Дата', qFrom).lte('Дата', qTo)),
         fetchDossierRowsPaged('audit_3s_logs', '*', q => q.gte('created_at', qFrom).lte('created_at', qTo), { col: 'created_at', asc: false }),
         termDosietaClient.from('audit_3s_workers').select('*').eq('is_active', true),
-        termDosietaClient.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year),
+        dossierSalaryRes
+            ? Promise.resolve({ data: dossierSalaryRes, error: null })
+            : (currentDossierPin
+                ? termDosietaClient.rpc('get_worker_salary_dossier', {
+                    p_email: targetEmail,
+                    p_pin: currentDossierPin,
+                    p_cur_month: monthName,
+                    p_cur_year: year
+                })
+                : Promise.resolve({ data: null, error: null })),
         termDosietaClient.from('salary_bonus_rules').select('rule_code, threshold, penalty_amount, is_active')
     ]);
 
     const workerRow = (persRes.data && persRes.data[0]) ? persRes.data[0] : {};
     const displayName = String(workerRow['Име'] || workerName || email).trim();
     const displayNameNorm = dossierNorm(displayName);
-    const baseBonus = parseFloat(workerRow['Базов бонус']) || 0;
 
     const allChecks = (checkRes.data || []).filter(c => {
         const d = parseDossierUtcDate(c['Време']);
@@ -729,18 +742,13 @@ async function buildLiveDigitalCardHtml(email, workerName) {
         return d && d.getFullYear() === year && d.getMonth() === monthIdx;
     });
 
-    const draftLogs = draftLogsRes.data || [];
-    let monthConfig = null;
-    let workerDraft = null;
-    draftLogs.forEach(s => {
-        if (s.details_json && s.details_json.monthConfig && !monthConfig) {
-            monthConfig = s.details_json.monthConfig;
-        }
-        if (s.worker_email && dossierNorm(s.worker_email) === targetEmail) {
-            workerDraft = s;
-        }
-    });
-    const draftDetails = (workerDraft && workerDraft.details_json) ? workerDraft.details_json : {};
+    const rpcSalaryObj = (salaryRpcFallback && salaryRpcFallback.data && salaryRpcFallback.data.ok)
+        ? salaryRpcFallback.data
+        : {};
+    const monthConfig = rpcSalaryObj.month_config || null;
+    const draftDetails = (rpcSalaryObj.draft_details && typeof rpcSalaryObj.draft_details === 'object')
+        ? rpcSalaryObj.draft_details
+        : {};
 
     // Колективни почивни дни / база дни
     const checkinsByDate = {};
@@ -1060,21 +1068,29 @@ window.loadTermSalary = async function (email) {
 
     try {
         const targetEmail = (email || '').toLowerCase().trim();
-        const [liveHtml, salaryRes] = await Promise.all([
-            buildLiveDigitalCardHtml(targetEmail, currentDossierWorkerName).catch(e => {
-                console.warn('Live digital card error:', e);
-                return '';
-            }),
-            termDosietaClient
-                .from('salary_monthly_logs')
-                .select('*')
-                .ilike('worker_email', escapeDossierIlike(targetEmail))
-                .eq('status', 'Одобрено')
-                .order('year', { ascending: false })
-        ]);
+        const now = new Date();
+        const curYear = now.getFullYear();
+        const curMonthName = DOSSIER_MONTHS_BG[now.getMonth()];
 
-        if (salaryRes.error) throw salaryRes.error;
-        currentWorkerSalaryLogs = (salaryRes.data || []).slice().sort((a, b) => {
+        const { data: salaryRpcRes, error: salaryRpcErr } = await termDosietaClient.rpc('get_worker_salary_dossier', {
+            p_email: targetEmail,
+            p_pin: currentDossierPin,
+            p_cur_month: curMonthName,
+            p_cur_year: curYear
+        });
+
+        if (salaryRpcErr) throw salaryRpcErr;
+        if (!salaryRpcRes || salaryRpcRes.ok !== true) {
+            throw new Error((salaryRpcRes && salaryRpcRes.error) || 'Необходима е повторна проверка на ПИН кода.');
+        }
+
+        const liveHtml = await buildLiveDigitalCardHtml(targetEmail, currentDossierWorkerName, salaryRpcRes).catch(e => {
+            console.warn('Live digital card error:', e);
+            return '';
+        });
+
+        const approvedLogs = Array.isArray(salaryRpcRes.approved_logs) ? salaryRpcRes.approved_logs : [];
+        currentWorkerSalaryLogs = approvedLogs.slice().sort((a, b) => {
             const yDiff = (Number(b.year) || 0) - (Number(a.year) || 0);
             if (yDiff !== 0) return yDiff;
             const mIdxA = DOSSIER_MONTHS_BG.indexOf(String(a.month || '').trim());
@@ -1366,7 +1382,11 @@ window.checkDossierNotifications = async function (force = false) {
             termDosietaClient.from('personal').select('Име').ilike('Имейл', escapeDossierIlike(emailNorm)).limit(1),
             fetchDossierRowsPaged('audit_3s_logs', 'id, sector, target_type, target_name', null, { col: 'created_at', asc: false }),
             termDosietaClient.from('audit_3s_workers').select('sector, worker_name').eq('is_active', true),
-            termDosietaClient.from('salary_monthly_logs').select('id, month, year, status, details_json, manual_adjustment').ilike('worker_email', escapeDossierIlike(emailNorm)),
+            termDosietaClient.rpc('get_worker_dossier_notif_keys', {
+                p_email: emailNorm,
+                p_cur_month: curMonthName,
+                p_cur_year: curYear
+            }),
             client.from('equipment_protocols').select('id').ilike('worker_email', escapeDossierIlike(emailNorm))
         ]);
 
@@ -1398,7 +1418,7 @@ window.checkDossierNotifications = async function (force = false) {
         const auditKeys = [...myIndAudits, ...myAreaAudits].map(a => 'audit3s:' + a.id);
 
         const salaryDraftAndPayslipKeys = (!salaryRes.error && Array.isArray(salaryRes.data))
-            ? extractWorkerSalaryDraftKeys(salaryRes.data, curMonthName, curYear)
+            ? salaryRes.data.map(String)
             : [];
 
         const protoKeys = (!protoRes.error && Array.isArray(protoRes.data))

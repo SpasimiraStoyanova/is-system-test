@@ -1778,7 +1778,11 @@ window.openEditRoomModal = async function (roomId) {
                 };
                 const { error: macUpdErr } = await client.from('factory_machines').update(cascadeUpdate).eq('room_number', oldRoomNum);
                 if (macUpdErr) console.warn('Cascade machines room update:', macUpdErr);
-                const { error: toolUpdErr } = await client.from('factory_tools').update(cascadeUpdate).eq('room_number', oldRoomNum);
+                const toolsCascadeUpdate = {
+                    room_number: formValues.room_number,
+                    room_name: formValues.room_name
+                };
+                const { error: toolUpdErr } = await client.from('factory_tools').update(toolsCascadeUpdate).eq('room_number', oldRoomNum);
                 if (toolUpdErr) console.warn('Cascade tools room update:', toolUpdErr);
             }
             Swal.fire('Обновено!', 'Данните са записани.', 'success');

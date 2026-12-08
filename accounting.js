@@ -661,7 +661,16 @@ function generateInvoice() {
 
     const parseNumber = (val) => {
         if (val === null || val === undefined || val === '') return null;
-        let str = String(val).replace(',', '.').replace(/[^\d.-]/g, '');
+        if (typeof val === 'number') return isNaN(val) ? null : val;
+        let str = String(val).trim().replace(/\s+/g, '');
+        if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(str)) {
+            str = str.replace(/,/g, '');
+        } else if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(str)) {
+            str = str.replace(/\./g, '').replace(',', '.');
+        } else {
+            str = str.replace(',', '.');
+        }
+        str = str.replace(/[^\d.-]/g, '');
         let num = parseFloat(str);
         return isNaN(num) ? null : num;
     };
@@ -728,9 +737,8 @@ function generateInvoice() {
     let materialsData = hotMaterials.getData().filter(r => r && r[0]);
     let materialsMap = new Map();
     materialsData.forEach(r => {
-        let priceStr = String(r[1] || '').replace(',', '.').replace(/[^\d.-]/g, '');
-        let price = parseFloat(priceStr);
-        if (!isNaN(price)) addLookup(materialsMap, r[0], price);
+        let price = parseNumber(r[1]);
+        if (price !== null) addLookup(materialsMap, r[0], price);
     });
 
     let invoiceRows = [];
@@ -738,7 +746,7 @@ function generateInvoice() {
     let totalUSD = 0;
 
     planData.forEach(row => {
-        let qty = parseFloat(row[0]) || 0;
+        let qty = parseNumber(row[0]) || 0;
         let itemNo = row[1] || '';
         
         // 1. Resolve Nomenklatura row:

@@ -402,7 +402,7 @@ window.receiveMaterialOrder = async function(orderId) {
                     'Дата на приемане': todayStr
                 })
                 .eq('id', orderId)
-                .neq('Статус', 'Прието')
+                .or('Статус.is.null,Статус.neq.Прието')
                 .select('id');
 
             if (updOrderErr) throw updOrderErr;
@@ -927,10 +927,14 @@ window.checkMonthlyMaterialDeficits = async function(autoPrompt = false) {
         monthlyTotalItemsWithMin = itemsWithMinCount;
         updateMonthlyDeficitBadges();
 
-        // Ако модалът на дефицитите е отворен, опресняваме го
+        // Ако модалът на дефицитите е отворен, опресняваме го (само ако потребителят не пише вътре в поле)
         const defModal = document.getElementById('monthlyMaterialDeficitsModal');
         if (defModal && defModal.style.display === 'flex') {
-            renderMonthlyDeficitsTable();
+            const activeEl = document.activeElement;
+            const isEditingInside = activeEl && defModal.contains(activeEl) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName);
+            if (!isEditingInside) {
+                renderMonthlyDeficitsTable();
+            }
         }
 
         // Автоматично известие на 20-то число (или след него)

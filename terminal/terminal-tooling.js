@@ -746,23 +746,23 @@ window.openTerminalSignProtocolModal = async function(protocolId) {
                     return false;
                 }
 
-                // Проверка на ПИН кода спрямо таблицата personal
+                // Сървърна проверка на ПИН кода чрез RPC verify_worker_pin
                 try {
-                    const { data: pData, error: pErr } = await client
-                        .from('personal')
-                        .select('password, Име')
-                        .ilike('Имейл', escapeToolIlike(proto.worker_email))
-                        .limit(1);
+                    const { data: authRes, error: pErr } = await client.rpc('verify_worker_pin', {
+                        p_email: proto.worker_email,
+                        p_pin: enteredPin
+                    });
 
-                    if (pErr) throw pErr;
-                    if (!pData || pData.length === 0) {
-                        Swal.showValidationMessage('Грешка: Не е намерен профил за този имейл.');
-                        return false;
+                    if (pErr) {
+                        const msg = String(pErr.message || '');
+                        if (pErr.code === 'PGRST202' || pErr.code === '42883' || msg.includes('verify_worker_pin')) {
+                            Swal.showValidationMessage('⚠️ Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+                            return false;
+                        }
+                        throw pErr;
                     }
-
-                    const expectedPassword = pData[0].password;
-                    if (!expectedPassword || enteredPin !== String(expectedPassword).trim()) {
-                        Swal.showValidationMessage('❌ Грешен ПИН код! Моля, опитайте отново.');
+                    if (!authRes || authRes.ok !== true) {
+                        Swal.showValidationMessage('❌ ' + ((authRes && authRes.error) || 'Грешен ПИН код! Моля, опитайте отново.'));
                         return false;
                     }
 

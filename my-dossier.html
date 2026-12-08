@@ -559,51 +559,46 @@
       });
 
       try {
-        const safeEmailIlike = String(email || '').trim().replace(/[\\%_]/g, '\\$&');
-        const { data, error } = await portalClient
-          .from('personal')
-          .select('id, Имейл, Име, password, Статус')
-          .ilike('Имейл', safeEmailIlike)
-          .limit(1);
+        const { data: authRes, error } = await portalClient.rpc('verify_worker_pin', {
+          p_email: email,
+          p_pin: password
+        });
 
-        if (error) throw error;
-
-        if (!data || data.length === 0) {
-          Swal.fire('Грешка', 'Не е намерен профил с този имейл.', 'error');
-          return;
+        if (error) {
+          const msg = String(error.message || '');
+          if (error.code === 'PGRST202' || error.code === '42883' || msg.includes('verify_worker_pin')) {
+            throw new Error('Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+          }
+          throw error;
         }
 
-        const userRow = data[0];
-        if (userRow['Статус'] === 'Блокиран') {
-          Swal.fire('Отказан достъп', 'Достъпът на вашия профил е временно блокиран.', 'error');
-          return;
-        }
-        const expectedPassword = String(userRow.password ?? '').trim();
-        if (!expectedPassword) {
-          Swal.fire({
-            icon: 'info',
-            title: 'Няма зададена парола',
-            text: 'За вашия профил все още не е въведена парола от администратор. Моля, обърнете се към ръководството.',
-            confirmButtonColor: '#4338ca'
-          });
-          return;
-        }
-
-        if (expectedPassword !== String(password || '').trim()) {
-          Swal.fire({
-            icon: 'error',
-            title: 'Грешна парола!',
-            text: 'Въведената парола / ПИН код е грешен. Моля, опитайте отново.',
-            confirmButtonColor: '#dc2626'
-          });
+        if (!authRes || authRes.ok !== true) {
+          const code = authRes && authRes.code;
+          if (code === 'NO_PIN') {
+            Swal.fire({
+              icon: 'info',
+              title: 'Няма зададена парола',
+              text: authRes.error || 'За вашия профил все още не е въведена парола от администратор. Моля, обърнете се към ръководството.',
+              confirmButtonColor: '#4338ca'
+            });
+          } else if (code === 'WRONG_PIN') {
+            Swal.fire({
+              icon: 'error',
+              title: 'Грешна парола!',
+              text: 'Въведената парола / ПИН код е грешен. Моля, опитайте отново.',
+              confirmButtonColor: '#dc2626'
+            });
+          } else {
+            Swal.fire('Отказан достъп', (authRes && authRes.error) || 'Неуспешен вход.', 'error');
+          }
           return;
         }
 
         // Login successful
         currentUser = {
-          id: userRow.id,
-          email: String(userRow['Имейл'] || '').trim().toLowerCase(),
-          name: userRow['Име'] || userRow['Имейл']
+          id: authRes.id,
+          email: String(authRes.email || email).trim().toLowerCase(),
+          name: authRes.name || email
         };
 
         sessionStorage.setItem('portal_user', JSON.stringify(currentUser));

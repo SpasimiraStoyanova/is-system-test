@@ -10,12 +10,7 @@ const client = supabase.createClient(supabaseUrl, supabaseKey);
 // Allowed machines for cross-machine transfer
 const TRANSFER_MACHINES = ['emco (стар)', 'emco', 'haas st 10', 'haas st10'];
 
-// Бял списък за тестовата среда (IS_SYSTEM_TEST) — Push известия се пращат само до тези профили
-const TEST_ALLOWED_EMAILS = [
-    'sstoyanova.amci@gmail.com',
-    'amcirazlog@gmail.com',
-    'ivaylo.avr@gmail.com'
-];
+// Списъкът за филтриране е премахнат — Push известия се пращат до всички служители
 
 function isTransferAllowed(machineName) {
     if (!machineName) return false;
@@ -128,8 +123,8 @@ async function loadAllData() {
         rawReports = reports || [];
         rawSklad = sklad || [];
 
-        // Check if original_machine column exists
-        hasOriginalMachineColumn = rawPriorities.length > 0 && ('original_machine' in rawPriorities[0]);
+        // Check if original_machine column exists (default true when table is empty)
+        hasOriginalMachineColumn = rawPriorities.length === 0 || ('original_machine' in rawPriorities[0]);
 
         // Построяване на карта за метаданни на машините (номера, етаж, зачислени инструменти, чакащи заявки)
         machineMetaMap = {};
@@ -316,13 +311,19 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
     activePlans.sort((a, b) => (a.id || 0) - (b.id || 0));
 
     // Изваждаме опакованите (неизпратени) бройки на изключените планове (напр. '📦 Опакован') от invGpMap
-    let activePlanIdSet = new Set(activePlans.map(p => String(p.id).trim()));
+    const activePlanKeySet = new Set();
+    activePlans.forEach(p => {
+        activePlanKeySet.add(String(p.id).trim());
+        if (p['Месец'] && p['Година']) activePlanKeySet.add(`${p['Месец']} ${p['Година']}`);
+        if (p['Вътрешно име']) activePlanKeySet.add(String(p['Вътрешно име']).trim().toLowerCase());
+    });
     (reportsData || []).forEach(r => {
         if (String(r['Статус'] || '').trim() !== 'Отчетено') return;
         let op = String(r['Операция'] || '').trim().toLowerCase();
         if (!op.startsWith('опаковане')) return;
-        let rawPId = String(r['ID План'] || '').trim();
-        if (!rawPId || !activePlanIdSet.has(rawPId)) {
+        let rawPIds = String(r['ID План'] || '').split(',').map(s => s.trim()).filter(Boolean);
+        let isKnownActive = rawPIds.some(pid => activePlanKeySet.has(pid) || activePlanKeySet.has(pid.toLowerCase()));
+        if (!isKnownActive) {
             let code = String(r['ID Детайл'] || '').trim().toLowerCase();
             let qty = parseFloat(r['Количество']) || 0;
             if (code && qty > 0 && invGpMap[code] !== undefined) {
@@ -334,12 +335,13 @@ function computeMonitorMetrics(plansData, reportsData, skladData, invData, nomDa
     let activeNodes = [];
     activePlans.forEach(p => {
         let isActivePlan = String(p['Статус'] || '').trim() === 'Активен';
-        let originalPlanCode = String(p['Вътрешно име']).trim();
+        let originalPlanCode = String(p['Вътрешно име'] || '').trim();
+        let originalPlanCodeLower = originalPlanCode.toLowerCase();
         let actualBomName = originalPlanCode;
         let displayName = originalPlanCode;
         let targetQty = parseFloat(p['Целево количество']) || 0;
 
-        let translated = (nomData || []).find(n => String(n['Вътрешно име']).trim() === originalPlanCode);
+        let translated = (nomData || []).find(n => String(n['Вътрешно име'] || '').trim().toLowerCase() === originalPlanCodeLower);
         if (translated && translated['ID Детайл']) {
             actualBomName = String(translated['ID Детайл']).trim();
             if (originalPlanCode.toUpperCase() === actualBomName.toUpperCase()) {
@@ -1457,27 +1459,30 @@ function reindexMachineTasks(machineName, listEl) {
     let machineTasks = machineTasksMap[machineName];
     if (!machineTasks) return;
 
-    let newOrderList = [];
+    let visibleTasks = [];
     const itemEls = listEl.querySelectorAll('.task-item[data-detail]');
     itemEls.forEach((el) => {
         let detail = el.getAttribute('data-detail');
         let op = parseInt(el.getAttribute('data-op'));
         let task = machineTasks.find(t => t.detail_id === detail && t.op_num === op);
         if (task) {
-            newOrderList.push(task);
+            visibleTasks.push(task);
         }
     });
 
-    machineTasks.forEach(t => {
-        if (!newOrderList.includes(t)) {
-            newOrderList.push(t);
-        }
-    });
-
-    newOrderList.forEach((task, index) => {
+    visibleTasks.forEach((task, index) => {
         task.priority_order = Math.min(index + 1, 998);
         task.has_custom_priority = true;
     });
+
+    let hiddenTasks = machineTasks.filter(t => !visibleTasks.includes(t));
+    let nextOrder = visibleTasks.length + 1;
+    hiddenTasks.forEach(t => {
+        if (t.has_custom_priority) {
+            t.priority_order = Math.min(nextOrder++, 998);
+        }
+    });
+    let newOrderList = visibleTasks.concat(hiddenTasks);
 
     itemEls.forEach((el) => {
         let detail = el.getAttribute('data-detail');
@@ -3153,8 +3158,9 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
             } else {
                 const selectedMachines = assignedMachine.split(',').map(s => s.trim()).filter(Boolean);
                 selectedMachines.forEach(mName => {
-                    if (machineTasksMap[mName]) {
-                        machineTasks = machineTasks.concat(machineTasksMap[mName]);
+                    const canonM = resolveMachineCanonicalName(mName);
+                    if (machineTasksMap[canonM]) {
+                        machineTasks = machineTasks.concat(machineTasksMap[canonM]);
                     }
                 });
             }
@@ -3192,21 +3198,29 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                 createdReminder = created;
             } else if (insErr) {
                 console.warn('workplace-tasks insert notice:', insErr.message);
-                const { data: updated } = await client
+                const { data: latestExisting } = await client
                     .from('task_reminders')
-                    .update({
-                        status: 'SENT',
-                        sent_at: now.toISOString(),
-                        read_at: null,
-                        claimed_at: null,
-                        available_blue_tasks: readyTasks.length,
-                        notes: centralReason
-                    })
+                    .select('id')
                     .eq('reminder_date', todayStr)
                     .eq('worker_email', worker.email)
-                    .select()
-                    .single();
-                createdReminder = updated;
+                    .order('sent_at', { ascending: false })
+                    .limit(1);
+                if (latestExisting && latestExisting[0] && latestExisting[0].id) {
+                    const { data: updated } = await client
+                        .from('task_reminders')
+                        .update({
+                            status: 'SENT',
+                            sent_at: now.toISOString(),
+                            read_at: null,
+                            claimed_at: null,
+                            available_blue_tasks: readyTasks.length,
+                            notes: centralReason
+                        })
+                        .eq('id', latestExisting[0].id)
+                        .select()
+                        .single();
+                    createdReminder = updated;
+                }
             }
 
             if (createdReminder) {
@@ -3252,17 +3266,10 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
 
 /**
  * Push известие през OneSignal от таблото за непоета задача
- * (СТРОГО ОГРАНИЧЕНО до 3-те тестови имейла в IS_SYSTEM_TEST)
  */
 async function sendIdlePushFromAdmin({ workerName, workerEmail, machine, availableCount, isMorning = false }) {
     if (!workerEmail) return false;
     const cleanEmail = workerEmail.trim().toLowerCase();
-
-    // Защита: в тестовата среда изпращаме САМО до TEST_ALLOWED_EMAILS!
-    if (!TEST_ALLOWED_EMAILS.includes(cleanEmail)) {
-        console.log(`[PUSH ЗАЩИТА] ${cleanEmail} не е в тестовия списък. Push известие не се изпраща.`);
-        return false;
-    }
 
     const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
     const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
