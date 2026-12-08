@@ -431,6 +431,8 @@ function buildBOMTree(plansData, skladData) {
                 code: codeStr,
                 displayName: row.display_name, 
                 planQty: 0, 
+                directPlanQty: 0,
+                childPlanQty: 0,
                 warehouseQty: row.ready_qty || 0,
                 globalState: 'gray',
                 operations: [],
@@ -441,7 +443,13 @@ function buildBOMTree(plansData, skladData) {
         }
 
         mergedNodes[mergedId].planIds.add(row.plan_id);
-        mergedNodes[mergedId].planQty += (parseFloat(row.plan_qty) || 0);
+        const rowQty = parseFloat(row.plan_qty) || 0;
+        mergedNodes[mergedId].planQty += rowQty;
+        if (row.parent_code) {
+            mergedNodes[mergedId].childPlanQty += rowQty;
+        } else {
+            mergedNodes[mergedId].directPlanQty += rowQty;
+        }
         const planIdStr = String(row.plan_id);
         if (!mergedNodes[mergedId].planDbIds.includes(planIdStr)) {
             mergedNodes[mergedId].planDbIds.push(planIdStr);
@@ -1468,7 +1476,17 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap) {
     let dId = getDomId(node.id);
 
     const isRoot = !parentMap[node.id]; 
-    const rootMarker = isRoot ? '<span style="margin-right:4px; color:#fb923c;" title="Краен Детайл (План)">🔸</span>' : '';
+    const directQty = Math.round((node.directPlanQty || 0) * 100) / 100;
+    const childQty = Math.round((node.childPlanQty || 0) * 100) / 100;
+    const isHybridPlan = directQty > 0 && !isRoot;
+    const rootMarker = isRoot
+        ? '<span style="margin-right:4px; color:#fb923c;" title="Краен Детайл (План)">🔸</span>'
+        : (isHybridPlan
+            ? `<span style="margin-right:4px; color:#fb923c;" title="Краен Детайл (${directQty} бр. за изпращане + ${childQty} бр. за влагане)">🔸</span>`
+            : '');
+    const hybridBreakdownHTML = isHybridPlan
+        ? ` <span style="color:#fb923c; font-weight:800; font-size:0.88em;" title="${directQty} бр. краен продукт (отделно изпращане) + ${childQty} бр. за влагане в други детайли">(🔸${directQty} + ➔${childQty})</span>`
+        : '';
     const packageMarker = (node.packagedQty && node.packagedQty > 0) ? `<span style="margin-left:8px; font-weight:800; color:#d97706; background:#fef3c7; padding:2px 6px; border-radius:6px; font-size:0.9em; box-shadow:0 1px 2px rgba(0,0,0,0.1);" title="${node.packagedQty} бр. опаковани">📦 ${node.packagedQty}</span>` : '';
     
     let headerQty = 0;
@@ -1585,7 +1603,7 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap) {
         <div class="vsm-node" id="card_${dId}" data-node-id="${escapeHtml(node.id)}" data-part-type="${escapeHtml(node.partType || '')}">
         <div class="vsm-header">
             <span class="vsm-title ${titleClass}">${rootMarker}${escapeHtml(node.displayName)}${drawingLinkHTML}${componentScrapHTML}${packageMarker}</span>
-            <span class="vsm-qty">| ${formatHeaderQty(headerQty, node.planQty, headerScrap)}</span>
+            <span class="vsm-qty">| ${formatHeaderQty(headerQty, node.planQty, headerScrap)}${hybridBreakdownHTML}</span>
         </div>
         ${opsHTML !== '' ? opsHTML : ''}
         </div>
