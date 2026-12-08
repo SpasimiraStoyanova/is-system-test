@@ -1506,11 +1506,12 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
             const nomMap = {};
             if (!nomRes.error && nomRes.data) {
                 nomRes.data.forEach(n => {
-                    if (n['Вътрешно име']) nomMap[n['Вътрешно име']] = n['ID Детайл'];
-                    if (n['ID Детайл']) nomMap[n['ID Детайл']] = n['ID Детайл'];
+                    if (n['Вътрешно име']) nomMap[String(n['Вътрешно име']).trim().toLowerCase()] = n['ID Детайл'];
+                    if (n['ID Детайл']) nomMap[String(n['ID Детайл']).trim().toLowerCase()] = n['ID Детайл'];
                 });
                 rows.forEach(r => {
-                    r['ID Детайл'] = nomMap[r['Вътрешно име']] || r['Вътрешно име'];
+                    const keyLower = String(r['Вътрешно име'] || '').trim().toLowerCase();
+                    r['ID Детайл'] = nomMap[keyLower] || r['Вътрешно име'];
                 });
             }
 
@@ -1577,6 +1578,24 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
             const unpackedClaimedByCode = {};
             const rowsAsc = [...rows].sort((a, b) => parseInt(a.id || 0) - parseInt(b.id || 0));
 
+            // Подготвяме оставащо количество за разпределяне по производствени отчети (без Опаковане!)
+            const prodReports = (otchetiRes?.data || []).map(p => {
+                const pOp = String(p['Операция'] || '').trim().toLowerCase();
+                const pQty = parseFloat(p['Количество']) || 0;
+                const pPlanRaw = String(p['ID План'] || '').trim();
+                const pPlanIds = pPlanRaw ? pPlanRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+                return {
+                    row: p,
+                    opLower: pOp,
+                    isPacking: pOp.startsWith('опаковане'),
+                    codeLower: String(p['ID Детайл'] || '').trim().toLowerCase(),
+                    planRaw: pPlanRaw,
+                    planRawLower: pPlanRaw.toLowerCase(),
+                    planIds: pPlanIds,
+                    remQty: pQty > 0 ? pQty : 0
+                };
+            }).filter(pr => pr.remQty > 0 && !pr.isPacking);
+
             rowsAsc.forEach(r => {
                 let key = String(r.id).trim() + '_' + String(r['ID Детайл']).trim().toUpperCase();
                 if (packMap[key]) {
@@ -1592,61 +1611,63 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                 let planMonth = String(r['Месец'] || '').trim().toLowerCase();
                 let planMonthIdx = bgMonthMap[planMonth];
                 let planYear = parseInt(r['Година']) || 0;
+                let planPeriodLower = (planMonth && planYear) ? `${planMonth} ${planYear}` : '';
                 let lastOp = lastOpByCode[code] || lastOpByCode[name] || '';
 
                 let reportedDone = 0;
-                (otchetiRes?.data || []).forEach(p => {
-                    let pPlanId = String(p['ID План'] || '').trim();
-                    let pCode = String(p['ID Детайл'] || '').trim().toLowerCase();
-                    let pOp = String(p['Операция'] || '').trim().toLowerCase();
-                    let pQty = parseFloat(p['Количество']) || 0;
-                    if (pQty <= 0) return;
+                prodReports.forEach(pr => {
+                    if (pr.remQty <= 0) return;
+                    const p = pr.row;
+                    if (pr.codeLower !== code && pr.codeLower !== name) return;
+
+                    let isCompletionOp = false;
+                    if (lastOp && pr.opLower === lastOp) {
+                        isCompletionOp = true;
+                    } else if (pr.opLower === 'готов продукт' || pr.opLower === 'готов детайл') {
+                        isCompletionOp = true;
+                    } else if (!lastOp && (pr.opLower.includes('сглобяване') || pr.opLower.includes('монтаж'))) {
+                        isCompletionOp = true;
+                    }
+                    if (!isCompletionOp) return;
 
                     let matchesPlan = false;
-                    if (pPlanId && planIdStr && pPlanId === planIdStr) {
+                    if (planIdStr && pr.planIds.includes(planIdStr)) {
                         matchesPlan = true;
-                    } else if (!pPlanId || pPlanId === 'null') {
-                        if (pCode === code || pCode === name) {
-                            if (p['Дата']) {
-                                let d = new Date(normalizeUtcIsoString(p['Дата']));
-                                let repYear = d.getFullYear();
-                                let repMonthIdx = d.getMonth();
-                                if (planYear === 0 || repYear === planYear) {
-                                    if (planMonthIdx === undefined || repMonthIdx === planMonthIdx) {
-                                        matchesPlan = true;
-                                    }
-                                }
-                            } else {
+                    } else if (planPeriodLower && pr.planRawLower === planPeriodLower) {
+                        matchesPlan = true;
+                    } else if (!pr.planRaw || pr.planRawLower === 'null') {
+                        if (p['Дата']) {
+                            let d = new Date(normalizeUtcIsoString(p['Дата']));
+                            let repYear = d.getFullYear();
+                            let repMonthIdx = d.getMonth();
+                            if ((planYear === 0 || repYear === planYear) && (planMonthIdx === undefined || repMonthIdx === planMonthIdx)) {
                                 matchesPlan = true;
                             }
+                        } else {
+                            matchesPlan = true;
                         }
                     }
 
                     if (!matchesPlan) return;
 
-                    let isCompletionOp = false;
-                    if (lastOp && pOp === lastOp) {
-                        isCompletionOp = true;
-                    } else if (pOp === 'готов продукт' || pOp === 'готов детайл') {
-                        isCompletionOp = true;
-                    } else if (!lastOp && (pOp.includes('сглобяване') || pOp.includes('монтаж') || pOp.startsWith('опаковане'))) {
-                        isCompletionOp = true;
-                    }
-
-                    if (isCompletionOp) {
-                        reportedDone += pQty;
+                    const isMultiPlanReport = pr.planIds.length > 1 || (!pr.planIds.includes(planIdStr) && (planPeriodLower && pr.planRawLower === planPeriodLower || !pr.planRaw || pr.planRawLower === 'null'));
+                    if (isMultiPlanReport) {
+                        const need = Math.max(0, targetQty - reportedDone);
+                        if (need > 0) {
+                            const take = Math.min(need, pr.remQty);
+                            reportedDone += take;
+                            pr.remQty -= take;
+                        }
+                    } else {
+                        reportedDone += pr.remQty;
+                        pr.remQty = 0;
                     }
                 });
 
                 let planPacked = packedByPlanAndCode[planIdStr + '_' + code] || 0;
-                if (r['__total_packed'] && r['__total_packed'] > reportedDone) {
-                    reportedDone = r['__total_packed'];
-                }
-                if (planPacked > reportedDone) {
-                    reportedDone = planPacked;
-                }
 
                 r['__directReportedDone'] = reportedDone;
+                r['__planPacked'] = planPacked;
                 r['__codeLower'] = code;
                 r['__targetQty'] = targetQty;
                 r['__lastOp'] = lastOp;
@@ -1657,7 +1678,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                 }
             });
 
-            // Изчисляваме САМО свободните готови бройки (Общо в склад - Запазени в кашони - Неопаковани по активни/завършени планове)
+            // Изчисляваме свободните готови бройки (Общо в склад - Запазени в кашони - Неопаковани по активни/завършени планове)
             const freeInvGpByCode = {};
             Object.keys(invGpByCode).forEach(c => {
                 freeInvGpByCode[c] = Math.max(0, (invGpByCode[c] || 0) - (totalUnshippedPackedByCode[c] || 0) - (unpackedClaimedByCode[c] || 0));
@@ -1667,12 +1688,23 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                 let code = r['__codeLower'];
                 let targetQty = r['__targetQty'];
                 let reportedDone = r['__directReportedDone'];
+                let planPacked = r['__planPacked'] || 0;
                 let st = String(r['Статус'] || '').trim().toLowerCase();
 
-                if (reportedDone === 0 && !st.includes('изпратен') && !st.includes('опакован') && freeInvGpByCode[code] > 0) {
-                    let alloc = Math.min(targetQty, freeInvGpByCode[code]);
-                    reportedDone = alloc;
-                    freeInvGpByCode[code] -= alloc;
+                // Опаковането НЕ променя Изработени; ако физическите бройки в склада са налични (вкл. опаковани за самия план), попълваме недостига над директните отчети
+                if (reportedDone < targetQty && !st.includes('изпратен')) {
+                    let need = targetQty - reportedDone;
+                    const ownPackedInInv = Math.max(0, Math.min(planPacked, invGpByCode[code] || 0) - reportedDone);
+                    if (ownPackedInInv > 0) {
+                        const takeOwn = Math.min(need, ownPackedInInv);
+                        reportedDone += takeOwn;
+                        need -= takeOwn;
+                    }
+                    if (need > 0 && freeInvGpByCode[code] > 0) {
+                        let alloc = Math.min(need, freeInvGpByCode[code]);
+                        reportedDone += alloc;
+                        freeInvGpByCode[code] -= alloc;
+                    }
                 }
 
                 let actualDone = reportedDone;
@@ -3921,16 +3953,33 @@ window.openMrpModal = async function () {
     try {
         Swal.fire({ title: 'Анализ на нуждите...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-        const [{ data: plans, error: planErr }, { data: bomList, error: bomErr }, { data: skladList, error: skladErr }, { data: nomList, error: nomErr }] = await Promise.all([
+        const [
+            { data: plans, error: planErr },
+            { data: bomList, error: bomErr },
+            { data: skladList, error: skladErr },
+            { data: nomList, error: nomErr },
+            { data: pendingOrdersList, error: pendingErr }
+        ] = await Promise.all([
             window.fetchAllAdminRows('plan', '*', q => q.eq('Статус', 'Активен')),
             window.fetchAllAdminRows('bom', '*'),
             window.fetchAllAdminRows('sklad', '*'),
-            window.fetchAllAdminRows('Номенклатура', '"ID Детайл", "Вътрешно име", "ID Родител", "Разходна норма"')
+            window.fetchAllAdminRows('Номенклатура', '"ID Детайл", "Вътрешно име", "ID Родител", "Разходна норма"'),
+            window.fetchAllAdminRows('porachki_materiali', '"Материал", "Количество", "Статус"', q => q.eq('Статус', 'Поръчано'))
         ]);
         if (planErr) throw planErr;
         if (bomErr) throw bomErr;
         if (skladErr) throw skladErr;
         if (nomErr) throw nomErr;
+        if (pendingErr) throw pendingErr;
+
+        const pendingOrdersMap = {};
+        (pendingOrdersList || []).forEach(po => {
+            const matKey = String(po['Материал'] || '').trim().toLowerCase();
+            const q = parseFloat(po['Количество']) || 0;
+            if (matKey && q > 0) {
+                pendingOrdersMap[matKey] = (pendingOrdersMap[matKey] || 0) + q;
+            }
+        });
 
         const nomInternalToId = {};
         const nomParentMap = {};
@@ -4002,13 +4051,15 @@ window.openMrpModal = async function () {
 
             if (sk) {
                 let stock = sk.stock;
+                let ordered = pendingOrdersMap[itemKey] || 0;
                 let min = sk.min;
-                let free = stock - demand;
+                let free = stock + ordered - demand;
 
                 if (free < min) {
                     deficits.push({
                         item: sk.name,
                         stock: stock,
+                        ordered: ordered,
                         demand: demand,
                         free: free,
                         min: min,
@@ -4020,7 +4071,7 @@ window.openMrpModal = async function () {
 
         let html = '';
         if (deficits.length === 0) {
-            html = `<div style="text-align:center; padding: 40px; font-size:1.2em; color:#059669; font-weight:bold;">✅ Няма критични липси! Всички материали са над минимума.</div>`;
+            html = `<div style="text-align:center; padding: 40px; font-size:1.2em; color:#059669; font-weight:bold;">✅ Няма критични липси! Всички материали са над минимума (вкл. чакащите поръчки).</div>`;
         } else {
             deficits.sort((a, b) => b.missing - a.missing);
             window.__mrpDeficits = deficits;
@@ -4028,8 +4079,9 @@ window.openMrpModal = async function () {
                 <thead><tr style="background:#f1f5f9; border-bottom:2px solid #cbd5e1;">
                     <th style="padding:10px;">Материал</th>
                     <th style="padding:10px; text-align:center;">Наличност</th>
+                    <th style="padding:10px; text-align:center;">Поръчани</th>
                     <th style="padding:10px; text-align:center;">Нужно за Планове</th>
-                    <th style="padding:10px; text-align:center;">Свободно</th>
+                    <th style="padding:10px; text-align:center;" title="Наличност + Поръчани - Нужно за Планове">Свободно</th>
                     <th style="padding:10px; text-align:center;">Минимум</th>
                     <th style="padding:10px; text-align:center;">Действие</th>
                 </tr></thead>
@@ -4038,6 +4090,7 @@ window.openMrpModal = async function () {
                 html += `<tr style="border-bottom:1px solid #e2e8f0;">
                     <td style="padding:10px; font-weight:bold; color:#0f172a;">${escapeHtml(d.item)}</td>
                     <td style="padding:10px; text-align:center;">${d.stock}</td>
+                    <td style="padding:10px; text-align:center; color:#0284c7; font-weight:bold;">${d.ordered > 0 ? '+' + d.ordered : '0'}</td>
                     <td style="padding:10px; text-align:center; color:#d97706;">${d.demand}</td>
                     <td style="padding:10px; text-align:center; color:#ef4444; font-weight:bold;">${d.free}</td>
                     <td style="padding:10px; text-align:center;">${d.min}</td>

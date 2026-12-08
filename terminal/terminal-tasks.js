@@ -1094,27 +1094,25 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                               if (sets < rawMinSets) rawMinSets = sets;
                               if (sets < totalShortage) { blockingReasons.push(`${cCode} (${childAvail} налични)`); }
                               
-                              // Build itemsToFetch
+                              // Build itemsToFetch for all components assigned to this operation (including materials on Op. 20+)
                               let nomItem = globalNomData.find(n => normalizeStr(n['ID Детайл']) === cCode);
                               let type = nomItem ? normalizeStr(nomItem['Тип']) : '';
-                              if (type !== 'материал' || i === 0) {
-                                  let lastChildDropoff = '';
-                                  if (childRoutes.length > 0) {
-                                      let lastOpObj = childRoutes[childRoutes.length - 1];
-                                      lastChildDropoff = String(lastOpObj['Инструкция за оставяне'] || '').trim();
-                                  }
-                                  let locTexts = [];
-                                  if (wipAvail > 0) {
-                                      locTexts.push(`${wipAvail}бр. ${lastChildDropoff ? 'в ' + lastChildDropoff : 'в Буфер'}`);
-                                  }
-                                  if (skladAvail > 0) {
-                                      locTexts.push(`${skladAvail}бр. в Склад`);
-                                  }
-                                  if (locTexts.length === 0) locTexts.push(`0бр. налични`);
-                                  let loc = locTexts.join(' / ');
-                                  
-                                  itemsToFetch.push({ code: String(child['ID Компонент']).trim(), qty: multiplier, loc: loc, type: type, avail: childAvail, sets: sets });
+                              let lastChildDropoff = '';
+                              if (childRoutes.length > 0) {
+                                  let lastOpObj = childRoutes[childRoutes.length - 1];
+                                  lastChildDropoff = String(lastOpObj['Инструкция за оставяне'] || '').trim();
                               }
+                              let locTexts = [];
+                              if (wipAvail > 0) {
+                                  locTexts.push(`${wipAvail}бр. ${lastChildDropoff ? 'в ' + lastChildDropoff : 'в Буфер'}`);
+                              }
+                              if (skladAvail > 0) {
+                                  locTexts.push(`${skladAvail}бр. в Склад`);
+                              }
+                              if (locTexts.length === 0) locTexts.push(`0бр. налични`);
+                              let loc = locTexts.join(' / ');
+                              
+                              itemsToFetch.push({ code: String(child['ID Компонент']).trim(), qty: multiplier, loc: loc, type: type, avail: childAvail, sets: sets });
                           });
                           
                           if (minSets < maxAllowed) maxAllowed = minSets;
