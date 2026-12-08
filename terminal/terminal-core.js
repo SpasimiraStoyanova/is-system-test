@@ -360,33 +360,66 @@ async function setupProfile() {
     const dossierBtnHtml = (typeof openTerminalDossier === 'function')
         ? '<button type="button" onclick="openWorkerDossierFromProfile()" style="background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05); display: inline-flex; align-items: center; gap: 5px;">📁 Досие' + unreadBadgeHtml + '</button>'
         : '';
-    const { value: formValues } = await Swal.fire({
+    const { value: profileResult } = await Swal.fire({
         title: 'Профил Работник',
         html:
             '<div style="background: #e0e7ff; padding: 10px; border-radius: 8px; margin-bottom: 15px;"><button type="button" onclick="triggerPushPrompt()" style="background: #4338ca; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: bold; width:100%; box-shadow: 0 2px 4px rgba(67,56,202,0.3);">🔔 Поискай известия (Ръчно)</button><p style="font-size: 11px; color: #475569; margin: 5px 0 0 0; text-align: center;">Ако все още не сте се абонирали.</p></div>' +
             '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-bottom:5px; color:#475569;">Име и Фамилия</label><input id="swal-name" class="swal2-input" style="margin-top:0; background:#f1f5f9; color:#94a3b8; cursor:not-allowed;" readonly placeholder="Автоматично попълване" value="' + window.escapeTermHtml(currentOperator || '') + '">' +
             '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-top:15px; margin-bottom:5px; color:#475569;">Личен Имейл</label><input id="swal-email" class="swal2-input" type="email" style="margin-top:0;" value="' + window.escapeTermHtml(currentEmail || '') + '">' +
+            '<label style="display:block; text-align:left; font-size:14px; font-weight:bold; margin-top:15px; margin-bottom:5px; color:#475569;">Личен ПИН / Парола</label><input id="swal-pin" class="swal2-input" type="password" autocomplete="current-password" placeholder="Въведете вашия ПИН" style="margin-top:0;">' +
             '<div style="margin-top: 25px; border-top: 1px solid #e2e8f0; padding-top: 15px; display: flex; justify-content: center; gap: 10px;">' +
             '<button type="button" onclick="window.location.href=\'admin.html\'" style="background: transparent; border: 1px solid #cbd5e1; color: #475569; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">🔒 Админ</button>' +
             dossierBtnHtml + '</div>',
-        focusConfirm: false, allowOutsideClick: !!currentOperator, confirmButtonText: 'Запази профила', confirmButtonColor: '#2563eb',
-        preConfirm: () => { return [ document.getElementById('swal-email').value.trim() ] }
+        focusConfirm: false,
+        allowOutsideClick: !!currentOperator,
+        confirmButtonText: 'Запази профила',
+        confirmButtonColor: '#2563eb',
+        showLoaderOnConfirm: true,
+        preConfirm: async () => {
+            const enteredEmail = (document.getElementById('swal-email')?.value || '').trim().toLowerCase();
+            const enteredPin = (document.getElementById('swal-pin')?.value || '').trim();
+            if (!enteredEmail) {
+                Swal.showValidationMessage('Моля, въведете вашия имейл адрес.');
+                return false;
+            }
+            if (!enteredPin) {
+                Swal.showValidationMessage('Моля, въведете вашия личен ПИН / парола.');
+                return false;
+            }
+            try {
+                const { data: authRes, error: authErr } = await client.rpc('verify_worker_pin', {
+                    p_email: enteredEmail,
+                    p_pin: enteredPin
+                });
+                if (authErr) {
+                    const msg = String(authErr.message || '');
+                    if (authErr.code === 'PGRST202' || authErr.code === '42883' || msg.includes('verify_worker_pin')) {
+                        Swal.showValidationMessage('⚠️ Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+                    } else {
+                        Swal.showValidationMessage('Грешка при проверка: ' + msg);
+                    }
+                    return false;
+                }
+                if (!authRes || authRes.ok !== true) {
+                    Swal.showValidationMessage('❌ ' + ((authRes && authRes.error) || 'Грешен ПИН или непознат имейл.'));
+                    return false;
+                }
+                return {
+                    email: String(authRes.email || enteredEmail).trim().toLowerCase(),
+                    name: authRes.name || 'Неизвестен'
+                };
+            } catch (err) {
+                Swal.showValidationMessage('Грешка при връзката: ' + (err.message || err));
+                return false;
+            }
+        }
     });
     
-    if (formValues && formValues[0]) {
-        let enteredEmail = formValues[0].toLowerCase();
-        
-        Swal.fire({ title: 'Проверка на правата...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-        let access = await verifyUserAccess(enteredEmail);
-        
-        if (!access.allowed) {
-            await Swal.fire('ОТКАЗАН ДОСТЪП', access.msg, 'error');
-            return await setupProfile();
-        }
-
+    if (profileResult && profileResult.email) {
+        const enteredEmail = profileResult.email;
         const prevEmail = String(currentEmail || '').trim().toLowerCase();
         const prevOperator = String(currentOperator || '').trim();
-        currentOperator = access.name || "Неизвестен"; currentEmail = enteredEmail;
+        currentOperator = profileResult.name || "Неизвестен"; currentEmail = enteredEmail;
         localStorage.setItem('mes_operator', currentOperator); localStorage.setItem('mes_email', currentEmail);
         document.getElementById('uiOperatorName').innerText = currentOperator;
         if (typeof initDossierNotifications === 'function') initDossierNotifications();
