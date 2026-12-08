@@ -53,6 +53,35 @@ function calculateMergedDurationMs(intervals, minBound, maxBound) {
     return totalMs;
 }
 
+function normalizePersonKey(name) {
+    return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isShiftInAction(action) {
+    const a = String(action || '').trim().toLowerCase();
+    return a === 'влизане' || a === 'вход';
+}
+
+function isShiftOutAction(action) {
+    const a = String(action || '').trim().toLowerCase();
+    return a === 'излизане' || a === 'авто излизане' || a.endsWith('излизане');
+}
+
+function calculateOccupiedWithinShiftMs(workIntervals, shiftIntervals) {
+    if (!Array.isArray(workIntervals) || workIntervals.length === 0 || !Array.isArray(shiftIntervals) || shiftIntervals.length === 0) {
+        return 0;
+    }
+    const intersections = [];
+    for (const sIv of shiftIntervals) {
+        for (const wIv of workIntervals) {
+            const s = Math.max(wIv.start, sIv.start);
+            const e = Math.min(wIv.end, sIv.end);
+            if (e > s) intersections.push({ start: s, end: e });
+        }
+    }
+    return calculateMergedDurationMs(intersections, -Infinity, Infinity);
+}
+
 function escapeHtml(str) {
     if (str === undefined || str === null) return '';
     return String(str)
@@ -134,7 +163,7 @@ async function loadData() {
             }
         });
 
-        renderDashboard(chekiraniyaData, otchetiData, emailToName);
+        renderDashboard(chekiraniyaData, otchetiData, emailToName, selectedDateStr, endLocal.getTime());
 
         if (firstLoad) {
             document.getElementById('loading').style.display = 'none';
@@ -147,27 +176,44 @@ async function loadData() {
     }
 }
 
-function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
-    // 1. НА СМЯНА В МОМЕНТА
+function renderDashboard(chekiraniyaData, otchetiData, emailToName, selectedDateStr, dayEndMs) {
+    const todayStr = getTodayString();
+    const isSelectedToday = !selectedDateStr || selectedDateStr === todayStr;
+    const fallbackDayEndMs = Number.isFinite(dayEndMs) ? dayEndMs : Date.now();
+
+    // 1. НА СМЯНА В МОМЕНТА & сменни интервали (само по реални чекирания Влизане/Излизане)
     let latestCheckins = {};
+    let shiftEventsByNorm = {};
     chekiraniyaData.forEach(row => {
         let email = String(row['Имейл'] || '').trim().toLowerCase();
         let mappedName = (email && emailToName && emailToName[email]) ? emailToName[email] : '';
         let name = String(row['Име'] || mappedName || row['Имейл'] || '').trim();
         if (!name) return;
-        if (!latestCheckins[name]) {
-            latestCheckins[name] = row;
+
+        const action = String(row['Действие'] || '').trim();
+        const isIn = isShiftInAction(action);
+        const isOut = isShiftOutAction(action);
+        if (!isIn && !isOut) return;
+
+        let t = new Date(normalizeIso(row['Време'])).getTime();
+        if (isNaN(t)) return;
+
+        const normKey = normalizePersonKey(name);
+        if (!latestCheckins[normKey] || t > latestCheckins[normKey].t) {
+            latestCheckins[normKey] = { name, t, isIn };
         }
+
+        if (!shiftEventsByNorm[normKey]) shiftEventsByNorm[normKey] = [];
+        shiftEventsByNorm[normKey].push({ t, type: isIn ? 'in' : 'out' });
     });
 
     let checkedInUsers = [];
-    for (let name in latestCheckins) {
-        let row = latestCheckins[name];
-        const action = String(row['Действие'] || '').trim();
-        if (action === 'Влизане') {
+    for (let normKey in latestCheckins) {
+        let item = latestCheckins[normKey];
+        if (item.isIn) {
             checkedInUsers.push({
-                name: name,
-                time: new Date(normalizeIso(row['Време'])).toLocaleTimeString('bg-BG')
+                name: item.name,
+                time: new Date(item.t).toLocaleTimeString('bg-BG')
             });
         }
     }
@@ -178,28 +224,38 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     
     let htmlCheckedIn = '';
     
-    // Compute User Shifts
-    let userShifts = {};
-    let userShiftsByLower = {};
-    chekiraniyaData.forEach(row => {
-        let email = String(row['Имейл'] || '').trim().toLowerCase();
-        let mappedName = (email && emailToName && emailToName[email]) ? emailToName[email] : '';
-        let name = String(row['Име'] || mappedName || row['Имейл'] || '').trim();
-        if (!name) return;
-        
-        let t = new Date(normalizeIso(row['Време'])).getTime();
-        if (isNaN(t)) return;
-        if (!userShifts[name]) {
-            userShifts[name] = { firstIn: Infinity, lastOut: -Infinity };
+    // Build chronological presence intervals per operator (supports multiple check-in/out pairs per day)
+    let userShiftIntervals = {};
+    for (let normKey in shiftEventsByNorm) {
+        const events = shiftEventsByNorm[normKey];
+        events.sort((a, b) => a.t - b.t || (a.type === b.type ? 0 : (a.type === 'in' ? -1 : 1)));
+
+        const rawIntervals = [];
+        let openIn = null;
+        for (const ev of events) {
+            if (ev.type === 'in') {
+                if (openIn === null) openIn = ev.t;
+            } else if (openIn !== null) {
+                if (ev.t > openIn) rawIntervals.push({ start: openIn, end: ev.t });
+                openIn = null;
+            }
         }
-        userShiftsByLower[name.toLowerCase()] = userShifts[name];
-        const action = String(row['Действие'] || '').trim();
-        if (action === 'Влизане') {
-            if (t < userShifts[name].firstIn) userShifts[name].firstIn = t;
-        } else if (action.toLowerCase().includes('излизане')) {
-            if (t > userShifts[name].lastOut) userShifts[name].lastOut = t;
+        if (openIn !== null) {
+            const openEnd = isSelectedToday ? Date.now() : fallbackDayEndMs;
+            if (openEnd > openIn) rawIntervals.push({ start: openIn, end: openEnd });
         }
-    });
+
+        const cappedIntervals = [];
+        for (const iv of rawIntervals) {
+            const d = new Date(iv.start);
+            d.setHours(16, 30, 0, 0); // Cap standard day shift end at 16:30
+            const cap1630 = d.getTime();
+            const end = (iv.start < cap1630 && iv.end > cap1630) ? cap1630 : iv.end;
+            if (end > iv.start) cappedIntervals.push({ start: iv.start, end });
+        }
+        userShiftIntervals[normKey] = cappedIntervals;
+    }
+
     checkedInUsers.forEach(u => {
         htmlCheckedIn += `
             <div class="person-card active">
@@ -293,6 +349,7 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     // 3. ИЗВЪРШЕНА РАБОТА (ЗА ДЕНЯ) — обединяваме сесийни интервали (без двойно броене при Брак -> Отчетено)
     let userProduction = {};
     let userWorkIntervals = {};
+    let userDisplayNames = {};
     otchetiData.forEach(row => {
         const st = String(row['Статус'] || '').trim();
         if ((st === 'Отчетено' || st === 'Брак') && !isSystemReportRow(row)) {
@@ -302,22 +359,24 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
             let qty = parseFloat(row['Количество']) || 0;
             
             if (name && qty > 0) {
-                if (!userProduction[name]) userProduction[name] = {};
-                if (!userWorkIntervals[name]) userWorkIntervals[name] = [];
+                const normKey = normalizePersonKey(name);
+                if (!userDisplayNames[normKey]) userDisplayNames[normKey] = name;
+                if (!userProduction[normKey]) userProduction[normKey] = {};
+                if (!userWorkIntervals[normKey]) userWorkIntervals[normKey] = [];
                 let key = `${detail} (${op})`;
-                if (!userProduction[name][key]) {
-                    userProduction[name][key] = { goodQty: 0, scrapQty: 0, intervals: [] };
+                if (!userProduction[normKey][key]) {
+                    userProduction[normKey][key] = { goodQty: 0, scrapQty: 0, intervals: [] };
                 }
-                if (st === 'Брак') userProduction[name][key].scrapQty += qty;
-                else userProduction[name][key].goodQty += qty;
+                if (st === 'Брак') userProduction[normKey][key].scrapQty += qty;
+                else userProduction[normKey][key].goodQty += qty;
                 
                 if (row['Време Старт'] && row['Дата']) {
                     let start = new Date(normalizeIso(row['Време Старт'])).getTime();
                     let end = new Date(normalizeIso(row['Дата'])).getTime();
                     
                     if (!isNaN(start) && !isNaN(end) && end > start) {
-                        userProduction[name][key].intervals.push({ start, end });
-                        userWorkIntervals[name].push({ start, end });
+                        userProduction[normKey][key].intervals.push({ start, end });
+                        userWorkIntervals[normKey].push({ start, end });
                     }
                 }
             }
@@ -325,13 +384,14 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
     });
 
     let htmlCompleted = '';
-    // Sort operators alphabetically
-    let operators = Object.keys(userProduction).sort((a,b) => a.localeCompare(b));
+    // Sort operators alphabetically by display name
+    let operatorKeys = Object.keys(userProduction).sort((a, b) => userDisplayNames[a].localeCompare(userDisplayNames[b]));
     
-    operators.forEach(name => {
+    operatorKeys.forEach(normKey => {
+        const name = userDisplayNames[normKey];
         let itemsHtml = '';
-        for (let taskKey in userProduction[name]) {
-            let data = userProduction[name][taskKey];
+        for (let taskKey in userProduction[normKey]) {
+            let data = userProduction[normKey][taskKey];
             const mergedDurMs = calculateMergedDurationMs(data.intervals, -Infinity, Infinity);
             const totalProcessed = data.goodQty + data.scrapQty;
 
@@ -359,19 +419,24 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName) {
         }
         
         let efficiencyHtml = '';
-        let shift = userShifts[name] || userShiftsByLower[name.toLowerCase()];
-        if (shift && shift.firstIn !== Infinity) {
-            let endT = shift.lastOut !== -Infinity && shift.lastOut > shift.firstIn ? shift.lastOut : Date.now();
-            let d = new Date(shift.firstIn);
-            d.setHours(16, 30, 0, 0); // Cap shift end at 16:30
-            if (endT > d.getTime()) endT = d.getTime();
-            
-            let shiftMs = Math.max(0, endT - shift.firstIn);
-            let occupiedMs = calculateMergedDurationMs(userWorkIntervals[name] || [], shift.firstIn, endT);
-            if (shiftMs > 0 && occupiedMs > 0) {
-                let perc = Math.min(100, (occupiedMs / shiftMs) * 100);
+        const shiftIntervals = userShiftIntervals[normKey] || [];
+        const shiftMs = calculateMergedDurationMs(shiftIntervals, -Infinity, Infinity);
+        const workIntervals = userWorkIntervals[normKey] || [];
+        if (shiftMs > 0 && workIntervals.length > 0) {
+            let occupiedMs = calculateOccupiedWithinShiftMs(workIntervals, shiftIntervals);
+            let denomMs = shiftMs;
+            let titleText = 'Заетост на смяната (без двойно броене при паралелни задачи, макс. 100%)';
+
+            if (occupiedMs <= 0) {
+                occupiedMs = calculateMergedDurationMs(workIntervals, -Infinity, Infinity);
+                denomMs = calculateMergedDurationMs(shiftIntervals.concat(workIntervals), -Infinity, Infinity);
+                titleText = 'Заетост (включва задачи, отчетени извън интервала на чекиране, макс. 100%)';
+            }
+
+            if (denomMs > 0 && occupiedMs > 0) {
+                let perc = Math.min(100, (occupiedMs / denomMs) * 100);
                 let color = perc >= 75 ? '#10b981' : perc >= 40 ? '#f59e0b' : '#ef4444';
-                efficiencyHtml = `<div style="font-size: 0.85em; color: #94a3b8; margin-top: 4px;" title="Заетост на смяната (без двойно броене при паралелни задачи, макс. 100%)">Заетост: <strong style="color:${color};">${perc.toFixed(1)}%</strong></div>`;
+                efficiencyHtml = `<div style="font-size: 0.85em; color: #94a3b8; margin-top: 4px;" title="${titleText}">Заетост: <strong style="color:${color};">${perc.toFixed(1)}%</strong></div>`;
             }
         }
         
