@@ -1051,10 +1051,30 @@ function drawDashboard(jsonString) {
         });
     }
 
+    const isIgnoredResolverSubNode = (n) => {
+        if (!n) return true;
+        if ((variant === '25' || variant === '11') && isPacketNode(n)) return true;
+        if (n.displayName && n.displayName.includes('\u0412\u0430\u043b \u0412\u0430\u0440') && n.displayName.includes('#')) return true;
+        return false;
+    };
+
+    const filterLevel1Operations = (node) => {
+        if (!node || !node.operations || node._level1OpsFiltered) return;
+        node._level1OpsFiltered = true;
+        node.operations = node.operations.filter(o => {
+            let name = o.name.toLowerCase();
+            let m = String(o.machine || '').toLowerCase();
+            let isTargetM = false;
+            if (variant === '11') isTargetM = isMontaj1Machine(m);
+            if (variant === '25') isTargetM = isMontaj2Machine(m);
+            return name.includes('\u0437\u0430\u0440\u0435\u0436\u0434\u0430\u043d\u0435') || name.includes('\u0445\u043e\u043d\u0438\u043d\u0433\u043e\u0432\u0430\u043d\u0435') || isTargetM;
+        });
+    };
+
     let groups = {};
     rootNodes.forEach(root => {
         let pid = root.planMonth || root.planId;
-        if (!groups[pid]) groups[pid] = { root: [], level1: [], level2: [] };
+        if (!groups[pid]) groups[pid] = { root: [], level1: [], level2: [], forcedLevel2Ids: new Set(), level1CandidateIds: new Set() };
 
         // Filter operations for Level 0 (Root resolver)
         if (root.operations) {
@@ -1082,56 +1102,67 @@ function drawDashboard(jsonString) {
 
         children.forEach(cId => {
             let child = allNodesMap[cId];
-            if (child) {
-                // Packets do NOT go into Level 1 or Level 2 in variant 25 and 11
-                if ((variant === '25' || variant === '11') && isPacketNode(child)) return;
+            if (!child || isIgnoredResolverSubNode(child)) return;
 
-                // 1. Ignore Shaft Var ... #
-                if (child.displayName && child.displayName.includes('\u0412\u0430\u043b \u0412\u0430\u0440') && child.displayName.includes('#')) return;
-
-                // 2. If Shaft Var ... (without #), move to Level 2 and link to hash node
-                if (child.displayName && child.displayName.includes('\u0412\u0430\u043b \u0412\u0430\u0440')) {
-                    if (!groups[pid].level2.find(x => x.id === child.id)) {
-                        groups[pid].level2.push(child);
-                    }
-                    if (hashChildId) {
-                        parentMap[child.id] = hashChildId;
-                        let conn = globalConnections.find(c => c.from === child.id && c.to === root.id);
-                        if (conn) conn.to = hashChildId;
-                    }
-                } else {
-                    // Normal child in Level 1
-                    if (child.operations) {
-                        child.operations = child.operations.filter(o => {
-                            let name = o.name.toLowerCase();
-                            let m = String(o.machine || '').toLowerCase();
-                            let isTargetM = false;
-                            if (variant === '11') isTargetM = isMontaj1Machine(m);
-                            if (variant === '25') isTargetM = isMontaj2Machine(m);
-                            return name.includes('\u0437\u0430\u0440\u0435\u0436\u0434\u0430\u043d\u0435') || name.includes('\u0445\u043e\u043d\u0438\u043d\u0433\u043e\u0432\u0430\u043d\u0435') || isTargetM;
-                        });
-                    }
-                    if (!groups[pid].level1.find(x => x.id === child.id)) {
-                        groups[pid].level1.push(child);
-                    }
+            // If Shaft Var ... (without #), move directly to Level 2, link to hash node,
+            // and do NOT descend into its deeper BOM children (raw shaft / spools).
+            if (child.displayName && child.displayName.includes('\u0412\u0430\u043b \u0412\u0430\u0440')) {
+                groups[pid].forcedLevel2Ids.add(child.id);
+                if (hashChildId) {
+                    parentMap[child.id] = hashChildId;
+                    let conn = globalConnections.find(c => c.from === child.id && c.to === root.id);
+                    if (conn) conn.to = hashChildId;
                 }
-
-                let grandchildren = childMap[child.id] || [];
-                grandchildren.forEach(gcId => {
-                    let gchild = allNodesMap[gcId];
-                    if (gchild) {
-                        // Packets do NOT go into Level 2
-                        if ((variant === '25' || variant === '11') && isPacketNode(gchild)) return;
-
-                        // Ignore Shaft Var ... #
-                        if (gchild.displayName && gchild.displayName.includes('\u0412\u0430\u043b \u0412\u0430\u0440') && gchild.displayName.includes('#')) return;
-
-                        if (!groups[pid].level2.find(x => x.id === gchild.id)) {
-                            groups[pid].level2.push(gchild);
-                        }
-                    }
-                });
+                return;
             }
+
+            groups[pid].level1CandidateIds.add(child.id);
+        });
+    });
+
+    // Resolve Level 1 vs Level 2 cleanly per plan:
+    // - A node stays in Level 1 only if it is NOT already a child of another Level 1 candidate (and not forced to Level 2).
+    // - Level 2 contains only forced Level 2 shafts + direct children of final Level 1 nodes (never deeper 3rd-level children).
+    Object.values(groups).forEach(lvlData => {
+        const rootIds = new Set(lvlData.root.map(r => r.id));
+        const candidateIds = lvlData.level1CandidateIds;
+        const demotedToLevel2Ids = new Set();
+
+        candidateIds.forEach(id => {
+            if (lvlData.forcedLevel2Ids.has(id)) {
+                demotedToLevel2Ids.add(id);
+                return;
+            }
+            const hasCandidateParent = Array.from(candidateIds).some(pId => pId !== id && (childMap[pId] || []).includes(id));
+            if (hasCandidateParent) {
+                demotedToLevel2Ids.add(id);
+            }
+        });
+
+        const finalLevel1Ids = new Set();
+        candidateIds.forEach(id => {
+            if (!demotedToLevel2Ids.has(id) && !rootIds.has(id)) {
+                finalLevel1Ids.add(id);
+                const node = allNodesMap[id];
+                if (node) {
+                    filterLevel1Operations(node);
+                    lvlData.level1.push(node);
+                }
+            }
+        });
+
+        const finalLevel2Ids = new Set();
+        const addLevel2 = (id) => {
+            if (finalLevel2Ids.has(id) || finalLevel1Ids.has(id) || rootIds.has(id)) return;
+            const node = allNodesMap[id];
+            if (!node || isIgnoredResolverSubNode(node)) return;
+            finalLevel2Ids.add(id);
+            lvlData.level2.push(node);
+        };
+
+        lvlData.forcedLevel2Ids.forEach(addLevel2);
+        finalLevel1Ids.forEach(l1Id => {
+            (childMap[l1Id] || []).forEach(gcId => addLevel2(gcId));
         });
     });
 
