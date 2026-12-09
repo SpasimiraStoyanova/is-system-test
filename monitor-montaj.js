@@ -796,26 +796,33 @@ function calculateOperationStates(node, children, allNodesMap) {
     let anyLocalChildLastOpStarted = false;
 
     if (children.length > 0) {
+        const getChildOps = (chNode) => (chNode && chNode.allOperations && chNode.allOperations.length > 0)
+            ? chNode.allOperations
+            : (chNode ? chNode.operations : null);
+
         allChildrenDone = children.every(cId => {
             let chNode = allNodesMap[cId];
-            if (!chNode || !chNode.operations) return false;
-            if (chNode.operations.length === 0) return true;
-            return chNode.operations.every(o => o.state === 'green');
+            let chOps = getChildOps(chNode);
+            if (!chNode || !chOps) return false;
+            if (chOps.length === 0) return true;
+            return chOps.every(o => o.state === 'green');
         });
 
         allChildrenHavePieces = children.every(cId => {
             let chNode = allNodesMap[cId];
+            let chOps = getChildOps(chNode);
             if (!chNode) return false;
-            if (!chNode.operations || chNode.operations.length === 0) return true;
-            let lastOp = chNode.operations[chNode.operations.length - 1];
+            if (!chOps || chOps.length === 0) return true;
+            let lastOp = chOps[chOps.length - 1];
             return lastOp.completed > 0 || lastOp.state === 'green';
         });
 
         anyLocalChildLastOpStarted = children.some(cId => {
             let chNode = allNodesMap[cId];
-            if (!chNode || !chNode.operations || chNode.operations.length === 0) return false;
+            let chOps = getChildOps(chNode);
+            if (!chNode || !chOps || chOps.length === 0) return false;
             if (chNode.bucket !== node.bucket) return false;
-            let lastOp = chNode.operations[chNode.operations.length - 1];
+            let lastOp = chOps[chOps.length - 1];
             return lastOp.state === 'blue' || lastOp.state === 'blue_0' || lastOp.completed > 0 || lastOp.state === 'green';
         });
     }
@@ -1061,6 +1068,7 @@ function drawDashboard(jsonString) {
     const filterLevel1Operations = (node) => {
         if (!node || !node.operations || node._level1OpsFiltered) return;
         node._level1OpsFiltered = true;
+        if (!node.allOperations) node.allOperations = [...node.operations];
         node.operations = node.operations.filter(o => {
             let name = o.name.toLowerCase();
             let m = String(o.machine || '').toLowerCase();
@@ -1526,8 +1534,14 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
         return c > p ? `${p}(+${c - p})${scrapStr}/${p}` : `${c}${scrapStr}/${p}`;
     };
 
+    const fallbackOps = (node.allOperations && node.allOperations.length > 0) ? node.allOperations : null;
+
     if (node.operations && node.operations.length > 0) {
         let lastOp = node.operations[node.operations.length - 1];
+        headerQty = lastOp.completed || 0;
+        headerScrap = lastOp.scrapped || 0;
+    } else if (fallbackOps) {
+        let lastOp = fallbackOps[fallbackOps.length - 1];
         headerQty = lastOp.completed || 0;
         headerScrap = lastOp.scrapped || 0;
     } else {
@@ -1621,6 +1635,14 @@ function generateNodeHTML(node, parentMap, childMap, allNodesMap, isLevel2 = fal
             if (opsHTMLContent.trim() !== '') {
                 opsHTML = `<div class="vsm-ops">${opsHTMLContent}</div>`;
             }
+        }
+    } else if (fallbackOps) {
+        let allFallbackDone = fallbackOps.every(o => o.state === 'green' || o.completed >= node.planQty);
+        let anyFallbackActive = fallbackOps.some(o => o.state === 'blue' || o.state === 'blue_0' || o.completed > 0);
+        if (allFallbackDone) {
+            titleClass = 'title-green';
+        } else if (anyFallbackActive) {
+            titleClass = 'title-blue';
         }
     }
 
