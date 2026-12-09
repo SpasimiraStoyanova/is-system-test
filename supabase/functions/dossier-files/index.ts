@@ -33,6 +33,16 @@ function extractCleanDownloadName(rawName: string): string {
   return clean.replace(/^\d{10,13}[_-]/, '') || rawName;
 }
 
+async function makeDocNotifKey(email: string, fileName: string): Promise<string> {
+  const data = new TextEncoder().encode(`${email}::${fileName}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  const hex = Array.from(new Uint8Array(digest))
+    .slice(0, 16)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return 'doc:' + hex;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -88,10 +98,10 @@ Deno.serve(async (req: Request) => {
       return allFiles;
     };
 
-    // 1. Само ключове за червеното баджче в терминала (без URL-и и съдържание)
+    // 1. Само анонимни хеш ключове за червеното баджче в терминала (без имена на файлове, URL-и и съдържание)
     if (action === 'notif_keys') {
       const files = await listFolderFiles(email);
-      const keys = files.map((f) => 'doc:' + f.name);
+      const keys = await Promise.all(files.map((f) => makeDocNotifKey(email, f.name)));
       return jsonResponse({ ok: true, keys });
     }
 
@@ -144,22 +154,24 @@ Deno.serve(async (req: Request) => {
         }
       });
 
-      const enriched = files.map((f) => {
+      const enriched = await Promise.all(files.map(async (f) => {
         const path = `${verifiedEmail}/${f.name}`;
         const signedUrl = urlMap.get(path) || '';
         const cleanName = extractCleanDownloadName(f.name);
         const downloadUrl = signedUrl
           ? `${signedUrl}${signedUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(cleanName)}`
           : '';
+        const notifKey = await makeDocNotifKey(verifiedEmail, f.name);
         return {
           name: f.name,
+          notifKey,
           created_at: f.created_at || null,
           updated_at: f.updated_at || null,
           metadata: f.metadata || null,
           signedUrl,
           downloadUrl,
         };
-      });
+      }));
 
       return jsonResponse({ ok: true, files: enriched });
     }
@@ -191,3 +203,4 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: message }, 500);
   }
 });
+

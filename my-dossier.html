@@ -581,11 +581,18 @@
               text: authRes.error || 'За вашия профил все още не е въведена парола от администратор. Моля, обърнете се към ръководството.',
               confirmButtonColor: '#4338ca'
             });
+          } else if (code === 'PIN_LOCKED') {
+            Swal.fire({
+              icon: 'warning',
+              title: '🔒 Временно заключено досие',
+              text: authRes.error || 'Въведени са твърде много грешни ПИН кодове. Опитайте по-късно.',
+              confirmButtonColor: '#d97706'
+            });
           } else if (code === 'WRONG_PIN') {
             Swal.fire({
               icon: 'error',
               title: 'Грешна парола!',
-              text: 'Въведената парола / ПИН код е грешен. Моля, опитайте отново.',
+              text: authRes.error || 'Въведената парола / ПИН код е грешен. Моля, опитайте отново.',
               confirmButtonColor: '#dc2626'
             });
           } else {

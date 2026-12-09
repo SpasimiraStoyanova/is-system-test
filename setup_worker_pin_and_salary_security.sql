@@ -19,7 +19,20 @@
 -- =========================================================================
 
 -- -------------------------------------------------------------------------
--- 1. RPC: Сървърна проверка на личен ПИН / парола на служител
+-- 1. Таблица за защита от налучкване (brute-force) на личен ПИН (до 5 опита)
+-- -------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.worker_pin_attempts (
+    worker_key text PRIMARY KEY,
+    failed_count integer NOT NULL DEFAULT 0,
+    locked_until timestamp with time zone,
+    last_attempt_at timestamp with time zone DEFAULT now()
+);
+
+ALTER TABLE public.worker_pin_attempts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.worker_pin_attempts FROM anon, authenticated, public;
+
+-- -------------------------------------------------------------------------
+-- 1.1. RPC: Сървърна проверка на личен ПИН / парола на служител (до 5 грешни опита)
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.verify_worker_pin(
     p_email text,
@@ -32,10 +45,15 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_clean_email text := LOWER(TRIM(COALESCE(p_email, '')));
-    v_clean_name  text := LOWER(TRIM(COALESCE(p_name, '')));
-    v_clean_pin   text := TRIM(COALESCE(p_pin, ''));
-    v_row         record;
+    v_clean_email    text := LOWER(TRIM(COALESCE(p_email, '')));
+    v_clean_name     text := LOWER(TRIM(COALESCE(p_name, '')));
+    v_clean_pin      text := TRIM(COALESCE(p_pin, ''));
+    v_row            record;
+    v_attempt_key    text;
+    v_failed_count   integer := 0;
+    v_locked_until   timestamp with time zone := NULL;
+    v_mins_left      integer := 0;
+    v_max_attempts   constant integer := 5;
 BEGIN
     IF v_clean_email <> '' THEN
         SELECT id, "Имейл", "Име", "Длъжност", "Статус", password
@@ -65,9 +83,66 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'code', 'NO_PIN', 'error', 'За вашия профил все още не е зададен ПИН / парола. Моля, обърнете се към администратор.');
     END IF;
 
-    IF v_clean_pin = '' OR v_clean_pin <> TRIM(v_row.password) THEN
-        RETURN jsonb_build_object('ok', false, 'code', 'WRONG_PIN', 'error', 'Въведената парола / ПИН код е грешен.');
+    v_attempt_key := COALESCE(NULLIF(LOWER(TRIM(COALESCE(v_row."Имейл", ''))), ''), 'id:' || v_row.id::text);
+    PERFORM pg_advisory_xact_lock(hashtext('worker_pin_attempt|' || v_attempt_key));
+
+    SELECT a.failed_count, a.locked_until
+    INTO v_failed_count, v_locked_until
+    FROM public.worker_pin_attempts a
+    WHERE a.worker_key = v_attempt_key;
+
+    IF v_locked_until IS NOT NULL AND v_locked_until > now() THEN
+        v_mins_left := GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_locked_until - now())) / 60.0)::integer);
+        RETURN jsonb_build_object(
+            'ok', false,
+            'code', 'PIN_LOCKED',
+            'attempts_left', 0,
+            'locked_until', v_locked_until,
+            'error', format('Твърде много грешни опити (5/5). Достъпът до досието е временно заключен за %s мин.', v_mins_left)
+        );
     END IF;
+
+    IF v_clean_pin = '' OR v_clean_pin <> TRIM(v_row.password) THEN
+        IF v_locked_until IS NOT NULL AND v_locked_until <= now() THEN
+            v_failed_count := 1;
+        ELSE
+            v_failed_count := COALESCE(v_failed_count, 0) + 1;
+        END IF;
+
+        IF v_failed_count >= v_max_attempts THEN
+            v_locked_until := now() + interval '15 minutes';
+            INSERT INTO public.worker_pin_attempts (worker_key, failed_count, locked_until, last_attempt_at)
+            VALUES (v_attempt_key, v_max_attempts, v_locked_until, now())
+            ON CONFLICT (worker_key) DO UPDATE
+            SET failed_count = EXCLUDED.failed_count,
+                locked_until = EXCLUDED.locked_until,
+                last_attempt_at = now();
+
+            RETURN jsonb_build_object(
+                'ok', false,
+                'code', 'PIN_LOCKED',
+                'attempts_left', 0,
+                'locked_until', v_locked_until,
+                'error', 'Въведени са 5 поредни грешни ПИН кода. Достъпът до досието е заключен за 15 минути.'
+            );
+        ELSE
+            INSERT INTO public.worker_pin_attempts (worker_key, failed_count, locked_until, last_attempt_at)
+            VALUES (v_attempt_key, v_failed_count, NULL, now())
+            ON CONFLICT (worker_key) DO UPDATE
+            SET failed_count = EXCLUDED.failed_count,
+                locked_until = NULL,
+                last_attempt_at = now();
+
+            RETURN jsonb_build_object(
+                'ok', false,
+                'code', 'WRONG_PIN',
+                'attempts_left', v_max_attempts - v_failed_count,
+                'error', format('Въведената парола / ПИН код е грешен. Оставащи опити: %s от %s.', v_max_attempts - v_failed_count, v_max_attempts)
+            );
+        END IF;
+    END IF;
+
+    DELETE FROM public.worker_pin_attempts WHERE worker_key = v_attempt_key;
 
     RETURN jsonb_build_object(
         'ok', true,

@@ -237,11 +237,18 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
                     text: authRes.error || 'За вашия профил все още не е въведена индивидуална парола в базата. Моля, свържете се с администратор/мениджър.',
                     confirmButtonColor: '#4338ca'
                 });
+            } else if (code === 'PIN_LOCKED') {
+                Swal.fire({
+                    icon: 'warning',
+                    title: '🔒 Временно заключено досие',
+                    text: authRes.error || 'Въведени са твърде много грешни ПИН кодове. Опитайте по-късно.',
+                    confirmButtonColor: '#d97706'
+                });
             } else if (code === 'WRONG_PIN') {
                 Swal.fire({
                     icon: 'error',
                     title: 'Грешна парола!',
-                    text: 'Въведената парола не съвпада. Опитайте отново.',
+                    text: authRes.error || 'Въведената парола не съвпада. Опитайте отново.',
                     confirmButtonColor: '#dc2626'
                 });
             } else {
@@ -331,7 +338,7 @@ async function loadTermDocs(email) {
         currentTermDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
         if (typeof markDossierTabSeen === 'function') {
-            markDossierTabSeen(folderEmail, 'docs', currentTermDocs.map(f => 'doc:' + f.name));
+            markDossierTabSeen(folderEmail, 'docs', currentTermDocs.map(f => f.notifKey || ('doc:' + f.name)));
         }
 
         renderTermDocsList(folderEmail);
