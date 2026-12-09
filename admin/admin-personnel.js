@@ -713,6 +713,28 @@ async function loadWorkerDocs() {
         // Sort newest first
         currentWorkerDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
+        if (currentWorkerDocs.length > 0) {
+            const paths = currentWorkerDocs.map(f => `${currentFolderEmail}/${f.name}`);
+            const { data: signedBatch, error: signErr } = await dosietaClient.storage
+                .from('dosieta')
+                .createSignedUrls(paths, 1800);
+            if (signErr) throw signErr;
+            const urlMap = {};
+            (signedBatch || []).forEach(entry => {
+                if (entry && entry.path && entry.signedUrl) {
+                    urlMap[entry.path] = entry.signedUrl;
+                }
+            });
+            currentWorkerDocs.forEach(f => {
+                const sUrl = urlMap[`${currentFolderEmail}/${f.name}`] || '';
+                const parsed = parseWorkerDocName(f.name);
+                f.signedUrl = sUrl;
+                f.downloadUrl = sUrl
+                    ? `${sUrl}${sUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(parsed.cleanName)}`
+                    : '';
+            });
+        }
+
         if (countBadge) {
             const visibleCount = isDossierSalaryDocsUnlocked
                 ? currentWorkerDocs.length
@@ -791,8 +813,8 @@ function renderWorkerDocsList() {
         const sizeStr = file.metadata && file.metadata.size ? formatFileSize(file.metadata.size) : '';
         const dateStr = file.created_at ? new Date(file.created_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 
-        // Public download/view URL
-        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(currentFolderEmail)}/${encodeURIComponent(file.name)}`;
+        const viewUrl = file.signedUrl || '#';
+        const downloadUrl = file.downloadUrl || viewUrl;
         const safeCleanName = personnelEsc(parsed.cleanName);
 
         html += `
@@ -804,7 +826,7 @@ function renderWorkerDocsList() {
                             <span class="worker-doc-badge" style="background:${cat.badgeBg}; color:${cat.badgeColor}; border:1px solid ${cat.badgeBorder};">
                                 ${cat.icon} ${cat.label}
                             </span>
-                            <a href="${publicUrl}" target="_blank" class="worker-doc-name" title="Отвори ${safeCleanName}">
+                            <a href="${personnelEsc(viewUrl)}" target="_blank" rel="noopener noreferrer" class="worker-doc-name" title="Отвори ${safeCleanName}">
                                 ${safeCleanName}
                             </a>
                         </div>
@@ -815,10 +837,10 @@ function renderWorkerDocsList() {
                     </div>
                 </div>
                 <div class="worker-doc-actions">
-                    <a href="${publicUrl}" target="_blank" class="doc-btn doc-btn-view" title="Преглед на документа">
+                    <a href="${personnelEsc(viewUrl)}" target="_blank" rel="noopener noreferrer" class="doc-btn doc-btn-view" title="Преглед на документа">
                         👁️ Отвори
                     </a>
-                    <a href="${publicUrl}" download="${safeCleanName}" class="doc-btn doc-btn-download" title="Свали файла">
+                    <a href="${personnelEsc(downloadUrl)}" download="${safeCleanName}" class="doc-btn doc-btn-download" title="Свали файла">
                         ⬇️ Свали
                     </a>
                     <button type="button" class="doc-btn doc-btn-del" data-raw-name="${personnelEsc(encodeURIComponent(file.name))}" data-clean-name="${personnelEsc(encodeURIComponent(parsed.cleanName))}" onclick="deleteWorkerDoc(this.dataset.rawName, this.dataset.cleanName)" title="Изтрий документа">

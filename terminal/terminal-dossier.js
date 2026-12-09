@@ -282,20 +282,39 @@ function closeTerminalDossier() {
 // ТАБ 1: ДОКУМЕНТИ И ФИШОВЕ
 // ========================================================
 async function listAllTermDossierFiles(folderPath) {
-    const allFiles = [];
-    const pageSize = 100;
-    let offset = 0;
-    while (offset < 50000) {
-        const { data, error } = await termDosietaClient.storage
-            .from('dosieta')
-            .list(folderPath, { limit: pageSize, offset });
-        if (error) return { data: allFiles, error };
-        if (!Array.isArray(data) || data.length === 0) break;
-        allFiles.push(...data);
-        if (data.length < pageSize) break;
-        offset += data.length;
+    try {
+        const { data, error } = await termDosietaClient.functions.invoke('dossier-files', {
+            body: {
+                action: 'worker_list',
+                email: folderPath,
+                pin: currentDossierPin
+            }
+        });
+        if (error) return { data: [], error };
+        if (!data || data.ok !== true) {
+            return { data: [], error: new Error((data && data.error) || 'Грешка при зареждане на файловете от досието.') };
+        }
+        return { data: Array.isArray(data.files) ? data.files : [], error: null };
+    } catch (err) {
+        return { data: [], error: err };
     }
-    return { data: allFiles, error: null };
+}
+
+async function fetchTermDossierDocNotifKeys(folderPath) {
+    try {
+        const { data, error } = await termDosietaClient.functions.invoke('dossier-files', {
+            body: {
+                action: 'notif_keys',
+                email: folderPath
+            }
+        });
+        if (error || !data || data.ok !== true) {
+            return { data: [], error: error || new Error((data && data.error) || 'Notif error') };
+        }
+        return { data: Array.isArray(data.keys) ? data.keys : [], error: null };
+    } catch (err) {
+        return { data: [], error: err };
+    }
 }
 
 async function loadTermDocs(email) {
@@ -363,7 +382,8 @@ function renderTermDocsList(email) {
         const cat = parsed.catInfo;
         const sizeStr = file.metadata && file.metadata.size ? formatTermFileSize(file.metadata.size) : '';
         const dateStr = file.created_at ? new Date(file.created_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(folderEmail)}/${encodeURIComponent(file.name)}`;
+        const viewUrl = file.signedUrl || '#';
+        const downloadUrl = file.downloadUrl || viewUrl;
         const safeCleanName = dossierEsc(parsed.cleanName);
 
         html += `
@@ -386,10 +406,10 @@ function renderTermDocsList(email) {
                     </div>
                 </div>
                 <div style="display:flex; gap:6px; flex-shrink:0; margin-left:8px;">
-                    <a href="${dossierEsc(publicUrl)}" target="_blank" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#e0e7ff; color:#4338ca; text-decoration:none; font-size:0.8em; font-weight:800;">
+                    <a href="${dossierEsc(viewUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#e0e7ff; color:#4338ca; text-decoration:none; font-size:0.8em; font-weight:800;">
                         👁️ Отвори
                     </a>
-                    <a href="${dossierEsc(publicUrl)}" download="${safeCleanName}" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#f1f5f9; color:#475569; text-decoration:none; font-size:0.8em; font-weight:800;">
+                    <a href="${dossierEsc(downloadUrl)}" download="${safeCleanName}" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#f1f5f9; color:#475569; text-decoration:none; font-size:0.8em; font-weight:800;">
                         ⬇️ Свали
                     </a>
                 </div>
@@ -1378,7 +1398,7 @@ window.checkDossierNotifications = async function (force = false) {
         const curMonthName = DOSSIER_MONTHS_BG[now.getMonth()];
 
         const [docsRes, persRes, auditsRes, workers3sRes, salaryRes, protoRes] = await Promise.all([
-            listAllTermDossierFiles(emailNorm),
+            fetchTermDossierDocNotifKeys(emailNorm),
             termDosietaClient.from('personal').select('Име').ilike('Имейл', escapeDossierIlike(emailNorm)).limit(1),
             fetchDossierRowsPaged('audit_3s_logs', 'id, sector, target_type, target_name', null, { col: 'created_at', asc: false }),
             termDosietaClient.from('audit_3s_workers').select('sector, worker_name').eq('is_active', true),
@@ -1395,7 +1415,7 @@ window.checkDossierNotifications = async function (force = false) {
         const workerNameNorm = dossierNorm(workerNameRaw);
 
         const docKeys = (!docsRes.error && Array.isArray(docsRes.data))
-            ? docsRes.data.filter(f => f.name && f.name !== '.emptyFolderPlaceholder').map(f => 'doc:' + f.name)
+            ? docsRes.data.map(String)
             : [];
 
         const allAudits = (!auditsRes.error && Array.isArray(auditsRes.data)) ? auditsRes.data : [];

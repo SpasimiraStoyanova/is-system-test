@@ -598,7 +598,8 @@
         currentUser = {
           id: authRes.id,
           email: String(authRes.email || email).trim().toLowerCase(),
-          name: authRes.name || email
+          name: authRes.name || email,
+          pin: password
         };
 
         sessionStorage.setItem('portal_user', JSON.stringify(currentUser));
@@ -615,19 +616,24 @@
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          if (parsed && parsed.email) {
-            const safeEmailIlike = String(parsed.email || '').trim().replace(/[\\%_]/g, '\\$&');
-            const { data } = await portalClient
-              .from('personal')
-              .select('id, Имейл, Име, Статус')
-              .ilike('Имейл', safeEmailIlike)
-              .limit(1);
-            if (!data || data.length === 0 || data[0]['Статус'] === 'Блокиран') {
-              sessionStorage.removeItem('portal_user');
-              return;
-            }
+          if (!parsed || !parsed.email || !parsed.pin) {
+            sessionStorage.removeItem('portal_user');
+            return;
           }
-          currentUser = parsed;
+          const { data: authRes, error: authErr } = await portalClient.rpc('verify_worker_pin', {
+            p_email: parsed.email,
+            p_pin: parsed.pin
+          });
+          if (authErr || !authRes || authRes.ok !== true) {
+            sessionStorage.removeItem('portal_user');
+            return;
+          }
+          currentUser = {
+            id: authRes.id,
+            email: String(authRes.email || parsed.email).trim().toLowerCase(),
+            name: authRes.name || parsed.name || parsed.email,
+            pin: parsed.pin
+          };
           showDashboard();
         } catch (e) {
           sessionStorage.removeItem('portal_user');
@@ -843,23 +849,19 @@
 
       try {
         const folderEmail = String(currentUser.email || '').trim().toLowerCase();
-        const data = [];
-        const pageSize = 100;
-        let offset = 0;
-        while (offset < 50000) {
-          const { data: pageData, error } = await portalClient.storage
-            .from('dosieta')
-            .list(folderEmail, { limit: pageSize, offset });
-          if (error) throw error;
-          if (!Array.isArray(pageData) || pageData.length === 0) break;
-          data.push(...pageData);
-          if (pageData.length < pageSize) break;
-          offset += pageData.length;
+        const { data: fnRes, error } = await portalClient.functions.invoke('dossier-files', {
+          body: {
+            action: 'worker_list',
+            email: folderEmail,
+            pin: currentUser.pin || ''
+          }
+        });
+        if (error) throw error;
+        if (!fnRes || fnRes.ok !== true) {
+          throw new Error((fnRes && fnRes.error) || 'Неуспешно зареждане на документите.');
         }
 
-        allUserDocs = (data || []).filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
-        // Sort newest first
-        allUserDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
+        allUserDocs = Array.isArray(fnRes.files) ? fnRes.files : [];
 
         // Update KPIs
         let payslipsCount = 0;
@@ -918,8 +920,8 @@
         const cat = parsed.catInfo;
         const sizeStr = file.metadata && file.metadata.size ? formatFileSize(file.metadata.size) : '';
         const dateStr = file.created_at ? new Date(file.created_at).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-        const folderEmail = String(currentUser.email || '').trim().toLowerCase();
-        const publicUrl = `${DOSIETA_STORAGE_URL}/storage/v1/object/public/dosieta/${encodeURIComponent(folderEmail)}/${encodeURIComponent(file.name)}`;
+        const viewUrl = file.signedUrl || '#';
+        const downloadUrl = file.downloadUrl || viewUrl;
 
         html += `
           <div class="doc-card">
@@ -939,10 +941,10 @@
               </div>
             </div>
             <div class="doc-actions">
-              <a href="${escapeHtml(publicUrl)}" target="_blank" rel="noopener noreferrer" class="btn-doc btn-doc-view">
+              <a href="${escapeHtml(viewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-doc btn-doc-view">
                 👁️ Преглед
               </a>
-              <a href="${escapeHtml(publicUrl)}" download="${escapeHtml(parsed.cleanName)}" class="btn-doc btn-doc-down">
+              <a href="${escapeHtml(downloadUrl)}" download="${escapeHtml(parsed.cleanName)}" class="btn-doc btn-doc-down">
                 ⬇️ Изтегли
               </a>
             </div>

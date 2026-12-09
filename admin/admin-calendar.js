@@ -625,12 +625,12 @@ async function uploadAdminMaintPhoto(photoBlob) {
     const cleanFileName = `maint_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.jpg`;
     const filePath = `maintenance/${cleanFileName}`;
     const { error: uploadError } = await client.storage
-        .from('dosieta')
+        .from('workshop-photos')
         .upload(filePath, photoBlob, { contentType: 'image/jpeg' });
     if (uploadError) {
         throw new Error('Грешка при качване на снимката: ' + uploadError.message);
     }
-    const { data: pubData } = client.storage.from('dosieta').getPublicUrl(filePath);
+    const { data: pubData } = client.storage.from('workshop-photos').getPublicUrl(filePath);
     return pubData ? pubData.publicUrl : null;
 }
 

@@ -1474,11 +1474,11 @@
           let filePath = `audit_3s/${cleanFileName}`;
 
           const { error: uploadError } = await client.storage
-            .from('dosieta')
+            .from('workshop-photos')
             .upload(filePath, state.photoFile, { contentType: 'image/jpeg' });
 
           if (!uploadError) {
-            const { data: pubData } = client.storage.from('dosieta').getPublicUrl(filePath);
+            const { data: pubData } = client.storage.from('workshop-photos').getPublicUrl(filePath);
             photoUrl = pubData.publicUrl;
           } else {
             console.warn("Предупреждение при качване на снимка:", uploadError);
