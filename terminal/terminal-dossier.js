@@ -240,8 +240,8 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
             } else if (code === 'PIN_LOCKED') {
                 Swal.fire({
                     icon: 'warning',
-                    title: '🔒 Временно заключено досие',
-                    text: authRes.error || 'Въведени са твърде много грешни ПИН кодове. Опитайте по-късно.',
+                    title: '🔒 Достъпът е блокиран',
+                    text: authRes.error || 'Въведени са 3 поредни грешни ПИН кода. Обърнете се към администратор за отключване.',
                     confirmButtonColor: '#d97706'
                 });
             } else if (code === 'WRONG_PIN') {

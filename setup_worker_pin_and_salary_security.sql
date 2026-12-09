@@ -19,20 +19,26 @@
 -- =========================================================================
 
 -- -------------------------------------------------------------------------
--- 1. Таблица за защита от налучкване (brute-force) на личен ПИН (до 5 опита)
+-- 1. Таблица за защита от налучкване (brute-force) на личен ПИН (до 3 опита)
 -- -------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.worker_pin_attempts (
     worker_key text PRIMARY KEY,
     failed_count integer NOT NULL DEFAULT 0,
+    is_locked boolean NOT NULL DEFAULT false,
+    locked_at timestamp with time zone,
     locked_until timestamp with time zone,
     last_attempt_at timestamp with time zone DEFAULT now()
 );
+
+ALTER TABLE public.worker_pin_attempts ADD COLUMN IF NOT EXISTS is_locked boolean NOT NULL DEFAULT false;
+ALTER TABLE public.worker_pin_attempts ADD COLUMN IF NOT EXISTS locked_at timestamp with time zone;
 
 ALTER TABLE public.worker_pin_attempts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.worker_pin_attempts FROM anon, authenticated, public;
 
 -- -------------------------------------------------------------------------
--- 1.1. RPC: Сървърна проверка на личен ПИН / парола на служител (до 5 грешни опита)
+-- 1.1. RPC: Сървърна проверка на личен ПИН / парола (до 3 грешни опита;
+--           след 3-тия опит се заключва до ръчно отключване от Админ)
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.verify_worker_pin(
     p_email text,
@@ -51,9 +57,9 @@ DECLARE
     v_row            record;
     v_attempt_key    text;
     v_failed_count   integer := 0;
+    v_is_locked      boolean := false;
     v_locked_until   timestamp with time zone := NULL;
-    v_mins_left      integer := 0;
-    v_max_attempts   constant integer := 5;
+    v_max_attempts   constant integer := 3;
 BEGIN
     IF v_clean_email <> '' THEN
         SELECT id, "Имейл", "Име", "Длъжност", "Статус", password
@@ -86,50 +92,46 @@ BEGIN
     v_attempt_key := COALESCE(NULLIF(LOWER(TRIM(COALESCE(v_row."Имейл", ''))), ''), 'id:' || v_row.id::text);
     PERFORM pg_advisory_xact_lock(hashtext('worker_pin_attempt|' || v_attempt_key));
 
-    SELECT a.failed_count, a.locked_until
-    INTO v_failed_count, v_locked_until
+    SELECT a.failed_count, COALESCE(a.is_locked, false), a.locked_until
+    INTO v_failed_count, v_is_locked, v_locked_until
     FROM public.worker_pin_attempts a
     WHERE a.worker_key = v_attempt_key;
 
-    IF v_locked_until IS NOT NULL AND v_locked_until > now() THEN
-        v_mins_left := GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_locked_until - now())) / 60.0)::integer);
+    IF v_is_locked OR COALESCE(v_failed_count, 0) >= v_max_attempts THEN
         RETURN jsonb_build_object(
             'ok', false,
             'code', 'PIN_LOCKED',
             'attempts_left', 0,
-            'locked_until', v_locked_until,
-            'error', format('Твърде много грешни опити (5/5). Достъпът до досието е временно заключен за %s мин.', v_mins_left)
+            'error', 'Достъпът до досието е блокиран след 3 грешни ПИН опита. Обърнете се към администратор, за да ви отключи.'
         );
     END IF;
 
     IF v_clean_pin = '' OR v_clean_pin <> TRIM(v_row.password) THEN
-        IF v_locked_until IS NOT NULL AND v_locked_until <= now() THEN
-            v_failed_count := 1;
-        ELSE
-            v_failed_count := COALESCE(v_failed_count, 0) + 1;
-        END IF;
+        v_failed_count := COALESCE(v_failed_count, 0) + 1;
 
         IF v_failed_count >= v_max_attempts THEN
-            v_locked_until := now() + interval '15 minutes';
-            INSERT INTO public.worker_pin_attempts (worker_key, failed_count, locked_until, last_attempt_at)
-            VALUES (v_attempt_key, v_max_attempts, v_locked_until, now())
+            INSERT INTO public.worker_pin_attempts (worker_key, failed_count, is_locked, locked_at, locked_until, last_attempt_at)
+            VALUES (v_attempt_key, v_max_attempts, true, now(), NULL, now())
             ON CONFLICT (worker_key) DO UPDATE
             SET failed_count = EXCLUDED.failed_count,
-                locked_until = EXCLUDED.locked_until,
+                is_locked = true,
+                locked_at = now(),
+                locked_until = NULL,
                 last_attempt_at = now();
 
             RETURN jsonb_build_object(
                 'ok', false,
                 'code', 'PIN_LOCKED',
                 'attempts_left', 0,
-                'locked_until', v_locked_until,
-                'error', 'Въведени са 5 поредни грешни ПИН кода. Достъпът до досието е заключен за 15 минути.'
+                'error', 'Въведени са 3 поредни грешни ПИН кода. Достъпът е блокиран — обърнете се към администратор за отключване.'
             );
         ELSE
-            INSERT INTO public.worker_pin_attempts (worker_key, failed_count, locked_until, last_attempt_at)
-            VALUES (v_attempt_key, v_failed_count, NULL, now())
+            INSERT INTO public.worker_pin_attempts (worker_key, failed_count, is_locked, locked_at, locked_until, last_attempt_at)
+            VALUES (v_attempt_key, v_failed_count, false, NULL, NULL, now())
             ON CONFLICT (worker_key) DO UPDATE
             SET failed_count = EXCLUDED.failed_count,
+                is_locked = false,
+                locked_at = NULL,
                 locked_until = NULL,
                 last_attempt_at = now();
 
@@ -158,6 +160,97 @@ $$;
 
 REVOKE ALL ON FUNCTION public.verify_worker_pin(text, text, text) FROM public;
 GRANT EXECUTE ON FUNCTION public.verify_worker_pin(text, text, text) TO anon, authenticated, service_role;
+
+
+-- -------------------------------------------------------------------------
+-- 1.2. RPC (само за Админ): Преглед на блокирани ПИН-ове и ръчно отключване
+-- -------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.get_worker_pin_lock_statuses()
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_res jsonb;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RETURN '[]'::jsonb;
+    END IF;
+
+    SELECT COALESCE(jsonb_agg(
+        jsonb_build_object(
+            'worker_key', a.worker_key,
+            'failed_count', a.failed_count,
+            'is_locked', COALESCE(a.is_locked, false) OR a.failed_count >= 3,
+            'locked_at', a.locked_at,
+            'last_attempt_at', a.last_attempt_at
+        )
+    ), '[]'::jsonb)
+    INTO v_res
+    FROM public.worker_pin_attempts a;
+
+    RETURN COALESCE(v_res, '[]'::jsonb);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_worker_pin_lock_statuses() FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.get_worker_pin_lock_statuses() TO authenticated;
+
+
+CREATE OR REPLACE FUNCTION public.unlock_worker_pin(p_email text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_clean_email text := LOWER(TRIM(COALESCE(p_email, '')));
+    v_caller_email text := LOWER(TRIM(COALESCE(auth.jwt() ->> 'email', '')));
+    v_is_viewer boolean := false;
+    v_has_roles_tbl boolean := false;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Не сте влезли в системата.');
+    END IF;
+
+    IF LOWER(TRIM(COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', ''))) = 'viewer' THEN
+        v_is_viewer := true;
+    ELSE
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = 'admin_roles'
+        ) INTO v_has_roles_tbl;
+
+        IF v_has_roles_tbl AND v_caller_email <> '' THEN
+            EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.admin_roles WHERE LOWER(TRIM(email)) = $1 AND role = ''viewer'')'
+            INTO v_is_viewer
+            USING v_caller_email;
+        END IF;
+    END IF;
+
+    IF v_is_viewer THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Нямате права за отключване в режим преглед.');
+    END IF;
+
+    IF v_clean_email = '' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Не е подаден имейл.');
+    END IF;
+
+    DELETE FROM public.worker_pin_attempts
+    WHERE worker_key = v_clean_email
+       OR worker_key IN (
+           SELECT 'id:' || p.id::text
+           FROM public.personal p
+           WHERE LOWER(TRIM(COALESCE(p."Имейл", ''))) = v_clean_email
+       );
+
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.unlock_worker_pin(text) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.unlock_worker_pin(text) TO authenticated;
 
 
 -- -------------------------------------------------------------------------

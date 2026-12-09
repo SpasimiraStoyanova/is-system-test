@@ -42,6 +42,7 @@ const DOC_CATEGORIES = {
 let currentWorkerDocs = [];
 let currentDocFilter = 'ALL';
 let isDossierSalaryDocsUnlocked = false;
+window._workerPinLockMap = {};
 
 function personnelEsc(str) {
     if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
@@ -151,13 +152,123 @@ function formatFileSize(bytes) {
     return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
+async function fetchWorkerPinLockMap() {
+    try {
+        const { data, error } = await client.rpc('get_worker_pin_lock_statuses');
+        if (error || !Array.isArray(data)) return window._workerPinLockMap || {};
+        const map = {};
+        data.forEach(item => {
+            const key = String(item && item.worker_key ? item.worker_key : '').trim().toLowerCase();
+            if (key) map[key] = item;
+        });
+        window._workerPinLockMap = map;
+        return map;
+    } catch (e) {
+        return window._workerPinLockMap || {};
+    }
+}
+
+function renderWorkerPinLockBanner(email) {
+    const banner = document.getElementById('workerPinLockBanner');
+    if (!banner) return;
+    const normEmail = String(email || '').trim().toLowerCase();
+    const info = normEmail ? window._workerPinLockMap[normEmail] : null;
+    const isViewer = (typeof isViewerMode === 'function' && isViewerMode());
+
+    if (info && (info.is_locked || Number(info.failed_count || 0) >= 3)) {
+        const lockedTimeStr = info.locked_at ? new Date(info.locked_at).toLocaleString('bg-BG') : '';
+        banner.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:0 20px 10px 20px; padding:10px 14px; background:#fef2f2; border:1.5px solid #fca5a5; border-radius:10px; color:#991b1b; font-size:0.86em;';
+        banner.innerHTML = `
+            <div>
+                <b style="color:#dc2626;">🚨 ПИН достъпът е БЛОКИРАН след 3 грешни опита!</b>
+                ${lockedTimeStr ? `<span style="color:#7f1d1d; font-size:0.9em; margin-left:6px;">(от ${personnelEsc(lockedTimeStr)})</span>` : ''}
+                <div style="font-size:0.9em; color:#7f1d1d; margin-top:2px;">Служителят не може да опитва отново, докато администратор не го отключи.</div>
+            </div>
+            ${isViewer ? '' : `<button type="button" class="btn-primary" onclick="unlockWorkerPinAccess()" style="background:#16a34a; padding:7px 14px; font-size:0.9em; font-weight:800; border-radius:8px; cursor:pointer; white-space:nowrap;">🔓 Отключи достъпа</button>`}
+        `;
+    } else if (info && Number(info.failed_count || 0) > 0) {
+        banner.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin:0 20px 10px 20px; padding:8px 14px; background:#fffbeb; border:1px solid #fde68a; border-radius:10px; color:#92400e; font-size:0.84em;';
+        banner.innerHTML = `
+            <div>⚠️ Регистрирани грешни ПИН опити: <b>${Number(info.failed_count)} от 3</b>.</div>
+            ${isViewer ? '' : `<button type="button" class="btn-secondary" onclick="unlockWorkerPinAccess()" style="padding:4px 10px; font-size:0.9em; font-weight:700; cursor:pointer;">🔄 Нулирай опитите</button>`}
+        `;
+    } else {
+        banner.style.display = 'none';
+        banner.innerHTML = '';
+    }
+}
+
+async function refreshWorkerPinLockBanner(email) {
+    await fetchWorkerPinLockMap();
+    if (String(currentFolderEmail || '').trim().toLowerCase() === String(email || '').trim().toLowerCase()) {
+        renderWorkerPinLockBanner(email);
+    }
+}
+
+async function unlockWorkerPinAccess(silent = false) {
+    if (typeof isViewerMode === 'function' && isViewerMode()) {
+        return typeof showViewerReadOnlyAlert === 'function' ? showViewerReadOnlyAlert() : false;
+    }
+    const email = String(currentFolderEmail || '').trim().toLowerCase();
+    if (!email) return;
+
+    try {
+        if (!silent) {
+            Swal.fire({ title: 'Отключване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        }
+        const { data, error } = await client.rpc('unlock_worker_pin', { p_email: email });
+        if (error) throw error;
+        if (!data || data.ok !== true) {
+            throw new Error((data && data.error) || 'Неуспешно отключване на ПИН достъпа.');
+        }
+
+        delete window._workerPinLockMap[email];
+        renderWorkerPinLockBanner(email);
+        loadPersonnelSidebar();
+
+        if (!silent) {
+            Swal.fire({
+                icon: 'success',
+                title: '🔓 Достъпът е отключен!',
+                text: `${email} отново може да въвежда своя ПИН (3 опита).`,
+                timer: 1800,
+                showConfirmButton: false
+            });
+        }
+    } catch (err) {
+        console.error('unlockWorkerPinAccess error:', err);
+        if (!silent) {
+            Swal.fire('Грешка', err.message || 'Неуспешно отключване.', 'error');
+        }
+    }
+}
+
 async function loadPersonnelSidebar() {
     const list = document.getElementById('sidebarList'); const loading = document.getElementById('sidebarLoading'); list.innerHTML = ''; loading.style.display = 'block';
     try {
-        const { data, error } = await fetchAllPersonnelRows('personal', 'Имейл', q => q.eq('Статус', 'Активен')); if (error) throw error;
+        const [{ data, error }, lockMap] = await Promise.all([
+            fetchAllPersonnelRows('personal', 'Имейл', q => q.eq('Статус', 'Активен')),
+            fetchWorkerPinLockMap()
+        ]);
+        if (error) throw error;
         let uniqueEmails = [...new Set((data || []).map(item => item['Имейл'] ? item['Имейл'].toLowerCase().trim() : ''))].filter(e => e !== ''); uniqueEmails.sort((a, b) => a.localeCompare(b)); loading.style.display = 'none';
         if (uniqueEmails.length === 0) { list.innerHTML = '<li style="padding:15px; color:#94a3b8; text-align:center;">Няма активни служители</li>'; return; }
-        uniqueEmails.forEach(email => { const li = document.createElement('li'); li.className = 'sidebar-item'; li.innerHTML = `📁 <span>${personnelEsc(email)}</span>`; li.onclick = () => openWorkerFolder(email); list.appendChild(li); });
+        uniqueEmails.forEach(email => {
+            const li = document.createElement('li');
+            li.className = 'sidebar-item';
+            li.style.display = 'flex';
+            li.style.alignItems = 'center';
+            li.style.justifyContent = 'space-between';
+            li.style.gap = '6px';
+            const lockInfo = lockMap && lockMap[email];
+            const isLocked = lockInfo && (lockInfo.is_locked || Number(lockInfo.failed_count || 0) >= 3);
+            const lockBadge = isLocked
+                ? `<span style="background:#fee2e2; color:#dc2626; border:1px solid #fecaca; border-radius:999px; padding:1px 7px; font-size:0.74em; font-weight:900; flex-shrink:0;" title="Блокиран след 3 грешни ПИН опита">🔒 Блокиран</span>`
+                : '';
+            li.innerHTML = `<span style="display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; text-overflow:ellipsis;">📁 <span>${personnelEsc(email)}</span></span>${lockBadge}`;
+            li.onclick = () => openWorkerFolder(email);
+            list.appendChild(li);
+        });
     } catch (err) { loading.innerText = 'Грешка: ' + err.message; }
 }
 
@@ -186,6 +297,8 @@ async function openWorkerFolder(email) {
     }
     document.getElementById('folderModalBackdrop').style.display = 'flex';
     switchFolderTab('att');
+    renderWorkerPinLockBanner(email);
+    refreshWorkerPinLockBanner(email);
     if (!isViewer) {
         loadWorkerPassword(email);
     }
@@ -235,6 +348,9 @@ async function saveWorkerPassword() {
             .update({ password: newPassword || null })
             .in('id', matchedIds);
         if (error) throw error;
+        if (newPassword) {
+            await unlockWorkerPinAccess(true);
+        }
         Swal.fire({
             icon: 'success',
             title: 'Успешно запазено!',
