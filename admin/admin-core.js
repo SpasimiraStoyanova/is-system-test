@@ -2340,7 +2340,9 @@ function buildDynamicTableRow(item, trueIndex, config) {
         }
         const editDeleteBtns = window.isViewerMode()
             ? ''
-            : `<button class="action-btn btn-edit" onclick="openEditModal(${trueIndex})" title="Редактирай">✏️</button><button class="action-btn btn-delete" onclick="deleteItem(${trueIndex})" title="Изтрий">🗑️</button>`;
+            : (currentTab === 'sklad_inventory'
+                ? `<button class="action-btn btn-delete" onclick="deleteItem(${trueIndex})" title="Нулирай">🗑️</button>`
+                : `<button class="action-btn btn-edit" onclick="openEditModal(${trueIndex})" title="Редактирай">✏️</button><button class="action-btn btn-delete" onclick="deleteItem(${trueIndex})" title="Изтрий">🗑️</button>`);
         tdActions.innerHTML = `${extraActionBtns}${editDeleteBtns}`;
         row.appendChild(tdActions);
     }
