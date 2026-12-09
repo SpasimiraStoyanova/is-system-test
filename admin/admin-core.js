@@ -5099,34 +5099,19 @@ window.openMaterialDossier = async function (materialCode) {
 async function sendSilentPingPushNotification(targetEmail, pushText = '🔄 Синхронизиране на работния плот') {
     if (!targetEmail) return false;
 
-    const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
-    const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
-
-    let terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
-
-    let payload = {
-        app_id: ONESIGNAL_APP_ID,
-        headings: { "en": "AMCI MES", "bg": "AMCI MES" },
-        contents: { "en": pushText, "bg": pushText },
-        url: terminalUrl,
-        priority: 10,
-        include_aliases: { "external_id": [targetEmail.toLowerCase().trim()] },
-        include_external_user_ids: [targetEmail.toLowerCase().trim()],
-        target_channel: "push"
-    };
+    const terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
 
     try {
-        const response = await fetch("https://onesignal.com/api/v1/notifications", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": "Key " + ONESIGNAL_API_KEY
-            },
-            body: JSON.stringify(payload)
+        const { data, error } = await client.functions.invoke('send-push', {
+            body: {
+                type: 'silent_ping',
+                targetEmail: targetEmail.toLowerCase().trim(),
+                pushText,
+                terminalUrl
+            }
         });
-        if (!response.ok) {
-            const errTxt = await response.text().catch(() => '');
-            console.warn("OneSignal Push error:", errTxt);
+        if (error || !data?.ok) {
+            console.warn("OneSignal Push error:", error?.message || data?.error || 'unknown');
             return false;
         }
         return true;

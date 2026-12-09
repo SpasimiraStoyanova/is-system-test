@@ -2231,59 +2231,33 @@ async function loadCheckedInWorkers() {
 // ==============================================================================
 
 async function sendSpotAuditPushNotification({ machine, targetWorker, targetEmail, partCode, op, expectedQty }) {
-    let recipients = [];
-    if (targetEmail && targetEmail.trim() !== '') {
-        let normEmail = targetEmail.toLowerCase().trim();
-        if (TEST_ALLOWED_EMAILS.includes(normEmail)) {
-            recipients.push(normEmail);
-        } else {
-            console.log(`[TEST ENVIRONMENT LOCK] OneSignal Push е блокиран за ${normEmail}, тъй като не е в тестовия списък.`);
-            return false;
-        }
-    } else {
-        // Ако проверката е за цялото работно място, изпращаме САМО до тестовия списък:
-        recipients = [...TEST_ALLOWED_EMAILS];
-    }
-
-    if (recipients.length === 0) return false;
-
-    const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
-    const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
-
-    let title = `🎯 Експресна Ревизия (${machine})`;
-    let body = targetWorker
-        ? `👷 ${targetWorker}, моля проверете бройките за ${partCode} (${op})! Очаквани: ${expectedQty} бр.`
-        : `⚠️ Моля, проверете бройките за ${partCode} (${op}) на ${machine}! Очаквани: ${expectedQty} бр.`;
-
-    let terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
-
-    let payload = {
-        app_id: ONESIGNAL_APP_ID,
-        headings: { "en": title, "bg": title },
-        contents: { "en": body, "bg": body },
-        url: terminalUrl,
-        priority: 10,
-        include_external_user_ids: recipients
-    };
+    const cleanEmail = (targetEmail || '').toLowerCase().trim();
+    const terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
 
     try {
-        const response = await fetch("https://onesignal.com/api/v1/notifications", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": "Key " + ONESIGNAL_API_KEY
-            },
-            body: JSON.stringify(payload)
+        const { data, error } = await client.functions.invoke('send-push', {
+            body: {
+                type: 'spot_audit',
+                machine,
+                targetWorker,
+                targetEmail: cleanEmail,
+                partCode,
+                op,
+                expectedQty,
+                terminalUrl
+            }
         });
 
-        if (!response.ok) {
-            const errTxt = await response.text().catch(() => '');
-            console.warn("OneSignal Push грешка от сървъра:", errTxt);
+        if (error || !data?.ok) {
+            console.warn("OneSignal Push грешка от сървъра:", error?.message || data?.error || '');
+            return false;
+        }
+        if (data.skipped) {
+            console.log("OneSignal Push пропуснато (няма активни получатели за машината).");
             return false;
         }
 
-        const resData = await response.json().catch(() => ({}));
-        console.log("OneSignal Push изпратено успешно до тестовите профили:", resData);
+        console.log("OneSignal Push изпратено успешно:", data);
         return true;
     } catch (e) {
         console.warn("OneSignal Push грешка при свързване:", e);
@@ -3270,37 +3244,21 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
 async function sendIdlePushFromAdmin({ workerName, workerEmail, machine, availableCount, isMorning = false }) {
     if (!workerEmail) return false;
     const cleanEmail = workerEmail.trim().toLowerCase();
-
-    const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
-    const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
-
-    let title = isMorning
-        ? `⚠️ Напомняне: Непоета задача (${machine})`
-        : `⚠️ Напомняне: Престой над 10 мин. (${machine})`;
-    let body = isMorning
-        ? `👷 ${workerName}, вече е след 8:35 ч., а на ${machine} има ${availableCount} свободни задачи. Моля, поемете задача от терминала!`
-        : `👷 ${workerName}, изминаха повече от 10 мин. без поета задача, а на ${machine} има ${availableCount} свободни задачи. Моля, поемете задача!`;
-    let terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
-
-    let payload = {
-        app_id: ONESIGNAL_APP_ID,
-        headings: { "en": title, "bg": title },
-        contents: { "en": body, "bg": body },
-        url: terminalUrl,
-        priority: 10,
-        include_external_user_ids: [cleanEmail]
-    };
+    const terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
 
     try {
-        const response = await fetch("https://onesignal.com/api/v1/notifications", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": "Key " + ONESIGNAL_API_KEY
-            },
-            body: JSON.stringify(payload)
+        const { data, error } = await client.functions.invoke('send-push', {
+            body: {
+                type: 'idle_reminder',
+                workerName,
+                workerEmail: cleanEmail,
+                machine,
+                availableCount,
+                isMorning,
+                terminalUrl
+            }
         });
-        return response.ok;
+        return Boolean(!error && data?.ok);
     } catch (e) {
         console.warn('OneSignal push error from admin:', e);
         return false;

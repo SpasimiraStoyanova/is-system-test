@@ -1108,8 +1108,9 @@
               </tr>
               <tr>
                 <td><span class="ui-btn">📢 Изпрати Известие до Цеха</span></td>
-                <td>Изпраща OneSignal Push + записва съобщение в таблица <code>chekiraniya</code> (вижда се и в
-                  пощенската кутия <code>📬</code> на терминала).</td>
+                <td>Записва съобщение в таблица <code>chekiraniya</code> (вижда се и в пощенската кутия
+                  <code>📬</code> на терминала) и изпраща OneSignal Push през сървърната Edge функция
+                  <code>send-push</code>.</td>
               </tr>
               <tr>
                 <td><span class="ui-btn blue">🔔 Тествай Известие към Телефона</span></td>
@@ -2134,7 +2135,8 @@
             <ul>
               <li><span class="ui-btn">📢 Изпрати Известие до Цеха</span> — избор на
                 <code>Всички (Активен персонал)</code> или конкретен служител, заглавие, текст и бутон <span
-                  class="ui-btn blue">Изпрати 🚀</span> (OneSignal Push + запис в <code>chekiraniya</code>).</li>
+                  class="ui-btn blue">Изпрати 🚀</span> (запис в <code>chekiraniya</code> + OneSignal Push през
+                сървърната Edge функция <code>send-push</code>).</li>
               <li><span class="ui-btn blue">🔔 Тествай Известие към Телефона</span> — изпраща тестов сигнал през Google
                 Apps Script Webhook.</li>
             </ul>

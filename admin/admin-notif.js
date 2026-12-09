@@ -45,38 +45,41 @@ async function sendOneSignalNotification(target, title, body) {
     }
     Swal.fire({ title: 'Изпращане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
-        let safeTitle = encodeURIComponent(title); let safeBody = encodeURIComponent(body);
         const terminalBaseUrl = (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.protocol))
             ? new URL('terminal.html', window.location.href).href
             : 'https://is-systems.github.io/monitor-ceh/terminal.html';
-        let payload = {
-            app_id: "2507a9cb-0d28-4952-9b7b-42e800a61613",
-            headings: { "en": title, "bg": title },
-            contents: { "en": body, "bg": body },
-            url: `${terminalBaseUrl}?sysTitle=${safeTitle}&sysMsg=${safeBody}`, 
-            priority: 10 
-        };
 
-        if (target === 'ALL') { payload.included_segments = ["Total Subscriptions"]; } 
-        else { payload.include_aliases = { "external_id": [target] }; payload.target_channel = "push"; }
-
-        const secretKey = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
-
-        const response = await fetch("https://onesignal.com/api/v1/notifications", {
-            method: "POST",
-            headers: { "Content-Type": "application/json; charset=utf-8", "Authorization": "Key " + secretKey },
-            body: JSON.stringify(payload)
-        });
-
-        if (!response.ok) { const errData = await response.json(); throw new Error("Грешка от сървъра: " + JSON.stringify(errData.errors)); }
-
-        await client.from('chekiraniya').insert([{
+        // 1. Записваме съобщението в таблица chekiraniya, за да се появи в терминала независимо от Push абонамента
+        const { error: dbErr } = await client.from('chekiraniya').insert([{
             "Имейл": "СИСТЕМА",
             "Действие": "Съобщение",
             "Време": new Date().toISOString(),
             "Локация": target,
             "Бележка": title + "|||" + body
         }]);
+        if (dbErr) throw new Error('Грешка при запис в базата: ' + dbErr.message);
+
+        // 2. Изпращаме външното OneSignal Push известие през сървърната Edge функция send-push
+        const { data: pushData, error: pushErr } = await client.functions.invoke('send-push', {
+            body: {
+                type: 'admin_broadcast',
+                target,
+                title,
+                body,
+                terminalUrl: terminalBaseUrl
+            }
+        });
+
+        if (pushErr || !pushData?.ok) {
+            const errMsg = pushErr?.message || pushData?.error || 'Неуспешно Push известие';
+            console.warn('OneSignal send-push notice:', errMsg);
+            Swal.fire(
+                'Записано в терминала',
+                `Съобщението е записано за терминала, но външното Push известие не беше доставено (${errMsg}).`,
+                'warning'
+            );
+            return;
+        }
 
         Swal.fire('Успех!', 'Известието беше изпратено успешно.', 'success');
     } catch (err) { console.error(err); Swal.fire('Грешка при изпращане', err.message, 'error'); }

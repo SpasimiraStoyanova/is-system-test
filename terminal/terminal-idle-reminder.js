@@ -86,44 +86,21 @@ async function sendIdleReminderPushNotification({ workerName, workerEmail, machi
     const cleanEmail = workerEmail.trim().toLowerCase();
     if (!isIdlePushAllowedForEmail(cleanEmail)) return false;
 
-    const ONESIGNAL_APP_ID = "2507a9cb-0d28-4952-9b7b-42e800a61613";
-    const ONESIGNAL_API_KEY = "os_v2_app_eud2tsynfbevfg33iluabjqwcngcem2gdkaebuebdt" + "ob2ewfduy6d6lsudjvxyol6gqh7tatgimm7kewbh4sjp7yea5hzqmmdydqxkq";
-
-    let displayMachine = machine || 'работното място';
-    if (displayMachine && displayMachine.includes(',')) {
-        const list = displayMachine.split(',').map(s => s.trim()).filter(Boolean);
-        if (list.length > 3) {
-            displayMachine = `${list.slice(0, 3).join(', ')} (+${list.length - 3})`;
-        }
-    }
-
-    let title = isMorning 
-        ? `⚠️ Напомняне: Непоета задача (${displayMachine})`
-        : `⚠️ Напомняне: Престой над 10 мин. (${displayMachine})`;
-    let body = isMorning
-        ? `👷 ${workerName || 'Колега'}, вече е след 8:35 ч., а на ${displayMachine} има ${availableCount} свободни задачи. Моля, отворете терминала и поемете задача!`
-        : `👷 ${workerName || 'Колега'}, изминаха повече от 10 мин. без поета задача, а на ${displayMachine} има ${availableCount} свободни задачи. Моля, поемете задача!`;
-    let terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
-
-    let payload = {
-        app_id: ONESIGNAL_APP_ID,
-        headings: { "en": title, "bg": title },
-        contents: { "en": body, "bg": body },
-        url: terminalUrl,
-        priority: 10,
-        include_external_user_ids: [cleanEmail]
-    };
+    const terminalUrl = window.location.origin + window.location.pathname.replace(/[^/]*$/, '') + 'terminal.html';
 
     try {
-        const response = await fetch("https://onesignal.com/api/v1/notifications", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": "Key " + ONESIGNAL_API_KEY
-            },
-            body: JSON.stringify(payload)
+        const { data, error } = await client.functions.invoke('send-push', {
+            body: {
+                type: 'idle_reminder',
+                workerName,
+                workerEmail: cleanEmail,
+                machine,
+                availableCount,
+                isMorning,
+                terminalUrl
+            }
         });
-        if (response.ok) {
+        if (!error && data?.ok) {
             console.log("OneSignal Idle Push изпратено успешно:", cleanEmail);
             return true;
         }
