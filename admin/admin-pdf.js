@@ -1,14 +1,23 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
 
+const PDF_BG_MONTHS = [
+    'Януари', 'Февруари', 'Март', 'Април', 'Май', 'Юни',
+    'Юли', 'Август', 'Септември', 'Октомври', 'Ноември', 'Декември'
+];
+
 async function processPDF(event) {
     if (window.isViewerMode && window.isViewerMode()) {
         if (event && event.target) event.target.value = '';
         return window.showViewerReadOnlyAlert();
     }
     const file = event.target.files[0]; if (!file) return; event.target.value = ''; 
+    const now = new Date();
+    const defaultMonth = PDF_BG_MONTHS[now.getMonth()];
+    const defaultYear = now.getFullYear();
+    const monthDatalistHtml = PDF_BG_MONTHS.map(m => `<option value="${m}"></option>`).join('');
     const { value: formValues } = await Swal.fire({
         title: 'Детайли за плана',
-        html: '<label style="display:block; text-align:left; font-size:14px; margin-bottom:5px;">Месец на плана:</label><input id="swal-month" class="swal2-input" value="Юни"><label style="display:block; text-align:left; font-size:14px; margin-top:15px; margin-bottom:5px;">Година:</label><input id="swal-year" type="number" class="swal2-input" value="2026">',
+        html: `<label style="display:block; text-align:left; font-size:14px; margin-bottom:5px;">Месец на плана:</label><input id="swal-month" class="swal2-input" list="swal-month-list" value="${defaultMonth}"><datalist id="swal-month-list">${monthDatalistHtml}</datalist><label style="display:block; text-align:left; font-size:14px; margin-top:15px; margin-bottom:5px;">Година:</label><input id="swal-year" type="number" class="swal2-input" value="${defaultYear}">`,
         focusConfirm: false,
         showCancelButton: true,
         confirmButtonText: 'Продължи',
