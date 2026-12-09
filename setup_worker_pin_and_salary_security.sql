@@ -157,7 +157,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.verify_worker_pin(text, text, text) FROM public;
-GRANT EXECUTE ON FUNCTION public.verify_worker_pin(text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_worker_pin(text, text, text) TO anon, authenticated, service_role;
 
 
 -- -------------------------------------------------------------------------
@@ -240,7 +240,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.get_worker_salary_dossier(text, text, text, integer) FROM public;
-GRANT EXECUTE ON FUNCTION public.get_worker_salary_dossier(text, text, text, integer) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_worker_salary_dossier(text, text, text, integer) TO anon, authenticated, service_role;
 
 
 -- -------------------------------------------------------------------------
@@ -355,7 +355,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.get_worker_dossier_notif_keys(text, text, integer) FROM public;
-GRANT EXECUTE ON FUNCTION public.get_worker_dossier_notif_keys(text, text, integer) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_worker_dossier_notif_keys(text, text, integer) TO anon, authenticated, service_role;
 
 
 -- -------------------------------------------------------------------------
