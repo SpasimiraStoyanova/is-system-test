@@ -596,12 +596,15 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx, monthMetaOverride
         fetchAllSalaryRows('audit_3s_logs', '*', q => q.or(`and(created_at.gte.${qFrom},created_at.lte.${auditCreatedTo}),and(audit_date.gte.${monthStartIso},audit_date.lte.${monthEndIso})`), { column: 'created_at', ascending: false }),
         fetchAllSalaryRows('audit_3s_workers', '*', q => q.eq('is_active', true)),
         fetchAllSalaryRows('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"', q => q.gte('Дата', qFrom).lte('Дата', qTo), { column: 'Дата', ascending: true }),
-        client.from('salary_monthly_logs').select('*').eq('month', monthName).eq('year', year).then(r => r).catch(() => ({ data: [] }))
+        fetchAllSalaryRows('salary_monthly_logs', '*', q => q.eq('month', monthName).eq('year', year))
     ]);
 
     if (persRes.error) throw persRes.error;
     if (checkRes.error) throw checkRes.error;
+    if (auditsRes.error) throw auditsRes.error;
+    if (workers3sRes.error) throw workers3sRes.error;
     if (otchetiRes.error) throw otchetiRes.error;
+    if (savedLogsRes.error) throw savedLogsRes.error;
     const workers = persRes.data || [];
     const allChecks = checkRes.data || [];
     const allAudits = auditsRes.data || [];

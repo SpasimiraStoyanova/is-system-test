@@ -30,7 +30,16 @@ function isValidEmail(email: string): boolean {
 
 function isSafeHttpUrl(raw: unknown): string {
   const s = String(raw ?? '').trim();
-  if (/^https?:\/\/[^\s]+$/i.test(s)) return s;
+  if (!s) return FALLBACK_TERMINAL_URL;
+  try {
+    const parsed = new URL(s);
+    const allowedHosts = new Set(['is-systems.github.io', 'localhost', '127.0.0.1']);
+    if ((parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) && allowedHosts.has(parsed.hostname.toLowerCase())) {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
   return FALLBACK_TERMINAL_URL;
 }
 
@@ -47,7 +56,7 @@ function formatDisplayMachine(rawMachine: string): string {
 async function resolveAdminUser(
   req: Request,
   supabaseAdmin: ReturnType<typeof createClient>,
-) {
+): Promise<{ user: { id: string; email?: string; app_metadata?: Record<string, unknown> }; isViewer: boolean } | null> {
   const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = match ? match[1].trim() : '';
@@ -55,7 +64,26 @@ async function resolveAdminUser(
 
   const { data, error } = await supabaseAdmin.auth.getUser(token);
   if (error || !data?.user?.email) return null;
-  return data.user;
+
+  const user = data.user;
+  let isViewer = String(user.app_metadata?.role ?? '').trim().toLowerCase() === 'viewer';
+  if (!isViewer) {
+    const cleanEmail = normalizeEmail(user.email);
+    const { data: roleRows, error: roleErr } = await supabaseAdmin
+      .from('admin_roles')
+      .select('role')
+      .ilike('email', cleanEmail)
+      .limit(1);
+    if (roleErr) {
+      if (roleErr.code !== '42P01') {
+        isViewer = true;
+      }
+    } else if (roleRows && roleRows.length > 0 && String(roleRows[0]?.role ?? '').trim().toLowerCase() === 'viewer') {
+      isViewer = true;
+    }
+  }
+
+  return { user, isViewer };
 }
 
 async function getActiveEmployeeMap(supabaseAdmin: ReturnType<typeof createClient>) {
@@ -139,9 +167,12 @@ Deno.serve(async (req: Request) => {
     const terminalUrl = isSafeHttpUrl(body?.terminalUrl);
 
     if (pushType === 'admin_broadcast') {
-      const adminUser = await resolveAdminUser(req, supabaseAdmin);
-      if (!adminUser) {
+      const adminAuth = await resolveAdminUser(req, supabaseAdmin);
+      if (!adminAuth) {
         return jsonResponse({ ok: false, code: 'UNAUTHORIZED', error: 'Изисква се админ сесия.' }, 401);
+      }
+      if (adminAuth.isViewer) {
+        return jsonResponse({ ok: false, code: 'FORBIDDEN_VIEWER', error: 'Режим само за преглед (Viewer): нямате права за изпращане на известия.' }, 403);
       }
 
       const rawTarget = String(body?.target ?? '').trim();
@@ -182,9 +213,12 @@ Deno.serve(async (req: Request) => {
     }
 
     if (pushType === 'silent_ping') {
-      const adminUser = await resolveAdminUser(req, supabaseAdmin);
-      if (!adminUser) {
+      const adminAuth = await resolveAdminUser(req, supabaseAdmin);
+      if (!adminAuth) {
         return jsonResponse({ ok: false, code: 'UNAUTHORIZED', error: 'Изисква се админ сесия.' }, 401);
+      }
+      if (adminAuth.isViewer) {
+        return jsonResponse({ ok: false, code: 'FORBIDDEN_VIEWER', error: 'Режим само за преглед (Viewer): нямате права за изпращане на команди.' }, 403);
       }
 
       const targetEmail = normalizeEmail(body?.targetEmail);
@@ -241,36 +275,43 @@ Deno.serve(async (req: Request) => {
 
       const audit = matchingAudits[0];
       const activeEmployees = await getActiveEmployeeMap(supabaseAdmin);
-      let recipients: string[] = [];
+      const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { data: wmRows, error: wmErr } = await supabaseAdmin
+        .from('worker_machines')
+        .select('worker_email, machine, updated_at')
+        .gte('updated_at', oneDayAgo);
+      if (wmErr) throw wmErr;
 
+      const auditMachineStr = normalizeStr(audit.target_machine) || machine;
+      const targetTokens = auditMachineStr.toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+      const matchedSet = new Set<string>();
+      (wmRows || []).forEach((row: Record<string, unknown>) => {
+        const email = normalizeEmail(row['worker_email']);
+        if (!activeEmployees.has(email)) return;
+        const wmRaw = String(row['machine'] ?? '').trim().toLowerCase();
+        if (!wmRaw || wmRaw === 'всички') {
+          matchedSet.add(email);
+          return;
+        }
+        const wmTokens = wmRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        if (wmTokens.some((t) => targetTokens.includes(t))) {
+          matchedSet.add(email);
+        }
+      });
+
+      let recipients: string[] = [];
       if (targetEmail) {
         if (!activeEmployees.has(targetEmail)) {
           return jsonResponse({ ok: false, code: 'INVALID_RECIPIENT', error: 'Неактивен или невалиден служител.' }, 400);
         }
+        const workerNameNorm = normalizeStr(activeEmployees.get(targetEmail)).toLowerCase();
+        const auditWorkerNorm = normalizeStr(audit.target_worker).toLowerCase();
+        const isAssignedToMachine = matchedSet.has(targetEmail) || (auditWorkerNorm && workerNameNorm === auditWorkerNorm);
+        if (!isAssignedToMachine) {
+          return jsonResponse({ ok: false, code: 'RECIPIENT_MISMATCH', error: 'Получателят не отговаря на машината или служителя в ревизията.' }, 403);
+        }
         recipients = [targetEmail];
       } else {
-        const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-        const { data: wmRows, error: wmErr } = await supabaseAdmin
-          .from('worker_machines')
-          .select('worker_email, machine, updated_at')
-          .gte('updated_at', oneDayAgo);
-
-        if (wmErr) throw wmErr;
-        const targetTokens = machine.toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
-        const matchedSet = new Set<string>();
-        (wmRows || []).forEach((row: Record<string, unknown>) => {
-          const email = normalizeEmail(row['worker_email']);
-          if (!activeEmployees.has(email)) return;
-          const wmRaw = String(row['machine'] ?? '').trim().toLowerCase();
-          if (!wmRaw || wmRaw === 'всички') {
-            matchedSet.add(email);
-            return;
-          }
-          const wmTokens = wmRaw.split(',').map((s) => s.trim()).filter(Boolean);
-          if (wmTokens.some((t) => targetTokens.includes(t))) {
-            matchedSet.add(email);
-          }
-        });
         recipients = Array.from(matchedSet);
       }
 
@@ -329,11 +370,9 @@ Deno.serve(async (req: Request) => {
       }
 
       const rem = reminders[0];
-      const displayMachine = formatDisplayMachine(String(body?.machine || rem.machine || ''));
-      const workerName = normalizeStr(body?.workerName || rem.worker_name || activeEmployees.get(workerEmail) || 'Колега');
-      const availCount = Number.isFinite(Number(body?.availableCount))
-        ? Math.max(0, Number(body?.availableCount))
-        : Math.max(0, Number(rem.available_blue_tasks ?? 0));
+      const displayMachine = formatDisplayMachine(String(rem.machine || ''));
+      const workerName = normalizeStr(rem.worker_name || activeEmployees.get(workerEmail) || 'Колега');
+      const availCount = Math.max(0, Number(rem.available_blue_tasks ?? 0));
       const isMorning = Boolean(body?.isMorning);
 
       const title = isMorning

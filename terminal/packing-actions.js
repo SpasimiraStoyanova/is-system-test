@@ -157,10 +157,7 @@ async function handlePackingSubmit(taskId, btn) {
                     const { error } = await client.from('otcheti').insert(inserts);
                     if (error) throw error;
                     
-                    if (val >= taskData.target) {
-                        await client.from('plan').update({ 'Статус': '📦 Опакован' }).eq('id', taskData.plan_id);
-                    }
-                    
+                    // Без кашон планът остава активен, докато бройките не бъдат сложени в кашони
                     addLogToHistory('ОПАКОВАНИ (без кашон)', val, taskData.name); 
                     
                     Swal.fire({
@@ -299,9 +296,13 @@ async function executeBoxAssignment(btn) {
             Swal.fire({ title: 'Разпределяне в кашона...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
             try {
+                const touchedPlanIds = new Set();
                 for (let a of assignments) {
                     let remainingToAssign = a.qty;
                     let item = a.item;
+                    if (item && item.plan_id && item.plan_id !== 'Общ') {
+                        String(item.plan_id).split(',').map(s => s.trim()).filter(Boolean).forEach(pid => touchedPlanIds.add(pid));
+                    }
 
                     let reports = [...item.reports].sort((r1, r2) => {
                         let t1 = new Date(r1['Време Старт'] || r1['Дата']).getTime();
@@ -314,22 +315,34 @@ async function executeBoxAssignment(btn) {
                         let rQty = parseFloat(r['Количество']) || 0;
 
                         if (rQty <= remainingToAssign) {
-                            const { error: updErr } = await client
+                            const { data: updRows, error: updErr } = await client
                                 .from('otcheti')
                                 .update({ "Операция": "Опаковане - Кашон № " + boxNum })
-                                .eq('id', r.id);
+                                .eq('id', r.id)
+                                .eq('Операция', 'Опаковане')
+                                .eq('Статус', 'Отчетено')
+                                .select('id');
                             if (updErr) throw updErr;
+                            if (!updRows || updRows.length === 0) {
+                                throw new Error(`Ред #${r.id} за ${item.name} вече е променен или прибран в кашон от друг колега.`);
+                            }
 
                             remainingToAssign -= rQty;
                         } else {
                             let keepInUnboxed = rQty - remainingToAssign;
                             let assignToBox = remainingToAssign;
 
-                            const { error: updErr } = await client
+                            const { data: updRows, error: updErr } = await client
                                 .from('otcheti')
                                 .update({ "Количество": keepInUnboxed })
-                                .eq('id', r.id);
+                                .eq('id', r.id)
+                                .eq('Операция', 'Опаковане')
+                                .eq('Статус', 'Отчетено')
+                                .select('id');
                             if (updErr) throw updErr;
+                            if (!updRows || updRows.length === 0) {
+                                throw new Error(`Ред #${r.id} за ${item.name} вече е променен от друг колега.`);
+                            }
 
                             const { error: insErr } = await client
                                 .from('otcheti')
@@ -360,6 +373,32 @@ async function executeBoxAssignment(btn) {
                     }
 
                     addLogToHistory('КАШОН ' + boxNum, a.qty, item.name);
+                }
+
+                // Ако всички бройки на засегнатите планове са прибрани в кашони, маркираме плана като '📦 Опакован'
+                for (const pid of touchedPlanIds) {
+                    const numPid = parseInt(pid, 10);
+                    if (!numPid) continue;
+                    try {
+                        const { data: pRow } = await client.from('plan').select('id, "Целево количество", "Статус"').eq('id', numPid).maybeSingle();
+                        if (!pRow || pRow['Статус'] !== 'Активен') continue;
+                        const { data: pOtch } = await client
+                            .from('otcheti')
+                            .select('"ID План", "Операция", "Количество", "Статус"')
+                            .eq('Статус', 'Отчетено')
+                            .ilike('Операция', 'Опаковане - Кашон №%')
+                            .ilike('ID План', `%${numPid}%`);
+                        const pidStr = String(numPid);
+                        const boxedSum = (pOtch || [])
+                            .filter(row => String(row['ID План'] || '').split(',').map(s => s.trim()).includes(pidStr))
+                            .reduce((acc, row) => acc + (parseFloat(row['Количество']) || 0), 0);
+                        const targetQty = parseFloat(pRow['Целево количество']) || 0;
+                        if (targetQty > 0 && boxedSum >= targetQty) {
+                            await client.from('plan').update({ 'Статус': '📦 Опакован' }).eq('id', numPid);
+                        }
+                    } catch (planCheckErr) {
+                        console.warn('Plan status check warning:', planCheckErr);
+                    }
                 }
 
                 // Изчистваме полетата в UI преди презареждане

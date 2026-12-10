@@ -85,6 +85,23 @@ window.lockFinanceAccess = function (silent = false) {
     window.isFinancePinUnlocked = false;
     window.isPersonnelFinanceVisible = false;
     window.applyFinanceVisibilityGuards();
+    if (typeof window.lockDossierSalaryDocs === 'function') {
+        window.lockDossierSalaryDocs();
+    }
+    if (typeof adminTabCache === 'object' && adminTabCache) {
+        delete adminTabCache['personal'];
+        delete adminCacheTimestamps['personal'];
+    }
+    if (Array.isArray(globalRows) && currentTab === 'personal') {
+        globalRows.forEach(r => {
+            if (r && typeof r === 'object') {
+                delete r.password;
+                delete r['Ниво'];
+                delete r['Базов бонус'];
+                delete r['Основна заплата'];
+            }
+        });
+    }
 
     if (currentTab === 'personal') {
         globalColumnFilters = {};
@@ -315,6 +332,14 @@ window.togglePersonnelFinanceColumns = async function () {
     window.isPersonnelFinanceVisible = true;
     globalColumnFilters = {};
     window.applyFinanceVisibilityGuards();
+    if (typeof adminTabCache === 'object' && adminTabCache) {
+        delete adminTabCache['personal'];
+        delete adminCacheTimestamps['personal'];
+    }
+    if (currentTab === 'personal' && typeof loadCurrentTableData === 'function') {
+        await loadCurrentTableData(true, false);
+        return;
+    }
     const thead = document.getElementById('tableHead');
     if (thead) thead.innerHTML = '';
     if (typeof filterTable === 'function') filterTable();
@@ -386,8 +411,9 @@ function installViewerSupabaseGuard() {
 
     if (typeof client.rpc === 'function') {
         const origRpc = client.rpc.bind(client);
+        const READ_ONLY_ADMIN_RPCS = new Set(['verify_finance_pin', 'get_worker_pin_lock_statuses']);
         client.rpc = function (fnName, params, options) {
-            if (window.isViewerMode() && String(fnName || '').trim() !== 'verify_finance_pin') {
+            if (window.isViewerMode() && !READ_ONLY_ADMIN_RPCS.has(String(fnName || '').trim())) {
                 window.showViewerReadOnlyAlert();
                 const errObj = { message: 'Режим само за преглед (Viewer): нямате права за изпълнение на RPC операции.' };
                 const blockedRes = Promise.resolve({ data: null, error: errObj });
@@ -1478,7 +1504,9 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
         } else {
             const selectCols = (currentTab === 'otcheti')
                 ? 'id, "ID План", "ID Детайл", "Операция", "Количество", "Статус", "Оператор", "Време Старт", "Дата"'
-                : '*';
+                : (currentTab === 'personal' && !window.isFinanceUnlocked())
+                    ? 'id, "Имейл", "Име", "Длъжност", "Статус"'
+                    : '*';
             let extraFilter = null;
             let orderBy = null;
             if (currentTab === 'otcheti') {
@@ -2488,7 +2516,7 @@ function buildForm(data = null) {
 
     fields.forEach(f => {
         if (f.hideInForm || (f.hideOnAdd && !isEditMode)) return;
-        if (currentTab === 'personal' && (f.name === 'Ниво' || f.name === 'Базов бонус') && !window.isFinanceUnlocked()) return;
+        if (currentTab === 'personal' && (f.name === 'Ниво' || f.name === 'Базов бонус' || (isEditMode && f.name === 'password')) && !window.isFinanceUnlocked()) return;
         const group = document.createElement('div');
         group.className = 'form-group';
         const label = document.createElement('label');
@@ -3137,7 +3165,8 @@ async function saveForm(e) {
                 let normalizedAddOp = op.trim();
                 let opNameNormalized = normalizedAddOp.toLowerCase();
                 if (qty !== 0 || defectsQty !== 0 || bufferQty !== 0 || scrapInput !== "") {
-                    const { data: routeData } = await client.from('marshruti').select('*').ilike('Код на детайла', det.toLowerCase());
+                    const escRouteIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+                    const { data: routeData } = await client.from('marshruti').select('*').ilike('Код на детайла', escRouteIlike(det.toLowerCase()));
                     if (routeData && routeData.length > 0) {
                         routeData.sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
                         let lastOp = routeData[routeData.length - 1]['Име на операция'].trim().toLowerCase();
@@ -3674,11 +3703,12 @@ async function deleteItem(index) {
                 const cleanDet = rawDet.toLowerCase();
                 const oldQty = parseFloat(row['Общо']) || 0;
 
+                const escDelIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
                 const { error } = await client
                     .from(tName)
                     .delete()
-                    .ilike('ID Детайл', cleanDet)
-                    .ilike('Операция', opName);
+                    .ilike('ID Детайл', escDelIlike(cleanDet))
+                    .ilike('Операция', escDelIlike(opName));
 
                 if (error) throw error;
 
@@ -4421,7 +4451,7 @@ async function fetchAuditLogs() {
 
             let [auditRes, otchetiRes, recentOtchetiRes] = await Promise.all([
                 window.fetchAllAdminRows('audit_logs', '*', auditFilter, { column: 'changed_at', ascending: false }),
-                isTraceabilityMode ? client.from('otcheti').select('*').ilike('ID Детайл', `%${searchTerm}%`).order('Дата', { ascending: false }).limit(300) : Promise.resolve({ data: [], error: null }),
+                isTraceabilityMode ? client.from('otcheti').select('*').ilike('ID Детайл', `%${String(searchTerm).replace(/[\\%_]/g, '\\$&')}%`).order('Дата', { ascending: false }).limit(300) : Promise.resolve({ data: [], error: null }),
                 isTraceabilityMode ? client.from('otcheti').select('"ID Детайл", Дата').order('Дата', { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null })
             ]);
 
@@ -4690,15 +4720,17 @@ window.openMaterialDossier = async function (materialCode) {
     });
 
     try {
+        const escDosIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+        const safeDosCode = escDosIlike(cleanCode);
         const [skRes, invRes, bufRes, routeRes, porRes, bomRes, nomParentRes, nomDetailRes] = await Promise.all([
-            client.from('sklad').select('*').ilike('ID Детайл', cleanCode),
-            client.from('inventory').select('*').ilike('ID Детайл', cleanCode),
-            client.from('sklad_bufferi').select('*').ilike('ID Детайл', cleanCode),
-            client.from('marshruti').select('*').ilike('Код на детайла', cleanCode),
-            client.from('porachki_materiali').select('*').ilike('Материал', cleanCode).order('Дата на поръчка', { ascending: false }),
-            client.from('bom').select('*').ilike('ID Компонент', cleanCode),
-            client.from('Номенклатура').select('*').ilike('ID Родител', cleanCode),
-            client.from('Номенклатура').select('*').ilike('ID Детайл', cleanCode)
+            client.from('sklad').select('*').ilike('ID Детайл', safeDosCode),
+            client.from('inventory').select('*').ilike('ID Детайл', safeDosCode),
+            client.from('sklad_bufferi').select('*').ilike('ID Детайл', safeDosCode),
+            client.from('marshruti').select('*').ilike('Код на детайла', safeDosCode),
+            client.from('porachki_materiali').select('*').ilike('Материал', safeDosCode).order('Дата на поръчка', { ascending: false }),
+            client.from('bom').select('*').ilike('ID Компонент', safeDosCode),
+            client.from('Номенклатура').select('*').ilike('ID Родител', safeDosCode),
+            client.from('Номенклатура').select('*').ilike('ID Детайл', safeDosCode)
         ]);
 
         const skItem = (skRes.data && skRes.data.length > 0) ? skRes.data[0] : null;

@@ -125,24 +125,22 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
--- 5. Забрана на SELECT за viewer върху финансови и тайни таблици (без да се засяга anon достъпа на терминалите)
+-- 5. Забрана на SELECT за viewer само върху таблицата с хеширани тайни (admin_secrets)
+--    Ведомостите и правилата за заплати са достъпни за преглед от Viewer (при въведен Финансов ПИН в UI), без право на редакция.
 DO $$
-DECLARE
-    t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['salary_monthly_logs', 'salary_bonus_rules', 'admin_secrets']
-    LOOP
-        IF EXISTS (
-            SELECT 1 FROM information_schema.tables
-            WHERE table_schema = 'public' AND table_name = t
-        ) THEN
-            EXECUTE format('DROP POLICY IF EXISTS "Restrict viewer select" ON public.%I', t);
-            EXECUTE format(
-                'CREATE POLICY "Restrict viewer select" ON public.%I AS RESTRICTIVE FOR SELECT TO authenticated USING (NOT public.is_admin_viewer())',
-                t
-            );
-        END IF;
-    END LOOP;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'salary_monthly_logs') THEN
+        DROP POLICY IF EXISTS "Restrict viewer select" ON public.salary_monthly_logs;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'salary_bonus_rules') THEN
+        DROP POLICY IF EXISTS "Restrict viewer select" ON public.salary_bonus_rules;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'admin_secrets') THEN
+        DROP POLICY IF EXISTS "Restrict viewer select" ON public.admin_secrets;
+        CREATE POLICY "Restrict viewer select" ON public.admin_secrets
+        AS RESTRICTIVE FOR SELECT TO authenticated
+        USING (NOT public.is_admin_viewer());
+    END IF;
 END;
 $$;
 

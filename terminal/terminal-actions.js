@@ -979,7 +979,8 @@ async function finishTask(taskId, btn) {
             return bgRefreshPromise;
         });
     } catch (err) {
-        if (!navigator.onLine || err.message.includes('Failed to fetch') || err.message.includes('NetworkError') || err.message.includes('fetch')) {
+        const errMsg = (err && err.message) ? String(err.message) : String(err || '');
+        if (!navigator.onLine || errMsg.includes('Failed to fetch') || errMsg.includes('NetworkError') || errMsg.includes('fetch')) {
             let startedAt = window['startTime_' + taskId] || (taskData && taskData.startedAt) || new Date().toISOString();
             let inserts = [];
             if (taskData.scrapAllowance && taskData.scrapAllowance > 0 && val > taskData.pureQty) {
@@ -1790,7 +1791,8 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
             showConfirmButton: false
         }).then(() => bgRefreshPromise);
     } catch (err) {
-        if (!navigator.onLine || err.message.includes('Failed to fetch') || err.message.includes('NetworkError') || err.message.includes('fetch')) {
+        const errMsg = (err && err.message) ? String(err.message) : String(err || '');
+        if (!navigator.onLine || errMsg.includes('Failed to fetch') || errMsg.includes('NetworkError') || errMsg.includes('fetch')) {
             let startedAt = window['startTime_' + taskData.id] || (taskData && taskData.startedAt) || new Date().toISOString();
             const scrapAtMs = Date.now();
             const scrapAtIso = new Date(scrapAtMs).toISOString();
@@ -1868,6 +1870,7 @@ function getOfflineQueue() {
 function saveToOfflineQueue(insertsArray, taskId, successMsg, keepTaken = false) {
     let queue = getOfflineQueue();
     queue.push({
+        _queueId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         timestamp: Date.now(),
         inserts: insertsArray,
         taskId: taskId,
@@ -1918,16 +1921,18 @@ let isSyncingOfflineReports = false;
 
 async function syncOfflineReports() {
     if (isSyncingOfflineReports || !navigator.onLine) return;
-    let queue = getOfflineQueue();
-    if (queue.length === 0) return;
+    let queueSnapshot = getOfflineQueue();
+    if (queueSnapshot.length === 0) return;
+
+    const getQueueKey = (it) => it && it._queueId ? String(it._queueId) : `${it?.timestamp || ''}_${JSON.stringify(it?.inserts?.[0]?.['Дата'] || '')}`;
 
     isSyncingOfflineReports = true;
     try {
-        let newQueue = [];
+        const syncedKeys = new Set();
         let hasSynced = false;
 
-        for (let i = 0; i < queue.length; i++) {
-            let item = queue[i];
+        for (let i = 0; i < queueSnapshot.length; i++) {
+            let item = queueSnapshot[i];
             let success = true;
 
             if (item.inserts && item.inserts.length > 0) {
@@ -1937,24 +1942,27 @@ async function syncOfflineReports() {
                     if (error) throw error;
                     if (data && data.length > 0) {
                         hasSynced = true;
+                        syncedKeys.add(getQueueKey(item));
                         continue;
                     }
                     const { error: insErr } = await client.from('otcheti').insert(item.inserts);
                     if (insErr) throw insErr;
                     hasSynced = true;
+                    syncedKeys.add(getQueueKey(item));
                     // if (typeof executeSkladUpdates === 'function') await executeSkladUpdates(item.inserts);
                 } catch (err) {
                     console.error("Грешка при офлайн синхронизация", err);
                     success = false;
                 }
-            }
-            if (!success) {
-                newQueue.push(item);
+            } else {
+                syncedKeys.add(getQueueKey(item));
             }
         }
 
-        localStorage.setItem('offlineReportsQueue', JSON.stringify(newQueue));
-        if (hasSynced && newQueue.length === 0) {
+        const latestQueue = getOfflineQueue();
+        const remainingQueue = latestQueue.filter(it => !syncedKeys.has(getQueueKey(it)));
+        localStorage.setItem('offlineReportsQueue', JSON.stringify(remainingQueue));
+        if (hasSynced && remainingQueue.length === 0) {
             Swal.fire({ toast: true, position: 'bottom-end', icon: 'success', title: 'Офлайн отчетите бяха изпратени!', showConfirmButton: false, timer: 3000 });
             loadTasks(true);
         }
@@ -1965,6 +1973,7 @@ async function syncOfflineReports() {
 
 window.addEventListener('online', syncOfflineReports);
 setTimeout(syncOfflineReports, 2000);
+setInterval(() => { if (navigator.onLine) syncOfflineReports(); }, 30000);
 
 // --- MATERIAL DEDUCTION LOGIC ---
 function _norm(name) {

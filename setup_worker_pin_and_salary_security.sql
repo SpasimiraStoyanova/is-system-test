@@ -443,7 +443,13 @@ BEGIN
         END IF;
     END LOOP;
 
-    RETURN to_jsonb(v_keys);
+    -- Връщаме непрозрачни SHA-256 хеш ключове, за да не изтичат бележки, оценки или суми без ПИН
+    RETURN (
+        SELECT COALESCE(jsonb_agg(
+            'sal:' || substr(encode(sha256(convert_to(v_email || '|' || k, 'UTF8')), 'hex'), 1, 32)
+        ), '[]'::jsonb)
+        FROM unnest(v_keys) AS k
+    );
 END;
 $$;
 
@@ -480,50 +486,11 @@ DROP POLICY IF EXISTS "Restrict viewer select" ON public.salary_bonus_rules;
 
 
 -- -------------------------------------------------------------------------
--- 6. Защита на Storage bucket 'dosieta' (Стъпка 2)
---    - Спира триене (DELETE) и подмяна (UPDATE) от anon.
---    - Разрешава на anon да качва (INSERT) САМО снимки в audit_3s/ и maintenance/.
---    - Пълно управление (качване в досиета, редакция, триене) само за authenticated.
+-- 6. Защита на Storage bucket 'dosieta'
+--    АКТУАЛНАТА настройка е в setup_dosieta_private_and_photos_bucket.sql
+--    и setup_critical_security_hardening.sql (dosieta е ЧАСТНА без anon достъп,
+--    а снимките от 3S и поддръжката отиват в отделната кофа 'workshop-photos').
 -- -------------------------------------------------------------------------
-DO $$
-BEGIN
-    DROP POLICY IF EXISTS "Allow all on dosieta" ON storage.objects;
-    DROP POLICY IF EXISTS "Allow anon all on dosieta" ON storage.objects;
-    DROP POLICY IF EXISTS "Allow public all on dosieta" ON storage.objects;
-    DROP POLICY IF EXISTS "Allow authenticated all on dosieta" ON storage.objects;
-    DROP POLICY IF EXISTS "Dosieta select for all" ON storage.objects;
-    DROP POLICY IF EXISTS "Dosieta anon insert photos only" ON storage.objects;
-    DROP POLICY IF EXISTS "Dosieta auth insert" ON storage.objects;
-    DROP POLICY IF EXISTS "Dosieta auth update" ON storage.objects;
-    DROP POLICY IF EXISTS "Dosieta auth delete" ON storage.objects;
-
-    CREATE POLICY "Dosieta select for all"
-    ON storage.objects FOR SELECT TO anon, authenticated
-    USING (bucket_id = 'dosieta');
-
-    CREATE POLICY "Dosieta anon insert photos only"
-    ON storage.objects FOR INSERT TO anon
-    WITH CHECK (
-        bucket_id = 'dosieta'
-        AND (name LIKE 'audit_3s/%' OR name LIKE 'maintenance/%')
-    );
-
-    CREATE POLICY "Dosieta auth insert"
-    ON storage.objects FOR INSERT TO authenticated
-    WITH CHECK (bucket_id = 'dosieta');
-
-    CREATE POLICY "Dosieta auth update"
-    ON storage.objects FOR UPDATE TO authenticated
-    USING (bucket_id = 'dosieta')
-    WITH CHECK (bucket_id = 'dosieta');
-
-    CREATE POLICY "Dosieta auth delete"
-    ON storage.objects FOR DELETE TO authenticated
-    USING (bucket_id = 'dosieta');
-EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE 'Dosieta storage policies skipped: %', SQLERRM;
-END;
-$$;
 
 NOTIFY pgrst, 'reload schema';
 

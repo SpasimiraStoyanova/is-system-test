@@ -381,7 +381,7 @@ async function loadTasks(isSilent = false) {
         });
 
         // 1. Задачи за опаковане от цеха
-        globalTasks = [];
+        const nextTasks = [];
         let taskCounter = 0;
         let remainingGpPool = {};
         Object.keys(gpStock).forEach(code => {
@@ -399,7 +399,7 @@ async function loadTasks(isSilent = false) {
                 if (availableToPack > 0 && remainingTarget > 0) {
                     const allocQty = Math.min(availableToPack, remainingTarget);
                     remainingGpPool[code] = Math.max(0, availableToPack - allocQty);
-                    globalTasks.push({
+                    nextTasks.push({
                         id: 'packTask_' + (++taskCounter),
                         plan_id: planIdMap[groupKey],
                         plan_name: planNames[groupKey],
@@ -413,36 +413,39 @@ async function loadTasks(isSilent = false) {
         });
 
         // 2. Чакащи за кашон детайли
-        globalUnboxedItems = Object.values(unboxedMap).filter(item => item.availableQty > 0);
-        globalBoxedCartons = boxedCartons;
+        const nextUnboxedItems = Object.values(unboxedMap).filter(item => item.availableQty > 0);
+        const nextBoxedCartons = boxedCartons;
 
-        // 3. Обновяваме броячите в табовете
-        updateTabBadges();
-
-        // 4. Рендерираме активния изглед
+        // 3. Обновяваме масивите и DOM само когато активният таб не е замразен за въвеждане (предпазва индексите от разминаване)
         const hasOpenSwal = (typeof Swal !== 'undefined' && Swal.isVisible());
         const isSubmittingPacking = Boolean(window._isPackingSubmitting);
-        if (currentPackingTab === 'tasks') {
-            let activeEl = document.activeElement;
-            let isFocusedInput = activeEl && activeEl.tagName === 'INPUT' && activeEl.id && (activeEl.id.startsWith('qty_') || activeEl.id.startsWith('box_'));
-            let hasDirtyPackingInputs = Array.from(document.querySelectorAll('input[id^="box_"]')).some(el => String(el.value || '').trim() !== '')
-                || Array.from(document.querySelectorAll('input[id^="qty_"]')).some(el => el.dataset && el.dataset.dirty === '1');
-            if (!isSilent || (!isFocusedInput && !hasOpenSwal && !isSubmittingPacking && !hasDirtyPackingInputs)) {
-                renderTasks(globalTasks);
-            }
-        } else if (currentPackingTab === 'boxes') {
-            let activeEl = document.activeElement;
-            let isFocusedInput = activeEl && activeEl.tagName === 'INPUT';
-            let masterBoxEl = document.getElementById('masterBoxNumber');
-            let hasDirtyBoxInputs = (masterBoxEl && String(masterBoxEl.value || '').trim() !== '')
-                || Array.from(document.querySelectorAll('.assign-qty-input')).some(el => (parseFloat(el.value) || 0) > 0);
-            if (!isSilent || (!isFocusedInput && !hasOpenSwal && !isSubmittingPacking && !hasDirtyBoxInputs)) {
-                renderUnboxedBoxDistribution();
-            }
-        } else if (currentPackingTab === 'doneBoxes') {
-            if (!isSilent || (!hasOpenSwal && !isSubmittingPacking)) {
-                renderDoneBoxes();
-            }
+        let activeEl = document.activeElement;
+
+        let isFocusedTaskInput = activeEl && activeEl.tagName === 'INPUT' && activeEl.id && (activeEl.id.startsWith('qty_') || activeEl.id.startsWith('box_'));
+        let hasDirtyPackingInputs = Array.from(document.querySelectorAll('input[id^="box_"]')).some(el => String(el.value || '').trim() !== '')
+            || Array.from(document.querySelectorAll('input[id^="qty_"]')).some(el => el.dataset && el.dataset.dirty === '1');
+        const canUpdateTasks = !isSilent || currentPackingTab !== 'tasks' || (!isFocusedTaskInput && !hasOpenSwal && !isSubmittingPacking && !hasDirtyPackingInputs);
+
+        let isFocusedBoxInput = activeEl && activeEl.tagName === 'INPUT';
+        let masterBoxEl = document.getElementById('masterBoxNumber');
+        let hasDirtyBoxInputs = (masterBoxEl && String(masterBoxEl.value || '').trim() !== '')
+            || Array.from(document.querySelectorAll('.assign-qty-input')).some(el => (parseFloat(el.value) || 0) > 0);
+        const canUpdateBoxes = !isSilent || currentPackingTab !== 'boxes' || (!isFocusedBoxInput && !hasOpenSwal && !isSubmittingPacking && !hasDirtyBoxInputs);
+
+        const canUpdateDoneBoxes = !isSilent || currentPackingTab !== 'doneBoxes' || (!hasOpenSwal && !isSubmittingPacking);
+
+        if (canUpdateTasks) globalTasks = nextTasks;
+        if (canUpdateBoxes) globalUnboxedItems = nextUnboxedItems;
+        if (canUpdateDoneBoxes) globalBoxedCartons = nextBoxedCartons;
+
+        updateTabBadges();
+
+        if (currentPackingTab === 'tasks' && canUpdateTasks) {
+            renderTasks(globalTasks);
+        } else if (currentPackingTab === 'boxes' && canUpdateBoxes) {
+            renderUnboxedBoxDistribution();
+        } else if (currentPackingTab === 'doneBoxes' && canUpdateDoneBoxes) {
+            renderDoneBoxes();
         }
 
     } catch (err) { 

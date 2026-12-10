@@ -789,6 +789,15 @@ async function filterWorkerDocs(categoryFilter, btnElement) {
             : false;
         if (!ok) return;
         isDossierSalaryDocsUnlocked = true;
+        try {
+            await ensureSalaryDocSignedUrls();
+        } catch (err) {
+            console.error('ensureSalaryDocSignedUrls error:', err);
+            if (typeof Swal !== 'undefined') {
+                Swal.fire('Грешка', 'Неуспешно зареждане на линковете за фишовете: ' + (err.message || err), 'error');
+            }
+            return;
+        }
     } else {
         isDossierSalaryDocsUnlocked = false;
     }
@@ -799,6 +808,51 @@ async function filterWorkerDocs(categoryFilter, btnElement) {
         btnElement.classList.add('active');
     }
     renderWorkerDocsList();
+}
+
+window.lockDossierSalaryDocs = function () {
+    isDossierSalaryDocsUnlocked = false;
+    if (Array.isArray(currentWorkerDocs)) {
+        currentWorkerDocs.forEach(f => {
+            if (parseWorkerDocName(f.name).categoryKey === 'salary') {
+                f.signedUrl = '';
+                f.downloadUrl = '';
+            }
+        });
+    }
+    if (currentDocFilter === 'salary') {
+        currentDocFilter = 'ALL';
+    }
+    renderWorkerDocsList();
+};
+
+async function signWorkerDocEntries(docs) {
+    if (!currentFolderEmail || !Array.isArray(docs) || docs.length === 0) return;
+    const paths = docs.map(f => `${currentFolderEmail}/${f.name}`);
+    const { data: signedBatch, error: signErr } = await dosietaClient.storage
+        .from('dosieta')
+        .createSignedUrls(paths, 1800);
+    if (signErr) throw signErr;
+    const urlMap = {};
+    (signedBatch || []).forEach(entry => {
+        if (entry && entry.path && entry.signedUrl) {
+            urlMap[entry.path] = entry.signedUrl;
+        }
+    });
+    docs.forEach(f => {
+        const sUrl = urlMap[`${currentFolderEmail}/${f.name}`] || '';
+        const parsed = parseWorkerDocName(f.name);
+        f.signedUrl = sUrl;
+        f.downloadUrl = sUrl
+            ? `${sUrl}${sUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(parsed.cleanName)}`
+            : '';
+    });
+}
+
+async function ensureSalaryDocSignedUrls() {
+    if (!Array.isArray(currentWorkerDocs) || currentWorkerDocs.length === 0) return;
+    const missingSalaryDocs = currentWorkerDocs.filter(f => parseWorkerDocName(f.name).categoryKey === 'salary' && !f.signedUrl);
+    await signWorkerDocEntries(missingSalaryDocs);
 }
 
 async function loadWorkerDocs() {
@@ -829,27 +883,10 @@ async function loadWorkerDocs() {
         // Sort newest first
         currentWorkerDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
 
-        if (currentWorkerDocs.length > 0) {
-            const paths = currentWorkerDocs.map(f => `${currentFolderEmail}/${f.name}`);
-            const { data: signedBatch, error: signErr } = await dosietaClient.storage
-                .from('dosieta')
-                .createSignedUrls(paths, 1800);
-            if (signErr) throw signErr;
-            const urlMap = {};
-            (signedBatch || []).forEach(entry => {
-                if (entry && entry.path && entry.signedUrl) {
-                    urlMap[entry.path] = entry.signedUrl;
-                }
-            });
-            currentWorkerDocs.forEach(f => {
-                const sUrl = urlMap[`${currentFolderEmail}/${f.name}`] || '';
-                const parsed = parseWorkerDocName(f.name);
-                f.signedUrl = sUrl;
-                f.downloadUrl = sUrl
-                    ? `${sUrl}${sUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(parsed.cleanName)}`
-                    : '';
-            });
-        }
+        const docsToSign = isDossierSalaryDocsUnlocked
+            ? currentWorkerDocs
+            : currentWorkerDocs.filter(f => parseWorkerDocName(f.name).categoryKey !== 'salary');
+        await signWorkerDocEntries(docsToSign);
 
         if (countBadge) {
             const visibleCount = isDossierSalaryDocsUnlocked
@@ -1127,7 +1164,8 @@ async function runInvisibleAutoCheckout() {
             }
         }
         if (toCheckout.length > 0) {
-            await client.from('chekiraniya').insert(toCheckout);
+            const { error: chkInsErr } = await client.from('chekiraniya').insert(toCheckout);
+            if (chkInsErr) throw chkInsErr;
 
             const { data: pData } = await fetchAllPersonnelRows('personal', 'Име, Имейл');
             let emailToName = {};
@@ -1147,7 +1185,7 @@ async function runInvisibleAutoCheckout() {
                 }
                 if (email) {
                     const safeEmail = String(email).replace(/[\\%_]/g, '\\$&');
-                    await client.from('otcheti').delete().ilike('Оператор', `%${safeEmail}%`).eq('Статус', 'Започната');
+                    await client.from('otcheti').delete().ilike('Оператор', safeEmail).eq('Статус', 'Започната');
                 }
             }
 

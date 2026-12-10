@@ -1,3 +1,11 @@
+-- ⚠️ ОСТАРЯЛ СКРИПТ (DEPRECATED)
+-- Актуалните и работещи тригери (вкл. PROBA изолация, DELETE/UPDATE и без конфликти) са в fix_triggers_complete.sql.
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Do not run final_inventory_trigger.sql — use fix_triggers_complete.sql instead.';
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.process_inventory_on_otchet()
 RETURNS trigger
 LANGUAGE plpgsql

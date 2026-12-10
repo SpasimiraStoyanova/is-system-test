@@ -267,6 +267,7 @@ window.runPlanValidation = async function() {
             let deficit;
             if (availBefore > 0) {
                 deficit = neededQty - availBefore;
+                negativeCharged[entry.key] = true;
             } else if (availBefore < 0 && !negativeCharged[entry.key]) {
                 negativeCharged[entry.key] = true;
                 deficit = neededQty - availBefore;

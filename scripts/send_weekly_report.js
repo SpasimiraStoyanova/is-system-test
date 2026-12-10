@@ -92,13 +92,12 @@ async function run() {
     const endIso = now.toISOString();
 
     // Fetch data in parallel
-    const [otcheti, sklad, inventory, skladBufferi, events, personal] = await Promise.all([
+    const [otcheti, sklad, inventory, skladBufferi, events] = await Promise.all([
         fetchSupabase('otcheti', `Дата=gte.${startIso}&Дата=lte.${endIso}&order=Дата.desc,id.desc`),
         fetchSupabase('sklad', ''),
         fetchSupabase('inventory', ''),
         fetchSupabase('sklad_bufferi', ''),
-        fetchSupabase('factory_events', ''),
-        fetchSupabase('personal', '')
+        fetchSupabase('factory_events', '')
     ]);
 
     // 1. Calculate Production KPIs

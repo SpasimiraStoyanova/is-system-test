@@ -3941,6 +3941,8 @@ window.autoResolveAndonForTask = async function(taskData, val) {
 };
 
 window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
+    window._submittingReconcileIds = window._submittingReconcileIds || new Set();
+    if (window._submittingReconcileIds.has(reqId)) return;
     try {
         const { data, error } = await client
             .from('material_requests')
@@ -3950,6 +3952,11 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
 
         if (error || !data) {
             Swal.fire('Грешка', 'Сигналът вече е обработен или не е намерен.', 'info');
+            return;
+        }
+        if (String(data.status || '').trim() !== 'Чакаща') {
+            Swal.fire('Вече обработено', 'Този сигнал за доотчитане вече е обработен от колега.', 'info');
+            if (typeof checkTerminalAndonAlerts === 'function') checkTerminalAndonAlerts();
             return;
         }
 
@@ -4014,51 +4021,70 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
         });
 
         if (!formValues) return;
+        if (window._submittingReconcileIds.has(reqId)) return;
+        window._submittingReconcileIds.add(reqId);
 
         Swal.fire({ title: 'Запис на доотчитането...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-        const nowIso = new Date().toISOString();
-        const otchetInsert = {
-            "ID План": "ДООТЧИТАНЕ_ДЕФИЦИТ",
-            "ID Детайл": partName,
-            "Оператор": operatorName,
-            "Количество": formValues.qty,
-            "Операция": opName,
-            "Статус": "Отчетено",
-            "Дата": nowIso,
-            "Време Старт": nowIso
-        };
+        try {
+            const { data: stillPending, error: chkErr } = await client
+                .from('material_requests')
+                .select('id, status')
+                .eq('id', reqId)
+                .eq('status', 'Чакаща')
+                .maybeSingle();
+            if (chkErr) throw chkErr;
+            if (!stillPending) {
+                Swal.fire('Вече обработено', 'Докато въвеждахте, друг колега вече е приключил този сигнал.', 'info');
+                if (typeof checkTerminalAndonAlerts === 'function') checkTerminalAndonAlerts();
+                return;
+            }
 
-        const { error: insErr } = await client.from('otcheti').insert([otchetInsert]);
-        if (insErr) throw insErr;
+            const nowIso = new Date().toISOString();
+            const otchetInsert = {
+                "ID План": "ДООТЧИТАНЕ_ДЕФИЦИТ",
+                "ID Детайл": partName,
+                "Оператор": operatorName,
+                "Количество": formValues.qty,
+                "Операция": opName,
+                "Статус": "Отчетено",
+                "Дата": nowIso,
+                "Време Старт": nowIso
+            };
 
-        if (window._draftReconcileValues) {
-            delete window._draftReconcileValues[reqId];
+            const { error: insErr } = await client.from('otcheti').insert([otchetInsert]);
+            if (insErr) throw insErr;
+
+            if (window._draftReconcileValues) {
+                delete window._draftReconcileValues[reqId];
+            }
+
+            // Изпълняваме автоматичното прехвърляне или затваряне на заявката
+            const fakeTaskData = {
+                id: 'reconcile_' + reqId,
+                name: partName,
+                op: opName,
+                opNum: opNum,
+                machine: machine
+            };
+
+            if (typeof window.autoResolveAndonForTask === 'function') {
+                await window.autoResolveAndonForTask(fakeTaskData, formValues.qty);
+            }
+
+            await Swal.fire({
+                icon: 'success',
+                title: 'Успешно доотчитане!',
+                html: `Доотчетохте <b style="color:#16a34a; font-size:1.2em;">${escapeHtml(formValues.qty)} бр.</b> за ${escapeHtml(partName)} на ${opNum ? 'Оп. ' + escapeHtml(opNum) + ' ' : ''}(${escapeHtml(opName)}).`,
+                timer: 2000,
+                showConfirmButton: false
+            });
+
+            if (typeof checkTerminalAndonAlerts === 'function') checkTerminalAndonAlerts();
+            if (typeof loadTasks === 'function') loadTasks();
+        } finally {
+            window._submittingReconcileIds.delete(reqId);
         }
-
-        // Изпълняваме автоматичното прехвърляне или затваряне на заявката
-        const fakeTaskData = {
-            id: 'reconcile_' + reqId,
-            name: partName,
-            op: opName,
-            opNum: opNum,
-            machine: machine
-        };
-
-        if (typeof window.autoResolveAndonForTask === 'function') {
-            await window.autoResolveAndonForTask(fakeTaskData, formValues.qty);
-        }
-
-        await Swal.fire({
-            icon: 'success',
-            title: 'Успешно доотчитане!',
-            html: `Доотчетохте <b style="color:#16a34a; font-size:1.2em;">${escapeHtml(formValues.qty)} бр.</b> за ${escapeHtml(partName)} на ${opNum ? 'Оп. ' + escapeHtml(opNum) + ' ' : ''}(${escapeHtml(opName)}).`,
-            timer: 2000,
-            showConfirmButton: false
-        });
-
-        if (typeof checkTerminalAndonAlerts === 'function') checkTerminalAndonAlerts();
-        if (typeof loadTasks === 'function') loadTasks();
 
     } catch(err) {
         console.error('openDirectReconcileModal error:', err);

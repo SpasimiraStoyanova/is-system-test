@@ -1,3 +1,11 @@
+-- ⚠️ ОСТАРЯЛ СКРИПТ (DEPRECATED)
+-- По-новите и сигурни RLS политики за personal и заплатите са в setup_worker_pin_and_salary_security.sql и setup_critical_security_hardening.sql.
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Do not run enable_security_rls.sql — it would re-expose personal.password and salary_monthly_logs to anon.';
+END;
+$$;
+
 -- =========================================================================
 -- 🛡️ АКТИВИРАНЕ НА ROW LEVEL SECURITY (RLS) ЗА ЧУВСТВИТЕЛНИТЕ ТАБЛИЦИ
 -- =========================================================================

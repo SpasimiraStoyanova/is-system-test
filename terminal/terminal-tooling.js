@@ -666,6 +666,15 @@ window.openTerminalSignProtocolModal = async function(protocolId) {
 
         if (error) throw error;
         if (!proto) return;
+        if (String(proto.status || '').trim() !== 'Чака подпис') {
+            await Swal.fire({
+                icon: 'info',
+                title: 'Протоколът вече не чака подпис',
+                text: `Текущ статус: ${proto.status || 'Обработен'}.`
+            });
+            await checkPendingEquipmentProtocols();
+            return;
+        }
 
         let itemsRows = '';
         if (Array.isArray(proto.items)) {
@@ -776,16 +785,27 @@ window.openTerminalSignProtocolModal = async function(protocolId) {
 
         if (verified) {
             Swal.fire({ title: 'Записване на подписа...', didOpen: () => Swal.showLoading() });
-            const { error: updErr } = await client
+            const { data: signedRows, error: updErr } = await client
                 .from('equipment_protocols')
                 .update({
                     status: 'Приет',
                     signed_at: new Date().toISOString(),
                     signed_by_pin: true
                 })
-                .eq('id', protocolId);
+                .eq('id', protocolId)
+                .eq('status', 'Чака подпис')
+                .select('id');
 
             if (updErr) throw updErr;
+            if (!signedRows || signedRows.length === 0) {
+                await Swal.fire({
+                    icon: 'info',
+                    title: 'Статусът е променен',
+                    text: 'Протоколът вече е подписан или променен от администратор.'
+                });
+                await checkPendingEquipmentProtocols();
+                return;
+            }
 
             Swal.fire({
                 icon: 'success',

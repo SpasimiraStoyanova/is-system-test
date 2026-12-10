@@ -177,24 +177,27 @@ async function loadStaticData() {
         console.warn('Номенклатура/BOM/Склад: грешка при начално зареждане:', e);
     }
 }
-const staticDataPromise = loadStaticData();
+let staticDataPromise = null;
 
 window.addEventListener('DOMContentLoaded', () => {
-    try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const searchVal = urlParams.get('search');
-        if (searchVal) {
-            const inp = document.getElementById('searchInput');
-            if (inp) {
-                inp.value = searchVal;
-                setTimeout(() => {
-                    if (typeof startSearch === 'function') startSearch();
-                }, 400);
+    window.whenAdminSubpageReady(client, () => {
+        staticDataPromise = loadStaticData();
+        try {
+            const urlParams = new URLSearchParams(window.location.search);
+            const searchVal = urlParams.get('search');
+            if (searchVal) {
+                const inp = document.getElementById('searchInput');
+                if (inp) {
+                    inp.value = searchVal;
+                    setTimeout(() => {
+                        if (typeof startSearch === 'function') startSearch();
+                    }, 400);
+                }
             }
+        } catch(e) {
+            console.warn('URL search parse error:', e);
         }
-    } catch(e) {
-        console.warn('URL search parse error:', e);
-    }
+    });
 });
 
 async function fetchInBatches(table, select, col, values, chunkSize = 25) {
@@ -318,6 +321,10 @@ window.jumpToPart = function(partName) {
 };
 
 async function fetchDataForPeriod(rawInput, dateFrom, dateTo) {
+    if (typeof window.ensureAdminSubpageAuth === 'function') {
+        await window.ensureAdminSubpageAuth(client);
+    }
+    if (!staticDataPromise) staticDataPromise = loadStaticData();
     await staticDataPromise;
 
     let cleanInput = rawInput.trim();
@@ -1763,6 +1770,9 @@ async function renderVSM(dateKey) {
 }
 
 window.openRevisionModal = async function(opName, cBalance, currentStock, isLastOp = true) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     let targetId = globalAllData.targetId;
     let targetName = globalAllData.targetName;
     let baseQty = (currentStock !== null && currentStock !== undefined) ? currentStock : (cBalance || 0);

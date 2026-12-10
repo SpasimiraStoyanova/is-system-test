@@ -126,48 +126,50 @@ function getPendingAssignedQty(detailName, operationName, monthStr) {
     const normDetail = normalizeStr(detailName);
     const normOp = normalizeStr(operationName);
 
-    const monthOtcheti = (globalState.otcheti || []).filter(r => {
-        if (!r['Дата'] || r['Статус'] !== 'Отчетено') return false;
+    const reportedPoolByDayOp = {};
+    (globalState.otcheti || []).forEach(r => {
+        if (!r['Дата'] || r['Статус'] !== 'Отчетено') return;
         const d = getLocalReportDateStr(r['Дата']);
-        return d >= startOfMonth && d <= endOfMonth;
+        if (d < startOfMonth || d > endOfMonth) return;
+        if (normalizeStr(r['ID Детайл']) !== normDetail || normalizeStr(r['Операция']) !== normOp) return;
+        const opKey = `${d}___${String(r['Оператор'] || '').trim().toLowerCase()}`;
+        reportedPoolByDayOp[opKey] = (reportedPoolByDayOp[opKey] || 0) + (parseFloat(r['Количество']) || 0);
     });
 
     let pendingTotal = 0;
-    (globalState.quotas || []).forEach(q => {
-        if (q.detail_name === detailName && q.operation_name === operationName && q.detail_name !== 'OFF' &&
-            q.date >= startOfMonth && q.date <= endOfMonth) {
-            let reportedForQ = 0;
-            monthOtcheti.forEach(r => {
-                if (getLocalReportDateStr(r['Дата']) === q.date &&
-                    String(r['Оператор'] || '').trim().toLowerCase() === String(q.operator_name || '').trim().toLowerCase() &&
-                    normalizeStr(r['ID Детайл']) === normDetail &&
-                    normalizeStr(r['Операция']) === normOp) {
-                    reportedForQ += (parseFloat(r['Количество']) || 0);
-                }
-            });
-            pendingTotal += Math.max(0, (q.qty || 0) - reportedForQ);
-        }
+    const matchingQuotas = (globalState.quotas || [])
+        .filter(q => q.detail_name === detailName && q.operation_name === operationName && q.detail_name !== 'OFF' && q.date >= startOfMonth && q.date <= endOfMonth)
+        .sort((a, b) => a.date.localeCompare(b.date) || (Number(a.id) || 0) - (Number(b.id) || 0));
+
+    matchingQuotas.forEach(q => {
+        const opKey = `${q.date}___${String(q.operator_name || '').trim().toLowerCase()}`;
+        const pool = reportedPoolByDayOp[opKey] || 0;
+        const used = Math.min(q.qty || 0, pool);
+        reportedPoolByDayOp[opKey] = Math.max(0, pool - used);
+        pendingTotal += Math.max(0, (q.qty || 0) - used);
     });
     return pendingTotal;
 }
 
-window.onload = async function() {
-    globalState.currentWeekMonday = getMonday(new Date());
-    const monthPicker = document.getElementById('month-picker');
-    if (monthPicker) {
-        monthPicker.value = getMonthString();
-        monthPicker.addEventListener('change', () => {
-            let parts = monthPicker.value.split('-');
-            let y = parseInt(parts[0]);
-            let m = parseInt(parts[1]) - 1;
-            let firstDay = new Date(y, m, 1);
-            globalState.currentWeekMonday = getMonday(firstDay);
-            loadData();
-        });
-    }
-    await initialFetch();
-    await loadData();
-    setInterval(loadData, 20000); 
+window.onload = function() {
+    window.whenAdminSubpageReady(client, async () => {
+        globalState.currentWeekMonday = getMonday(new Date());
+        const monthPicker = document.getElementById('month-picker');
+        if (monthPicker) {
+            monthPicker.value = getMonthString();
+            monthPicker.addEventListener('change', () => {
+                let parts = monthPicker.value.split('-');
+                let y = parseInt(parts[0]);
+                let m = parseInt(parts[1]) - 1;
+                let firstDay = new Date(y, m, 1);
+                globalState.currentWeekMonday = getMonday(firstDay);
+                loadData();
+            });
+        }
+        await initialFetch();
+        await loadData();
+        setInterval(loadData, 20000);
+    });
 };
 
 let lastPlannerIsMobile = window.innerWidth <= 900;
@@ -1270,19 +1272,26 @@ async function toggleOperatorOffDay(dateStr, opName) {
     let existingOff = globalState.quotas.find(q => q.operator_name === opName && q.date === dateStr && q.detail_name === 'OFF');
     
     const loader = document.getElementById('loading');
-    loader.style.display = 'flex';
+    if (loader) loader.style.display = 'flex';
     
-    if (existingOff) {
-        await client.from('planner_bobini').delete().eq('id', existingOff.id);
-        globalState.quotas = globalState.quotas.filter(q => q.id !== existingOff.id);
-    } else {
-        const { data } = await client.from('planner_bobini').insert([{
-            date: dateStr, operator_name: opName, detail_name: 'OFF', operation_name: '-', qty: 0
-        }]).select();
-        if (data && data[0]) globalState.quotas.push(data[0]);
+    try {
+        if (existingOff) {
+            const { error: delErr } = await client.from('planner_bobini').delete().eq('id', existingOff.id);
+            if (delErr) throw delErr;
+            globalState.quotas = globalState.quotas.filter(q => q.id !== existingOff.id);
+        } else {
+            const { data, error: insErr } = await client.from('planner_bobini').insert([{
+                date: dateStr, operator_name: opName, detail_name: 'OFF', operation_name: '-', qty: 0
+            }]).select();
+            if (insErr) throw insErr;
+            if (data && data[0]) globalState.quotas.push(data[0]);
+        }
+        renderCalendarUI();
+    } catch (err) {
+        alert("Грешка при промяна на почивен ден: " + (err.message || err));
+    } finally {
+        if (loader) loader.style.display = 'none';
     }
-    renderCalendarUI();
-    loader.style.display = 'none';
 }
 
 async function cellClick(dateStr, opName) {
@@ -1567,7 +1576,8 @@ window.confirmQuickCellAssign = async function() {
         let existing = globalState.quotas.filter(q => q.operator_name === currentQcOp && q.date === currentQcDate && q.detail_name === detail && q.operation_name === op);
         if (existing.length > 0) {
             let ids = existing.map(e => e.id);
-            await client.from('planner_bobini').delete().in('id', ids);
+            const { error: delErr } = await client.from('planner_bobini').delete().in('id', ids);
+            if (delErr) throw delErr;
             globalState.quotas = globalState.quotas.filter(q => !ids.includes(q.id));
         }
 
@@ -2214,50 +2224,56 @@ async function reconcileScheduleSurplus() {
             let planQty = item.planQty || 0;
             let remainingNeeded = Math.max(0, planQty);
 
-            // Filter all quotas in this month for this detail (excluding OFF)
+            // Filter all quotas in this month for this detail (excluding OFF), sorted chronologically
             let itemQuotas = globalState.quotas.filter(q =>
                 q.date >= startOfMonth && q.date <= endOfMonth &&
                 q.detail_name === item.detailName &&
                 q.operation_name === item.operationName &&
                 q.detail_name !== 'OFF'
-            );
+            ).sort((a, b) => a.date.localeCompare(b.date) || (Number(a.id) || 0) - (Number(b.id) || 0));
 
-            // Find which quotas are pending (have 0 reported pieces so far)
-            let pendingQuotas = [];
-            itemQuotas.forEach(q => {
-                let reportedForQ = 0;
-                monthOtcheti.forEach(r => {
-                    let rDate = getLocalReportDateStr(r['Дата']);
-                    if (rDate === q.date &&
-                        String(r['Оператор'] || '').trim().toLowerCase() === String(q.operator_name || '').trim().toLowerCase() &&
-                        normalizeStr(r['ID Детайл']) === normalizeStr(q.detail_name) &&
-                        normalizeStr(r['Операция']) === normalizeStr(q.operation_name)) {
-                        reportedForQ += (parseFloat(r['Количество']) || 0);
-                    }
-                });
-
-                if (reportedForQ === 0) {
-                    pendingQuotas.push(q);
+            const reportedPoolByDayOp = {};
+            monthOtcheti.forEach(r => {
+                if (normalizeStr(r['ID Детайл']) === normalizeStr(item.detailName) &&
+                    normalizeStr(r['Операция']) === normalizeStr(item.operationName)) {
+                    const rDate = getLocalReportDateStr(r['Дата']);
+                    const opKey = `${rDate}___${String(r['Оператор'] || '').trim().toLowerCase()}`;
+                    reportedPoolByDayOp[opKey] = (reportedPoolByDayOp[opKey] || 0) + (parseFloat(r['Количество']) || 0);
                 }
             });
 
-            let sumPending = pendingQuotas.reduce((sum, q) => sum + (q.qty || 0), 0);
+            // Compute remaining unreported pending quantity per quota without double-counting same-day reports
+            let pendingQuotas = [];
+            itemQuotas.forEach(q => {
+                const opKey = `${q.date}___${String(q.operator_name || '').trim().toLowerCase()}`;
+                const pool = reportedPoolByDayOp[opKey] || 0;
+                const reportedForThisQ = Math.min(q.qty || 0, pool);
+                reportedPoolByDayOp[opKey] = Math.max(0, pool - reportedForThisQ);
+
+                const pendingQty = Math.max(0, (q.qty || 0) - reportedForThisQ);
+                if (pendingQty > 0) {
+                    pendingQuotas.push({ q, reportedForThisQ, pendingQty });
+                }
+            });
+
+            let sumPending = pendingQuotas.reduce((sum, entry) => sum + entry.pendingQty, 0);
             let excess = sumPending - remainingNeeded;
 
             if (excess > 0) {
                 // Sort pending quotas by date descending (tail/latest days first)
-                pendingQuotas.sort((a, b) => b.date.localeCompare(a.date));
+                pendingQuotas.sort((a, b) => b.q.date.localeCompare(a.q.date));
 
-                for (let q of pendingQuotas) {
+                for (let entry of pendingQuotas) {
                     if (excess <= 0) break;
+                    const q = entry.q;
+                    const trimQty = Math.min(entry.pendingQty, excess);
+                    const newQty = Math.max(entry.reportedForThisQ, (q.qty || 0) - trimQty);
+                    excess -= trimQty;
 
-                    if (q.qty <= excess) {
-                        excess -= q.qty;
+                    if (newQty <= 0) {
                         idsToDelete.push(q.id);
                         q._toDelete = true;
-                    } else {
-                        let newQty = q.qty - excess;
-                        excess = 0;
+                    } else if (newQty < q.qty) {
                         updates.push({ id: q.id, newQty: newQty });
                         q.qty = newQty;
                     }
@@ -2270,7 +2286,8 @@ async function reconcileScheduleSurplus() {
             const chunkSize = 100;
             for (let i = 0; i < idsToDelete.length; i += chunkSize) {
                 let chunk = idsToDelete.slice(i, i + chunkSize);
-                await client.from('planner_bobini').delete().in('id', chunk);
+                const { error: delErr } = await client.from('planner_bobini').delete().in('id', chunk);
+                if (delErr) throw delErr;
             }
             let delSet = new Set(idsToDelete);
             globalState.quotas = globalState.quotas.filter(q => !delSet.has(q.id));
@@ -2278,9 +2295,11 @@ async function reconcileScheduleSurplus() {
 
         // Update partially trimmed quotas in DB
         if (updates.length > 0) {
-            await Promise.all(updates.map(u =>
+            const updResults = await Promise.all(updates.map(u =>
                 client.from('planner_bobini').update({ qty: u.newQty }).eq('id', u.id)
             ));
+            const firstErr = updResults.find(r => r && r.error);
+            if (firstErr) throw firstErr.error;
         }
     } catch (err) {
         console.error("Грешка при динамично преизчисляване на графика:", err);
@@ -2388,13 +2407,15 @@ async function clearMonth() {
 async function generateTerminalTasks(client) {
   window.completedPlannerTargets = [];
   try {
-      const [plansData, reportsData, skladData, bufferData, invData] = await Promise.all([
-          fetchAllRows('plan', '*', q => q.in('Статус', ['Активен'])),
+      const [allPlansData, reportsData, skladData, bufferData, invData] = await Promise.all([
+          fetchAllRows('plan', '*', q => q.in('Статус', ['Активен', '📦 Опакован'])),
           fetchAllRows('otcheti', '*', q => q.order('Дата', {ascending: false})),
           fetchAllRows('sklad', '*'),
           fetchAllRows('sklad_bufferi', '*'),
           fetchAllRows('inventory', '*')
       ]);
+      const plansData = (allPlansData || []).filter(p => String(p['Статус'] || '').trim() === 'Активен');
+      const activeNonPackedPlanIds = new Set(plansData.map(p => String(p.id).trim()));
 
       let globalNomData = staticCache.nomData || [];
       let namesMap = {}; if (globalNomData) globalNomData.forEach(n => { let code = normalizeStr(n['ID Детайл']); namesMap[code] = n['Вътрешно име'] || ''; });
@@ -2459,7 +2480,8 @@ async function generateTerminalTasks(client) {
           planNames[groupKey] = monthYear ? monthYear : plan['Вътрешно име'];
           
           if (globalNomData) {
-              let translated = globalNomData.find(n => String(n['Вътрешно име']).trim() === rootItem);
+              const rootItemNorm = rootItem.toLowerCase();
+              let translated = globalNomData.find(n => String(n['Вътрешно име'] || '').trim().toLowerCase() === rootItemNorm);
               if (translated && translated['ID Детайл']) rootItem = String(translated['ID Детайл']).trim();
           }
           rootItem = rootItem.toLowerCase();
@@ -2481,6 +2503,41 @@ async function generateTerminalTasks(client) {
               }
               let key = code + '_' + op;
               physicalStock[key] = (physicalStock[key] || 0) + (parseFloat(r['Количество']) || 0);
+          });
+      }
+
+      // Приспадаме опакованите бройки на приключени/неактивни (📦 Опакован) планове от физическата наличност
+      if (reportsData) {
+          const allMonthYearToPlanIds = {};
+          (allPlansData || []).forEach(p => {
+              if (p['Месец'] && p['Година']) {
+                  const myKey = `${p['Месец']} ${p['Година']}`.trim().toLowerCase();
+                  if (!allMonthYearToPlanIds[myKey]) allMonthYearToPlanIds[myKey] = [];
+                  allMonthYearToPlanIds[myKey].push(String(p.id).trim());
+              }
+          });
+          reportsData.forEach(r => {
+              if (String(r['Статус'] || '').trim() !== 'Отчетено') return;
+              let op = normalizeStr(r['Операция']);
+              if (!op.startsWith('опаковане')) return;
+              let rawPId = String(r['ID План'] || '').trim();
+              let pParts = rawPId ? rawPId.split(',').map(s => s.trim()).filter(Boolean) : [];
+              if (rawPId && allMonthYearToPlanIds[rawPId.toLowerCase()]) {
+                  pParts = allMonthYearToPlanIds[rawPId.toLowerCase()];
+              }
+              let belongsToActiveNonPacked = pParts.some(pid => activeNonPackedPlanIds.has(pid));
+              if (!rawPId || !belongsToActiveNonPacked) {
+                  let code = normalizeStr(r['ID Детайл']);
+                  let qty = parseFloat(r['Количество']) || 0;
+                  if (code && qty > 0) {
+                      let routes = globalRoutesByDetail[code] || [];
+                      let lastOpName = (routes && routes.length > 0) ? normalizeStr(routes[routes.length - 1]['Име на операция']) : 'готов продукт';
+                      let stockKey = code + '_' + lastOpName;
+                      if (physicalStock[stockKey] !== undefined) {
+                          physicalStock[stockKey] = Math.max(0, physicalStock[stockKey] - qty);
+                      }
+                  }
+              }
           });
       }
 

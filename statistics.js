@@ -5,12 +5,21 @@ const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 google.charts.load('current', {'packages':['timeline']});
 google.charts.setOnLoadCallback(init);
 
+window.addEventListener('DOMContentLoaded', () => {
+    if (typeof window.ensureAdminSubpageAuth === 'function') {
+        window.ensureAdminSubpageAuth(client);
+    }
+});
+
 function getTodayString() {
     const today = new Date();
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 }
 
-function init() {
+async function init() {
+    if (typeof window.ensureAdminSubpageAuth === 'function') {
+        await window.ensureAdminSubpageAuth(client);
+    }
     document.getElementById('date-from').value = getTodayString();
     document.getElementById('date-to').value = getTodayString();
     fetchAndRenderData();
@@ -738,8 +747,16 @@ function renderTimeline(timelineData) {
     let uniqueOps = new Set(timelineData.map(d => d[0])).size;
     let chartHeight = Math.max(200, (uniqueOps * 60) + 80);
     
-    let minDate = new Date(Math.min(...timelineData.map(d => d[3].getTime())));
-    let maxDate = new Date(Math.max(...timelineData.map(d => d[4].getTime())));
+    let minTs = timelineData[0][3].getTime();
+    let maxTs = timelineData[0][4].getTime();
+    for (let i = 1; i < timelineData.length; i++) {
+        const sTs = timelineData[i][3].getTime();
+        const eTs = timelineData[i][4].getTime();
+        if (sTs < minTs) minTs = sTs;
+        if (eTs > maxTs) maxTs = eTs;
+    }
+    let minDate = new Date(minTs);
+    let maxDate = new Date(maxTs);
     
     let diffMs = maxDate - minDate;
     if (diffMs < 4 * 60 * 60 * 1000) {

@@ -955,7 +955,9 @@
           <li><strong>Сесия и роли (<code>#navAuthArea</code>):</strong> Показва името на влезлия администратор
             (<code>Активна защитена сесия</code>). Поддържа се и роля <strong><code>viewer</code> (👁️ Само
               преглед)</strong> чрез таблица <code>admin_roles</code> (скрипт <code>setup_admin_viewer_role.sql</code>):
-            потребител с роля <code>viewer</code> вижда всички табове, досиета, справки, заплати, монитори и одит лога,
+            потребител с роля <code>viewer</code> вижда всички табове, досиета, справки, заплати, монитори, одит лога
+            и петте специализирани админ екрана (<code>workplace-tasks.html</code>, <code>planner-bobini.html</code>,
+            <code>traceability.html</code>, <code>accounting.html</code>, <code>statistics.html</code>),
             но бутоните за добавяне, редакция, триене, качване на документи, одобряване и изпращане на команди са скрити
             и блокирани както в интерфейса, така и на ниво Supabase RLS (<code>INSERT/UPDATE/DELETE</code>).</li>
           <li><span class="ui-btn">🔑 Смени парола</span> — отваря прозорец за промяна на паролата на администратора
@@ -2564,6 +2566,15 @@
         </div>
 
         <h3 id="page-active">7.1. Активни екрани, достъпни от Админ панела</h3>
+        <div class="callout callout-info">
+          <span class="callout-title">🔐 Защитена админ сесия и режим Viewer</span>
+          Петте специализирани екрана по-долу (<code>workplace-tasks.html</code>, <code>planner-bobini.html</code>,
+          <code>traceability.html</code>, <code>accounting.html</code> и <code>statistics.html</code>) проверяват
+          административната сесия в Supabase Auth (<code>admin/admin-subpage-auth.js</code>). Когато сте влезли в
+          <code>admin.html</code> в същия браузър, те се отварят директно без повторно въвеждане на парола; ако
+          някой отвори адреса без активен вход, вижда форма за вход. Потребителите с роля <code>viewer</code> виждат
+          всички данни в тези екрани, но промените, изтриванията и ревизиите са блокирани (режим „Само преглед“).
+        </div>
 
         <details class="item-card" open>
           <summary>
@@ -2591,8 +2602,9 @@
                   <li>Статуси на задачите: <strong style="color:#16a34a;">Зелено</strong> (готова), <strong
                       style="color:#d97706;">Жълто/Кехлибар</strong> (чака заготовка), <strong
                       style="color:#64748b;">Сиво</strong> (завършена).</li>
-                  <li><strong>Действия по задача:</strong> Drag-and-drop пренареждане (запазва се директно без нужда от звезда), звезда за приоритет
-                    (<code>⭐ 1..3</code>), прехвърляне на друга машина (позволено между <code>EMCO (стар)</code>,
+                  <li><strong>Действия по задача:</strong> Drag-and-drop пренареждане (вкл. със запазване на точната
+                    позиция при прехвърляне на друга машина), звезда за приоритет
+                    (<code>⭐ 1..10</code>), прехвърляне на друга машина (позволено между <code>EMCO (стар)</code>,
                     <code>EMCO</code>, <code>HAAS ST 10</code> + бутон <span class="ui-btn">↩️ Върни</span>) —
                     приоритетите и прехвърлянията се записват за реалните месечни планове (вкл. при преглед на „Всички активни планове“), икона Чертеж, лилав бутон за
                     бърза Експресна ревизия и поле <code>Бележка към оператора...</code> (показва се на терминала).
@@ -2756,7 +2768,8 @@
                 <td>Специализиран терминал за опаковане с 3 таба: <strong>🟢 Опаковане</strong> (полева бройка +
                   <code>MAX</code>, <code>Кашон №</code>, бутони <span class="ui-btn green">✅ ОТЧЕТИ КАТО
                     ОПАКОВАНИ</span> / <span class="ui-btn blue">📦 ЗАПИШИ В КАШОН № ...</span>), <strong>📦 За
-                    кашони</strong> (<span class="ui-btn blue">📦 ПРИБЕРИ В КАШОНА</span>), <strong>📋 Кашони</strong>
+                    кашони</strong> (<span class="ui-btn blue">📦 ПРИБЕРИ В КАШОНА</span> — едва след прибиране в кашони
+                  целевите бройки маркират плана като <code>📦 Опакован</code>), <strong>📋 Кашони</strong>
                   (<span class="ui-btn">🖨️ Отвори Packing List</span>, <span class="ui-btn">🖨️ Принт</span>, <span
                     class="ui-btn">✏️ Промени №</span>, <span class="ui-btn orange">↩️ Разопаковай</span> — промяната на
                   номер и разопаковането засягат само активните <code>Отчетено</code> записи на съответния кашон, без да
@@ -2773,11 +2786,6 @@
                 <td>Стара QR страница само за чекиране (<code>?action=in</code> / <code>?action=out</code>; валидира имейла и личния ПИН / парола в <code>personal</code>) с бутони
                   <span class="ui-btn green">Потвърди ВЛИЗАНЕ</span> / <span class="ui-btn red">Потвърди ИЗЛИЗАНЕ</span>
                   и същата 200м GPS логика (днес поета от <code>terminal.html</code>).</td>
-              </tr>
-              <tr>
-                <td><code>report.html</code></td>
-                <td>Стара опростена форма за ръчен отчет към SQL изгледа <code>активни_задачи_за_отчитане</code> с бутон
-                  <span class="ui-btn">Изпрати отчет</span>.</td>
               </tr>
             </tbody>
           </table>

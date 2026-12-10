@@ -327,22 +327,30 @@ async function checkIdleWorkerReminder() {
             reminderToShow = created;
         } else if (insErr) {
             console.warn('task_reminders insert notice:', insErr.message);
-            // Ако уникалното ограничение все още съществува в базата данни, обновяваме днешния запис:
-            const { data: updated } = await client
+            // Ако уникалното ограничение все още съществува в базата данни, обновяваме само последния днешен запис:
+            const { data: existingRows } = await client
                 .from('task_reminders')
-                .update({
-                    status: 'SENT',
-                    sent_at: now.toISOString(),
-                    read_at: null,
-                    claimed_at: null,
-                    available_blue_tasks: unblockedBlueTasks.length,
-                    notes: insertPayload.notes
-                })
+                .select('id')
                 .eq('reminder_date', todayStr)
                 .eq('worker_email', cleanEmail)
-                .select()
-                .single();
-            reminderToShow = updated;
+                .order('sent_at', { ascending: false })
+                .limit(1);
+            if (existingRows && existingRows.length > 0) {
+                const { data: updated } = await client
+                    .from('task_reminders')
+                    .update({
+                        status: 'SENT',
+                        sent_at: now.toISOString(),
+                        read_at: null,
+                        claimed_at: null,
+                        available_blue_tasks: unblockedBlueTasks.length,
+                        notes: insertPayload.notes
+                    })
+                    .eq('id', existingRows[0].id)
+                    .select()
+                    .maybeSingle();
+                reminderToShow = updated;
+            }
         }
 
         if (reminderToShow) {

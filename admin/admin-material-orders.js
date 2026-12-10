@@ -649,7 +649,7 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
 
                 <div style="display: flex; gap: 12px;">
                     <div style="flex: 1;">
-                        <label style="font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">Количество (${unit}):</label>
+                        <label id="swalMatOrderQtyLabel" style="font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">Количество (${unit}):</label>
                         <input type="number" id="swalMatOrderQty" step="any" value="${defaultQty}" style="width: 100%; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 1.05em; font-weight: 800; color: #0284c7;">
                     </div>
                     <div style="flex: 1.3;">
@@ -689,11 +689,15 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
             </div>
         `,
         didOpen: () => {
+            const codeInput = document.getElementById('swalMatOrderCode');
+            const stockInfoEl = document.getElementById('swalMatStockInfo');
+            const qtyLabelEl = document.getElementById('swalMatOrderQtyLabel');
             const qtyInput = document.getElementById('swalMatOrderQty');
             const packInput = document.getElementById('swalMatOrderPack');
             const boxCalc = document.getElementById('swalMatBoxCalc');
             const suppInput = document.getElementById('swalMatOrderSupplier');
             const emailInput = document.getElementById('swalMatOrderEmail');
+            let qtyManuallyEdited = false;
 
             const updateCalc = () => {
                 const q = parseFloat(qtyInput?.value) || 0;
@@ -707,7 +711,61 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
                 }
             };
 
-            if (qtyInput) qtyInput.addEventListener('input', updateCalc);
+            const syncMaterialSelection = () => {
+                const typed = String(codeInput?.value || '').trim().toLowerCase();
+                if (!typed) return;
+                const skRow = (skladOptionsRows || []).find(r => String(r['ID Детайл'] || '').trim().toLowerCase() === typed);
+                if (!skRow) return;
+
+                const newStock = parseFloat(skRow['Остатък']) || 0;
+                const newMin = parseFloat(skRow['Минимално количество']) || 0;
+                const newUnit = String(skRow['Мерна единица'] || '').trim() || 'бр.';
+                const newPack = skRow['pack_size'] ? String(skRow['pack_size']).trim() : '';
+
+                unit = newUnit;
+                currentStock = newStock;
+                minStock = newMin;
+
+                if (stockInfoEl) {
+                    stockInfoEl.innerHTML = `
+                        <span>Текуща наличност: <b style="color: ${newStock <= newMin ? '#dc2626' : '#166534'};">${newStock} ${escapeMatHtml(newUnit)}</b></span>
+                        <span>Мин. буфер: <b>${newMin} ${escapeMatHtml(newUnit)}</b></span>
+                    `;
+                }
+                if (qtyLabelEl) {
+                    qtyLabelEl.textContent = `Количество (${newUnit}):`;
+                }
+                if (packInput && newPack) {
+                    packInput.value = newPack;
+                }
+                if (qtyInput && !qtyManuallyEdited) {
+                    if (newMin > newStock) {
+                        qtyInput.value = Math.max(1, newMin - newStock);
+                    } else {
+                        const np = parseFloat(newPack);
+                        if (!isNaN(np) && np > 0) qtyInput.value = np;
+                    }
+                }
+
+                const prevOrd = globalMaterialOrders.find(o => String(o['Материал'] || '').trim().toLowerCase() === typed);
+                if (prevOrd) {
+                    if (suppInput && !suppInput.value.trim() && prevOrd['Доставчик']) {
+                        suppInput.value = prevOrd['Доставчик'];
+                    }
+                    const supKey = String((suppInput && suppInput.value) || prevOrd['Доставчик'] || '').trim().toLowerCase();
+                    const storedMail = supKey ? (localStorage.getItem('material_supplier_email_' + supKey) || '') : '';
+                    if (emailInput && !emailInput.value.trim()) {
+                        emailInput.value = prevOrd['Имейл на доставчик'] || storedMail || '';
+                    }
+                }
+                updateCalc();
+            };
+
+            if (codeInput) {
+                codeInput.addEventListener('change', syncMaterialSelection);
+                codeInput.addEventListener('input', syncMaterialSelection);
+            }
+            if (qtyInput) qtyInput.addEventListener('input', () => { qtyManuallyEdited = true; updateCalc(); });
             if (packInput) packInput.addEventListener('input', updateCalc);
 
             // Автопопълване на имейл при смяна на доставчик

@@ -88,7 +88,7 @@ const hotNom = new AccountingGrid(document.getElementById('grid-nom'), {
 
 let searchNomDebounceTimer = null;
 
-window.searchNom = function(query) {
+window.searchNom = function (query) {
     clearTimeout(searchNomDebounceTimer);
     searchNomDebounceTimer = setTimeout(() => {
         executeSearchNom(query);
@@ -180,7 +180,7 @@ function executeSearchNom(query) {
         const end = searchInput.selectionEnd;
         searchInput.focus();
         if (start !== null && end !== null) {
-            try { searchInput.setSelectionRange(start, end); } catch (e) {}
+            try { searchInput.setSelectionRange(start, end); } catch (e) { }
         }
     }
 }
@@ -316,7 +316,7 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
     rowHeaders: false,
     colHeaders: true,
     nestedHeaders: [
-        ['#', 'Item No', 'Description', 'Qty', 'HTS Code', 'Unit cost', 'Amount', 'Aluminum<br>Content Value', 'Total<br>AL Value', 'Value of<br>the rest', 'Aluminum Content<br>weight percentage', {label: 'Country of Smelt & Cast of Aluminum Breakdown per Aluminum Type', colspan: 9}],
+        ['#', 'Item No', 'Description', 'Qty', 'HTS Code', 'Unit cost', 'Amount', 'Aluminum<br>Content Value', 'Total<br>AL Value', 'Value of<br>the rest', 'Aluminum Content<br>weight percentage', { label: 'Country of Smelt & Cast of Aluminum Breakdown per Aluminum Type', colspan: 9 }],
         ['', '', '', '', '', '', '', '', '', '', '', 'AL type 1', 'Weight', 'Price', 'AL type 2', 'Weight', 'Price', 'AL type 3', 'Weight', 'Price']
     ],
     minSpareRows: 0,
@@ -325,7 +325,7 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
     width: '100%',
     className: 'htCenter htMiddle',
     wordWrap: true,
-    afterChange: function(changes, source) {
+    afterChange: function (changes, source) {
         if (!changes || source === 'loadData' || source === 'calc') return;
         if (source === 'removeRow' || source === 'insertRow') {
             let total = hotInvoice.getData().reduce((sum, r) => sum + (parseFloat(r[6]) || 0), 0);
@@ -333,7 +333,7 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
             if (totalEl) totalEl.innerText = total.toFixed(2);
             const validRows = (hotInvoice.getSourceData() || []).filter(hasValidInvoiceRow);
             if (validRows.length === 0) {
-                try { localStorage.removeItem('acc_active_invoice_draft'); } catch (e) {}
+                try { localStorage.removeItem('acc_active_invoice_draft'); } catch (e) { }
             } else {
                 saveActiveInvoiceDraft();
             }
@@ -348,11 +348,11 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
                 let qty = parseFloat(rowData.qty) || 0;
                 let unitCost = parseFloat(rowData.unit_cost) || 0;
                 let alContent = parseFloat(rowData.al_content_value) || 0;
-                
+
                 let amount = qty * unitCost;
                 let totalAl = (alContent > 0) ? (qty * alContent) : null;
                 let valueRest = (totalAl !== null) ? (amount - totalAl) : null;
-                
+
                 setProps.push([row, 'amount', amount]);
                 setProps.push([row, 'total_al_value', totalAl]);
                 setProps.push([row, 'value_of_rest', valueRest]);
@@ -379,7 +379,7 @@ function saveActiveInvoiceDraft() {
     try {
         const rawData = hotInvoice.getSourceData();
         const validRows = (rawData || []).filter(hasValidInvoiceRow);
-        
+
         if (validRows.length === 0) {
             return;
         }
@@ -433,7 +433,7 @@ function restoreActiveInvoiceDraft() {
     }
 }
 
-window.clearActiveInvoiceDraft = function() {
+window.clearActiveInvoiceDraft = function () {
     Swal.fire({
         title: 'Изчистване на фактурата?',
         text: 'Искате ли да изчистите текущата генерирана фактура от екрана?',
@@ -470,7 +470,7 @@ async function loadData(tableName, hotInstance) {
         }
         hotInstance.loadData(data && data.length > 0 ? data : []);
         hotInstance.render();
-    } catch(e) {
+    } catch (e) {
         console.error("Load data error:", e);
     }
 }
@@ -485,6 +485,9 @@ async function insertRowsInChunks(tableName, rows, chunkSize = 500) {
 }
 
 async function saveData(tableName, hotInstance) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     try {
         // If saving hotNom while search is active, unhide all rows first so full nomenclature is saved
         let searchValToRestore = '';
@@ -509,7 +512,7 @@ async function saveData(tableName, hotInstance) {
         // Get all data, filter out empty rows
         let allData = hotInstance.getData();
         let colProps = hotInstance.getSettings().columns.map(c => c.data);
-        
+
         let validRows = allData.map(rowArray => {
             let obj = {};
             let hasData = false;
@@ -519,7 +522,7 @@ async function saveData(tableName, hotInstance) {
             });
             return hasData ? obj : null;
         }).filter(r => r !== null);
-        
+
         if (validRows.length === 0) {
             Swal.fire('Внимание', 'Няма въведени данни за запазване!', 'warning');
             return;
@@ -530,19 +533,20 @@ async function saveData(tableName, hotInstance) {
         try {
             backupRows = await fetchAllRows(() => client.from(tableName).select('*').order('id', { ascending: true }));
         } catch (bakErr) {
-            console.warn('Could not read backup before save:', bakErr);
+            throw new Error('Неуспешно създаване на резервно копие преди запис: ' + (bakErr.message || bakErr));
         }
 
         // Clear table and insert new
         let { error: delErr } = await client.from(tableName).delete().neq('id', 0);
         if (delErr) throw delErr;
-        
+
         let insErr = await insertRowsInChunks(tableName, validRows);
-        
+
         // If insert failed due to missing schema column (e.g. 'Процент на АЛ в детайл' not yet added to Supabase)
         if (insErr && insErr.message && insErr.message.includes("schema cache")) {
             console.warn("Schema cache error detected, retrying without unmapped columns:", insErr.message);
-            await client.from(tableName).delete().neq('id', 0);
+            const { error: retryDelErr } = await client.from(tableName).delete().neq('id', 0);
+            if (retryDelErr) throw retryDelErr;
             let fallbackRows = validRows.map(r => {
                 let copy = { ...r };
                 delete copy['Процент на АЛ в детайл'];
@@ -563,7 +567,10 @@ async function saveData(tableName, hotInstance) {
 
         if (insErr) {
             if (backupRows.length > 0) {
-                await client.from(tableName).delete().neq('id', 0);
+                const { error: restoreDelErr } = await client.from(tableName).delete().neq('id', 0);
+                if (restoreDelErr) {
+                    throw new Error(`${insErr.message} (Грешка при изчистване за възстановяване: ${restoreDelErr.message})`);
+                }
                 let restoreErr = await insertRowsInChunks(tableName, backupRows);
                 if (restoreErr) {
                     const backupWithoutIds = backupRows.map(({ id, created_at, ...rest }) => rest);
@@ -577,7 +584,7 @@ async function saveData(tableName, hotInstance) {
             }
             throw insErr;
         }
-        
+
         Swal.fire('Успех', 'Данните са запазени!', 'success');
         await loadData(tableName, hotInstance);
         if (searchValToRestore && typeof window.searchNom === 'function') {
@@ -588,44 +595,46 @@ async function saveData(tableName, hotInstance) {
     }
 }
 
-// Initial load
+// Initial load (gated behind active admin/viewer Supabase session)
 window.addEventListener('load', () => {
-    // Set today's date in calendar by default (local YYYY-MM-DD)
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    document.getElementById('invoice-date').value = today;
-    const parts = today.split('-');
-    document.getElementById('invoice-header-date').value = `${parts[2]}.${parts[1]}.${parts[0]}`;
+    window.whenAdminSubpageReady(client, () => {
+        // Set today's date in calendar by default (local YYYY-MM-DD)
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        document.getElementById('invoice-date').value = today;
+        const parts = today.split('-');
+        document.getElementById('invoice-header-date').value = `${parts[2]}.${parts[1]}.${parts[0]}`;
 
-    // Default month/year for the plan fetch
-    document.getElementById('plan-month').value = PLAN_MONTHS[new Date().getMonth()];
-    document.getElementById('plan-year').value = new Date().getFullYear();
+        // Default month/year for the plan fetch
+        document.getElementById('plan-month').value = PLAN_MONTHS[new Date().getMonth()];
+        document.getElementById('plan-year').value = new Date().getFullYear();
 
-    loadData('acc_nomenklatura', hotNom);
-    loadData('acc_data', hotData);
-    loadData('acc_plan', hotPlan);
-    loadData('acc_materials', hotMaterials);
+        loadData('acc_nomenklatura', hotNom);
+        loadData('acc_data', hotData);
+        loadData('acc_plan', hotPlan);
+        loadData('acc_materials', hotMaterials);
 
-    // Auto-save listeners on header fields
-    ['invoice-number', 'invoice-header-date', 'invoice-date', 'invoice-rate'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) {
-            el.addEventListener('input', () => saveActiveInvoiceDraft());
-            el.addEventListener('change', () => saveActiveInvoiceDraft());
+        // Auto-save listeners on header fields
+        ['invoice-number', 'invoice-header-date', 'invoice-date', 'invoice-rate'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.addEventListener('input', () => saveActiveInvoiceDraft());
+                el.addEventListener('change', () => saveActiveInvoiceDraft());
+            }
+        });
+
+        // Restore active generated invoice if previously generated
+        const hasDraft = restoreActiveInvoiceDraft();
+        if (!hasDraft) {
+            // Fetch rate for today only if there's no active draft
+            fetchExchangeRate(true);
+        }
+
+        // Preload archive
+        if (typeof loadInvoiceArchive === 'function') {
+            loadInvoiceArchive();
         }
     });
-
-    // Restore active generated invoice if previously generated
-    const hasDraft = restoreActiveInvoiceDraft();
-    if (!hasDraft) {
-        // Fetch rate for today only if there's no active draft
-        fetchExchangeRate(true);
-    }
-
-    // Preload archive
-    if (typeof loadInvoiceArchive === 'function') {
-        loadInvoiceArchive();
-    }
 });
 
 function generateInvoice() {
@@ -748,7 +757,7 @@ function generateInvoice() {
     planData.forEach(row => {
         let qty = parseNumber(row[0]) || 0;
         let itemNo = row[1] || '';
-        
+
         // 1. Resolve Nomenklatura row:
         // Try exact code/description, then try component columns (e.g. Заден капак 'Ф62,7 201А')
         let nomRow = getLookup(nomMap, itemNo) || getLookup(nomComponentMap, itemNo);
@@ -875,8 +884,8 @@ function generateInvoice() {
             'description': desc,
             'qty': qty,
             'hts_code': htsCode,
-            'unit_cost': unitCost, 
-            'amount': amount, 
+            'unit_cost': unitCost,
+            'amount': amount,
             'al_content_value': alContentValue, // Колона 8
             'total_al_value': totalAlValue, // Колона 9
             'value_of_rest': valueOfRest, // Колона 10
@@ -885,7 +894,7 @@ function generateInvoice() {
             'al_type_2': al_type_2, 'al_weight_2': al_weight_2, 'al_price_2': al_price_2,
             'al_type_3': al_type_3, 'al_weight_3': al_weight_3, 'al_price_3': al_price_3
         });
-        
+
         totalUSD += amount;
     });
 
@@ -946,7 +955,7 @@ async function fetchExchangeRate(isSilent = false) {
         } else {
             throw new Error('Няма данни за курса USD/EUR.');
         }
-    } catch(err) {
+    } catch (err) {
         console.error('Exchange rate error:', err);
         if (!isSilent) {
             Swal.fire('Внимание', 'Не успях да изтегля курса автоматично. Въведи го ръчно.', 'warning');
@@ -1000,7 +1009,7 @@ async function fetchMonthPlan() {
 async function fetchActivePlan() {
     try {
         const data = await fetchAllRows(() => client.from('plan').select('*').eq('Статус', 'Активен'));
-        
+
         if (!data || data.length === 0) {
             Swal.fire('Информация', 'Няма намерени активни планове в системата!', 'info');
             return;
@@ -1017,10 +1026,10 @@ async function fetchActivePlan() {
             'бр.': qty,
             'Номер': name
         }));
-        
+
         hotPlan.loadData(mappedData);
         Swal.fire('Успех', `Извлечени са ${mappedData.length} детайла от Активния План! Натисни "Запази промените", за да ги съхраниш.`, 'success');
-    } catch(err) {
+    } catch (err) {
         console.error(err);
         Swal.fire('Грешка при извличане', err.message, 'error');
     }
@@ -1030,46 +1039,46 @@ function printInvoice() {
     window.print();
 }
 
-window.exportToExcel = function() {
+window.exportToExcel = function () {
     let invoiceNo = document.getElementById('invoice-number') ? document.getElementById('invoice-number').value : '0000000511';
     let dateStr = document.getElementById('invoice-header-date').value || '';
     let rate = document.getElementById('invoice-rate').value || '';
     let invoiceDate = document.getElementById('invoice-date').value || '';
-    
+
     let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">';
     html += '<head><meta charset="utf-8"></head><body>';
     html += '<table style="font-family: Arial, sans-serif; font-size: 11pt; border-collapse: collapse;">';
-    
+
     // Header
     html += '<tr><td colspan="4" style="font-size: 18pt; font-weight: bold; text-align: left;">INVOICE</td></tr>';
     html += '<tr><td colspan="4" style="font-size: 14pt; font-weight: bold; text-align: left;">No.' + escapeAccHtml(invoiceNo) + '/' + escapeAccHtml(dateStr) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     html += '<tr><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Customer:</td><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Seller:</td></tr>';
     html += '<tr><td colspan="3">Advanced Micro Controls Incorporated</td><td colspan="3">AMCI AD</td></tr>';
     html += '<tr><td colspan="3">20 Gear Drive, Plymouth Industrial Park</td><td colspan="3">14 Lubata str.</td></tr>';
     html += '<tr><td colspan="3"></td><td colspan="3">Sofia 1407, Bulgaria</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     // Rate Table at top right
     html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
     html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(invoiceDate) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     // Table Headers
     let exportHeaders = [
-        '#', 'Item No', 'Description', 'Qty', 'HTS Code', 'Unit cost', 'Amount', 
-        'Aluminum Content Value', 'Total AL Value', 'Value of the rest', 'Aluminum Content weight percentage', 
+        '#', 'Item No', 'Description', 'Qty', 'HTS Code', 'Unit cost', 'Amount',
+        'Aluminum Content Value', 'Total AL Value', 'Value of the rest', 'Aluminum Content weight percentage',
         'AL type 1', 'Weight', 'Price', 'AL type 2', 'Weight', 'Price', 'AL type 3', 'Weight', 'Price'
     ];
     let colWidths = [40, 120, 350, 60, 110, 80, 90, 130, 100, 100, 130, 100, 70, 70, 100, 70, 70, 100, 70, 70];
-    
+
     html += '<tr>';
     exportHeaders.forEach((h, i) => {
         html += '<td style="background-color: #d9d9d9; font-weight: bold; border: 1px solid #000; text-align: center; vertical-align: middle; width: ' + colWidths[i] + 'px; padding: 5px;">' + escapeAccHtml(h) + '</td>';
     });
     html += '</tr>';
-    
+
     // Data
     let data = hotInvoice.getData();
     data.forEach((r, idx) => {
@@ -1095,20 +1104,20 @@ window.exportToExcel = function() {
         });
         html += '</tr>';
     });
-    
+
     // Total
     let total = document.getElementById('invoice-total').innerText;
     html += '<tr><td colspan="5"></td><td style="font-weight: bold; border: 1px solid #000; text-align: right; font-size: 14px; padding: 5px;">TOTAL USD</td><td style="font-weight: bold; border: 1px solid #000; text-align: center; font-size: 14px; padding: 5px;">$' + escapeAccHtml(total) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     // Footer
     let footers = ['Shipment: C.I.F New York', 'Country of origin: Bulgaria', 'Payment Details: Bank Transfer', 'United Bulgarian Bank', 'IBAN:BG29UBBS888100479603', 'Swift:UBBSBGSF'];
     footers.forEach(f => {
         html += '<tr><td colspan="5">' + escapeAccHtml(f) + '</td></tr>';
     });
-    
+
     html += '</table></body></html>';
-    
+
     let blob = new Blob([html], { type: 'application/vnd.ms-excel' });
     let url = URL.createObjectURL(blob);
     let a = document.createElement('a');
@@ -1124,11 +1133,11 @@ window.exportToExcel = function() {
 // ==========================================
 let archivedInvoicesList = [];
 
-window.saveInvoiceToArchive = async function() {
+window.saveInvoiceToArchive = async function () {
     if (!hotInvoice) return;
     const rawData = hotInvoice.getSourceData();
     const validRows = rawData.filter(r => r && (r.item_no || r.description) && (parseFloat(r.qty) > 0 || parseFloat(r.amount) > 0));
-    
+
     if (validRows.length === 0) {
         Swal.fire('Няма данни', 'Първо генерирайте INVOICE с данни, преди да запазите в архива.', 'warning');
         return;
@@ -1144,8 +1153,8 @@ window.saveInvoiceToArchive = async function() {
     const confirmRes = await Swal.fire({
         title: 'Запазване в архив',
         html: `Искате ли да архивирате фактура <b>№ ${escapeAccHtml(invNum)}</b> от <b>${escapeAccHtml(invDate)}</b>?<br>` +
-              `План: <b>${escapeAccHtml(planMonth)} ${escapeAccHtml(planYear)}</b><br>` +
-              `Обща сума: <b style="color: #16a34a; font-size: 1.15em;">$${totalUSD.toFixed(2)}</b> (${validRows.length} позиции)`,
+            `План: <b>${escapeAccHtml(planMonth)} ${escapeAccHtml(planYear)}</b><br>` +
+            `Обща сума: <b style="color: #16a34a; font-size: 1.15em;">$${totalUSD.toFixed(2)}</b> (${validRows.length} позиции)`,
         icon: 'question',
         showCancelButton: true,
         confirmButtonColor: '#0284c7',
@@ -1194,7 +1203,7 @@ window.saveInvoiceToArchive = async function() {
     }
 };
 
-window.loadInvoiceArchive = async function() {
+window.loadInvoiceArchive = async function () {
     const tbody = document.getElementById('archive-tbody');
     const badge = document.getElementById('archive-count-badge');
     if (!tbody) return;
@@ -1265,7 +1274,7 @@ function renderArchiveTable(list) {
     tbody.innerHTML = html;
 }
 
-window.filterArchiveTable = function() {
+window.filterArchiveTable = function () {
     const q = (document.getElementById('archive-search')?.value || '').trim().toLowerCase();
     if (!q) {
         renderArchiveTable(archivedInvoicesList);
@@ -1280,7 +1289,7 @@ window.filterArchiveTable = function() {
     renderArchiveTable(filtered);
 };
 
-window.restoreArchivedInvoice = function(id) {
+window.restoreArchivedInvoice = function (id) {
     const item = archivedInvoicesList.find(x => x.id === id);
     if (!item) return;
 
@@ -1327,7 +1336,7 @@ window.restoreArchivedInvoice = function(id) {
     });
 };
 
-window.downloadArchivedExcel = function(id) {
+window.downloadArchivedExcel = function (id) {
     const item = archivedInvoicesList.find(x => x.id === id);
     if (!item) return;
 
@@ -1339,42 +1348,42 @@ window.downloadArchivedExcel = function(id) {
     let html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">';
     html += '<head><meta charset="utf-8"></head><body>';
     html += '<table style="font-family: Arial, sans-serif; font-size: 11pt; border-collapse: collapse;">';
-    
+
     // Header
     html += '<tr><td colspan="4" style="font-size: 18pt; font-weight: bold; text-align: left;">INVOICE</td></tr>';
     html += '<tr><td colspan="4" style="font-size: 14pt; font-weight: bold; text-align: left;">No.' + escapeAccHtml(invoiceNo) + '/' + escapeAccHtml(dateStr) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     html += '<tr><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Customer:</td><td colspan="3" style="border-bottom: 1px solid #000; padding-bottom: 5px;">Seller:</td></tr>';
     html += '<tr><td colspan="3">Advanced Micro Controls Incorporated</td><td colspan="3">AMCI AD</td></tr>';
     html += '<tr><td colspan="3">20 Gear Drive, Plymouth Industrial Park</td><td colspan="3">14 Lubata str.</td></tr>';
     html += '<tr><td colspan="3"></td><td colspan="3">Sofia 1407, Bulgaria</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     // Rate Table at top right
     html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
     html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(dateStr) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     // Table Headers
     const exportHeaders = [
-        '#', 'Item No', 'Description', 'Qty', 'HTS Code', 'Unit cost', 'Amount', 
-        'Aluminum Content Value', 'Total AL Value', 'Value of the rest', 'Aluminum Content weight percentage', 
+        '#', 'Item No', 'Description', 'Qty', 'HTS Code', 'Unit cost', 'Amount',
+        'Aluminum Content Value', 'Total AL Value', 'Value of the rest', 'Aluminum Content weight percentage',
         'AL type 1', 'Weight', 'Price', 'AL type 2', 'Weight', 'Price', 'AL type 3', 'Weight', 'Price'
     ];
     const colWidths = [40, 120, 350, 60, 110, 80, 90, 130, 100, 100, 130, 100, 70, 70, 100, 70, 70, 100, 70, 70];
-    
+
     html += '<tr>';
     exportHeaders.forEach((h, i) => {
         html += '<td style="background-color: #d9d9d9; font-weight: bold; border: 1px solid #000; text-align: center; vertical-align: middle; width: ' + colWidths[i] + 'px; padding: 5px;">' + escapeAccHtml(h) + '</td>';
     });
     html += '</tr>';
-    
+
     // Data rows
     rows.forEach((r, idx) => {
         const bg = (idx % 2 === 0) ? '#ffffff' : '#f2f2f2';
         html += '<tr style="background-color: ' + bg + ';">';
-        
+
         const rowCells = [
             r.index || (idx + 1),
             r.item_no || '',
@@ -1403,20 +1412,20 @@ window.downloadArchivedExcel = function(id) {
         });
         html += '</tr>';
     });
-    
+
     // Total
     const total = (parseFloat(item.total_usd) || 0).toFixed(2);
     html += '<tr><td colspan="5"></td><td style="font-weight: bold; border: 1px solid #000; text-align: right; font-size: 14px; padding: 5px;">TOTAL USD</td><td style="font-weight: bold; border: 1px solid #000; text-align: center; font-size: 14px; padding: 5px;">$' + escapeAccHtml(total) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
-    
+
     // Footer
     const footers = ['Shipment: C.I.F New York', 'Country of origin: Bulgaria', 'Payment Details: Bank Transfer', 'United Bulgarian Bank', 'IBAN:BG29UBBS888100479603', 'Swift:UBBSBGSF'];
     footers.forEach(f => {
         html += '<tr><td colspan="5">' + escapeAccHtml(f) + '</td></tr>';
     });
-    
+
     html += '</table></body></html>';
-    
+
     const blob = new Blob([html], { type: 'application/vnd.ms-excel' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1426,7 +1435,10 @@ window.downloadArchivedExcel = function(id) {
     URL.revokeObjectURL(url);
 };
 
-window.deleteArchivedInvoice = async function(id) {
+window.deleteArchivedInvoice = async function (id) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
     const item = archivedInvoicesList.find(x => x.id === id);
     const num = item ? item.invoice_number : id;
 

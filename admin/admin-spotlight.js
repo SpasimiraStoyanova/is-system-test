@@ -2,7 +2,7 @@
 // 🔍 IS-SYSTEMS УНИВЕРСАЛНО ТЪРСЕНЕ & ЕДИННО ДОСИЕ НА ДЕТАЙЛ (SPOTLIGHT)
 // ==============================================================================
 
-(function() {
+(function () {
     let spotlightCache = {
         nomenclature: [],
         inventory: [],
@@ -24,14 +24,24 @@
     }
 
     async function fetchAllSpotlightRows(tableName, extraFilter = null) {
+        if (typeof window.fetchAllAdminRows === 'function') {
+            const { data, error } = await window.fetchAllAdminRows(tableName, '*', extraFilter);
+            if (error) throw error;
+            return data || [];
+        }
         let allRows = [];
         let start = 0;
         const step = 1000;
+        const useOrder = (tableName === 'sklad') ? 'ID Детайл' : (tableName === 'sklad_bufferi' ? null : 'id');
         while (true) {
-            let query = client.from(tableName).select('*').range(start, start + step - 1);
+            let query = client.from(tableName).select('*');
             if (typeof extraFilter === 'function') {
                 query = extraFilter(query);
             }
+            if (useOrder) {
+                query = query.order(useOrder, { ascending: true });
+            }
+            query = query.range(start, start + step - 1);
             const { data, error } = await query;
             if (error) throw error;
             if (data && data.length > 0) allRows.push(...data);
@@ -41,13 +51,13 @@
         return allRows;
     }
 
-    window.invalidateSpotlightCache = function() {
+    window.invalidateSpotlightCache = function () {
         spotlightCache.isLoaded = false;
         spotlightCache.loadedAt = 0;
     };
 
     // Глобално следене за клавиш Ctrl+K / Cmd+K
-    document.addEventListener('keydown', function(e) {
+    document.addEventListener('keydown', function (e) {
         if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
             e.preventDefault();
             openSpotlightModal();
@@ -68,7 +78,7 @@
         return backdrop;
     }
 
-    window.openSpotlightModal = async function(initialQuery = '') {
+    window.openSpotlightModal = async function (initialQuery = '') {
         const backdrop = ensureSpotlightBackdrop();
         backdrop.style.display = 'flex';
         const input = document.getElementById('spotlightSearchInput');
@@ -92,7 +102,7 @@
         }
     };
 
-    window.closeSpotlightModal = function() {
+    window.closeSpotlightModal = function () {
         const backdrop = document.getElementById('spotlightModalBackdrop');
         if (backdrop) backdrop.style.display = 'none';
         currentSelectedDetail = null;
@@ -181,7 +191,7 @@
         }
     }
 
-    window.showSpotlightState = function(state, populateIfEmpty = false) {
+    window.showSpotlightState = function (state, populateIfEmpty = false) {
         const resultsEl = document.getElementById('spotlightResultsContainer');
         const dossierEl = document.getElementById('spotlightDossierContainer');
         if (state === 'search') {
@@ -234,7 +244,7 @@
         `;
 
         popularCodes.slice(0, 10).forEach(item => {
-            const nomMatch = spotlightCache.nomenclature.find(n => 
+            const nomMatch = spotlightCache.nomenclature.find(n =>
                 String(n['ID Детайл']).trim().toLowerCase() === item.code.toLowerCase() ||
                 String(n['Вътрешно име']).trim().toLowerCase() === item.code.toLowerCase()
             );
@@ -374,7 +384,7 @@
     // ==============================================================================
     // 🗂️ КАРТОТЕКА / ЕДИННО ДОСИЕ НА ДЕТАЙЛА
     // ==============================================================================
-    window.openSpotlightPartDossier = async function(partCode) {
+    window.openSpotlightPartDossier = async function (partCode) {
         if (!partCode) return;
         const backdrop = ensureSpotlightBackdrop();
         backdrop.style.display = 'flex';
@@ -392,218 +402,218 @@
         `;
 
         try {
-        await ensureSpotlightCache();
+            await ensureSpotlightCache();
 
-        const cleanCode = String(partCode).trim();
-        const lowerCode = normSpotStr(cleanCode);
+            const cleanCode = String(partCode).trim();
+            const lowerCode = normSpotStr(cleanCode);
 
-        // 1. Номенклатура
-        const nom = spotlightCache.nomenclature.find(n => 
-            normSpotStr(n['ID Детайл']) === lowerCode || 
-            normSpotStr(n['Вътрешно име']) === lowerCode
-        ) || {};
+            // 1. Номенклатура
+            const nom = spotlightCache.nomenclature.find(n =>
+                normSpotStr(n['ID Детайл']) === lowerCode ||
+                normSpotStr(n['Вътрешно име']) === lowerCode
+            ) || {};
 
-        const formalCode = String(nom['ID Детайл'] || cleanCode).trim();
-        const formalLower = normSpotStr(formalCode);
-        const displayName = String(nom['Вътрешно име'] || formalCode).trim();
-        const drawingUrl = nom['Линк към чертеж'] || '';
-        const sopUrl = nom['Линк към СОП'] || '';
+            const formalCode = String(nom['ID Детайл'] || cleanCode).trim();
+            const formalLower = normSpotStr(formalCode);
+            const displayName = String(nom['Вътрешно име'] || formalCode).trim();
+            const drawingUrl = nom['Линк към чертеж'] || '';
+            const sopUrl = nom['Линк към СОП'] || '';
 
-        const targetKeys = new Set([lowerCode, formalLower].filter(Boolean));
+            const targetKeys = new Set([lowerCode, formalLower].filter(Boolean));
 
-        // 2. Склад Готов Продукт & WIP (Междинни операции)
-        let gpQty = 0;
-        let wipOps = [];
-        let spotInvRows = [];
-        (spotlightCache.inventory || []).forEach(r => {
-            if (targetKeys.has(normSpotStr(r['ID Детайл']))) {
-                spotInvRows.push(r);
-                let op = String(r['Операция'] || '').trim();
-                let q = parseFloat(r['Количество']) || 0;
-                if (normSpotStr(op) === 'готов продукт') {
-                    gpQty += q;
-                } else {
-                    wipOps.push({ op: op, qty: q });
+            // 2. Склад Готов Продукт & WIP (Междинни операции)
+            let gpQty = 0;
+            let wipOps = [];
+            let spotInvRows = [];
+            (spotlightCache.inventory || []).forEach(r => {
+                if (targetKeys.has(normSpotStr(r['ID Детайл']))) {
+                    spotInvRows.push(r);
+                    let op = String(r['Операция'] || '').trim();
+                    let q = parseFloat(r['Количество']) || 0;
+                    if (normSpotStr(op) === 'готов продукт') {
+                        gpQty += q;
+                    } else {
+                        wipOps.push({ op: op, qty: q });
+                    }
                 }
-            }
-        });
-
-        // 3. Склад Материали (Суровина)
-        let rawMaterial = spotlightCache.sklad.find(s => targetKeys.has(normSpotStr(s['ID Детайл'])));
-        let rawStock = rawMaterial ? (parseFloat(rawMaterial['Остатък']) || 0) : null;
-        let rawUnit = rawMaterial ? (rawMaterial['Мерна единица'] || 'бр.') : '';
-
-        // Индексиране на Номенклатура и BOM за рекурсивно проследяване нагоре/надолу
-        const nomResolveMap = {};
-        const nomInternalMap = {};
-        (spotlightCache.nomenclature || []).forEach(n => {
-            const idD = String(n['ID Детайл'] || '').trim();
-            const intN = String(n['Вътрешно име'] || '').trim();
-            if (idD) {
-                nomResolveMap[idD.toLowerCase()] = idD;
-                if (intN) nomInternalMap[idD.toLowerCase()] = intN;
-            }
-            if (intN && idD) nomResolveMap[intN.toLowerCase()] = idD;
-        });
-
-        // Индекс на BOM деца (bom + ID Родител от Номенклатура)
-        const bomChildrenMap = {};
-        const bomEdgeSeen = new Set();
-        (spotlightCache.bom || []).forEach(b => {
-            const pCode = String(b['ID Родител'] || '').trim();
-            const cCode = String(b['ID Компонент'] || '').trim();
-            if (!pCode || !cCode) return;
-            const pKey = pCode.toLowerCase();
-            const edgeKey = pKey + '___' + cCode.toLowerCase();
-            if (!bomChildrenMap[pKey]) bomChildrenMap[pKey] = [];
-            bomChildrenMap[pKey].push({
-                parent: pCode,
-                component: cCode,
-                qty: parseFloat(String(b['Количество'] || '1').replace(',', '.')) || 1
             });
-            bomEdgeSeen.add(edgeKey);
-        });
-        (spotlightCache.nomenclature || []).forEach(n => {
-            const cCode = String(n['ID Детайл'] || '').trim();
-            const pCode = String(n['ID Родител'] || '').trim();
-            if (!pCode || !cCode) return;
-            const cKey = cCode.toLowerCase();
-            const edgeKey = cKey + '___' + pCode.toLowerCase();
-            if (!bomEdgeSeen.has(edgeKey)) {
-                if (!bomChildrenMap[cKey]) bomChildrenMap[cKey] = [];
-                bomChildrenMap[cKey].push({
-                    parent: cCode,
-                    component: pCode,
-                    qty: parseFloat(String(n['Разходна норма'] || '1').replace(',', '.')) || 1
+
+            // 3. Склад Материали (Суровина)
+            let rawMaterial = spotlightCache.sklad.find(s => targetKeys.has(normSpotStr(s['ID Детайл'])));
+            let rawStock = rawMaterial ? (parseFloat(rawMaterial['Остатък']) || 0) : null;
+            let rawUnit = rawMaterial ? (rawMaterial['Мерна единица'] || 'бр.') : '';
+
+            // Индексиране на Номенклатура и BOM за рекурсивно проследяване нагоре/надолу
+            const nomResolveMap = {};
+            const nomInternalMap = {};
+            (spotlightCache.nomenclature || []).forEach(n => {
+                const idD = String(n['ID Детайл'] || '').trim();
+                const intN = String(n['Вътрешно име'] || '').trim();
+                if (idD) {
+                    nomResolveMap[idD.toLowerCase()] = idD;
+                    if (intN) nomInternalMap[idD.toLowerCase()] = intN;
+                }
+                if (intN && idD) nomResolveMap[intN.toLowerCase()] = idD;
+            });
+
+            // Индекс на BOM деца (bom + ID Родител от Номенклатура)
+            const bomChildrenMap = {};
+            const bomEdgeSeen = new Set();
+            (spotlightCache.bom || []).forEach(b => {
+                const pCode = String(b['ID Родител'] || '').trim();
+                const cCode = String(b['ID Компонент'] || '').trim();
+                if (!pCode || !cCode) return;
+                const pKey = pCode.toLowerCase();
+                const edgeKey = pKey + '___' + cCode.toLowerCase();
+                if (!bomChildrenMap[pKey]) bomChildrenMap[pKey] = [];
+                bomChildrenMap[pKey].push({
+                    parent: pCode,
+                    component: cCode,
+                    qty: parseFloat(String(b['Количество'] || '1').replace(',', '.')) || 1
                 });
                 bomEdgeSeen.add(edgeKey);
-            }
-        });
-
-        // 4. Активен Месечен План (директно + чрез родители/прародители по BOM)
-        const activeOnlyPlans = (spotlightCache.plans || []).filter(p => String(p['Статус'] || '').trim() === 'Активен');
-        let activePlans = activeOnlyPlans.filter(p => {
-            const pRaw = String(p['ID Детайл'] || p['Вътрешно име'] || '').trim().toLowerCase();
-            const resolved = (nomResolveMap[pRaw] || pRaw).toLowerCase();
-            return targetKeys.has(pRaw) || targetKeys.has(resolved);
-        });
-        const directPlanQty = activePlans.reduce((acc, curr) => acc + (parseFloat(curr['Целево количество']) || 0), 0);
-
-        const planDemandMap = {}; // planRootLower + '___' + monthYear -> entry
-        const walkBomForTarget = (nodeCode, multQty, pathArr, visited) => {
-            const nodeKey = nodeCode.toLowerCase();
-            if (visited.has(nodeKey)) return [];
-            const nextVisited = new Set(visited);
-            nextVisited.add(nodeKey);
-
-            let hits = [];
-            const children = bomChildrenMap[nodeKey] || [];
-            children.forEach(ch => {
-                const cKey = ch.component.toLowerCase();
-                const reqHere = multQty * ch.qty;
-                if (targetKeys.has(cKey)) {
-                    hits.push({ qty: reqHere, path: [...pathArr] });
-                } else {
-                    const subHits = walkBomForTarget(ch.component, reqHere, [...pathArr, ch.component], nextVisited);
-                    if (subHits.length > 0) hits = hits.concat(subHits);
+            });
+            (spotlightCache.nomenclature || []).forEach(n => {
+                const cCode = String(n['ID Детайл'] || '').trim();
+                const pCode = String(n['ID Родител'] || '').trim();
+                if (!pCode || !cCode) return;
+                const cKey = cCode.toLowerCase();
+                const edgeKey = cKey + '___' + pCode.toLowerCase();
+                if (!bomEdgeSeen.has(edgeKey)) {
+                    if (!bomChildrenMap[cKey]) bomChildrenMap[cKey] = [];
+                    bomChildrenMap[cKey].push({
+                        parent: cCode,
+                        component: pCode,
+                        qty: parseFloat(String(n['Разходна норма'] || '1').replace(',', '.')) || 1
+                    });
+                    bomEdgeSeen.add(edgeKey);
                 }
             });
-            return hits;
-        };
 
-        activeOnlyPlans.forEach(p => {
-            const pRaw = String(p['ID Детайл'] || p['Вътрешно име'] || '').trim();
-            if (!pRaw) return;
-            const rootCode = nomResolveMap[pRaw.toLowerCase()] || pRaw;
-            const rootQty = parseFloat(p['Целево количество']) || 0;
-            if (rootQty <= 0) return;
+            // 4. Активен Месечен План (директно + чрез родители/прародители по BOM)
+            const activeOnlyPlans = (spotlightCache.plans || []).filter(p => String(p['Статус'] || '').trim() === 'Активен');
+            let activePlans = activeOnlyPlans.filter(p => {
+                const pRaw = String(p['ID Детайл'] || p['Вътрешно име'] || '').trim().toLowerCase();
+                const resolved = (nomResolveMap[pRaw] || pRaw).toLowerCase();
+                return targetKeys.has(pRaw) || targetKeys.has(resolved);
+            });
+            const directPlanQty = activePlans.reduce((acc, curr) => acc + (parseFloat(curr['Целево количество']) || 0), 0);
 
-            const hits = walkBomForTarget(rootCode, rootQty, [rootCode], new Set());
-            if (hits.length > 0) {
-                const monthYear = ((p['Месец'] || '') + ' ' + (p['Година'] || '')).trim();
-                const mapKey = rootCode.toLowerCase() + '___' + monthYear;
-                if (!planDemandMap[mapKey]) {
-                    planDemandMap[mapKey] = {
-                        planCode: rootCode,
-                        internalName: nomInternalMap[rootCode.toLowerCase()] || (String(p['Вътрешно име'] || '').trim() !== rootCode ? String(p['Вътрешно име'] || '').trim() : ''),
-                        monthYear: monthYear,
-                        planQty: 0,
-                        neededQty: 0,
-                        paths: []
-                    };
-                }
-                planDemandMap[mapKey].planQty += rootQty;
-                hits.forEach(h => {
-                    planDemandMap[mapKey].neededQty = Math.round((planDemandMap[mapKey].neededQty + h.qty) * 10000) / 10000;
-                    const pathStr = h.path.join(' ➔ ');
-                    if (pathStr && !planDemandMap[mapKey].paths.includes(pathStr)) {
-                        planDemandMap[mapKey].paths.push(pathStr);
+            const planDemandMap = {}; // planRootLower + '___' + monthYear -> entry
+            const walkBomForTarget = (nodeCode, multQty, pathArr, visited) => {
+                const nodeKey = nodeCode.toLowerCase();
+                if (visited.has(nodeKey)) return [];
+                const nextVisited = new Set(visited);
+                nextVisited.add(nodeKey);
+
+                let hits = [];
+                const children = bomChildrenMap[nodeKey] || [];
+                children.forEach(ch => {
+                    const cKey = ch.component.toLowerCase();
+                    const reqHere = multQty * ch.qty;
+                    if (targetKeys.has(cKey)) {
+                        hits.push({ qty: reqHere, path: [...pathArr] });
+                    } else {
+                        const subHits = walkBomForTarget(ch.component, reqHere, [...pathArr, ch.component], nextVisited);
+                        if (subHits.length > 0) hits = hits.concat(subHits);
                     }
                 });
-            }
-        });
+                return hits;
+            };
 
-        const planDemandEntries = Object.values(planDemandMap);
-        const bomPlanQty = Math.round(planDemandEntries.reduce((acc, e) => acc + e.neededQty, 0) * 10000) / 10000;
-        const activePlanParentSet = new Set(planDemandEntries.map(e => e.planCode.toLowerCase()));
+            activeOnlyPlans.forEach(p => {
+                const pRaw = String(p['ID Детайл'] || p['Вътрешно име'] || '').trim();
+                if (!pRaw) return;
+                const rootCode = nomResolveMap[pRaw.toLowerCase()] || pRaw;
+                const rootQty = parseFloat(p['Целево количество']) || 0;
+                if (rootQty <= 0) return;
 
-        // Директни BOM родители ("Къде се влага")
-        let bomParents = [];
-        const seenParentKeys = new Set();
-        Object.values(bomChildrenMap).forEach(list => {
-            list.forEach(edge => {
-                if (targetKeys.has(edge.component.toLowerCase())) {
-                    const pk = edge.parent.toLowerCase();
-                    if (!seenParentKeys.has(pk) && !targetKeys.has(pk)) {
-                        seenParentKeys.add(pk);
-                        bomParents.push({ parent: edge.parent, qty: edge.qty });
+                const hits = walkBomForTarget(rootCode, rootQty, [rootCode], new Set());
+                if (hits.length > 0) {
+                    const monthYear = ((p['Месец'] || '') + ' ' + (p['Година'] || '')).trim();
+                    const mapKey = rootCode.toLowerCase() + '___' + monthYear;
+                    if (!planDemandMap[mapKey]) {
+                        planDemandMap[mapKey] = {
+                            planCode: rootCode,
+                            internalName: nomInternalMap[rootCode.toLowerCase()] || (String(p['Вътрешно име'] || '').trim() !== rootCode ? String(p['Вътрешно име'] || '').trim() : ''),
+                            monthYear: monthYear,
+                            planQty: 0,
+                            neededQty: 0,
+                            paths: []
+                        };
                     }
+                    planDemandMap[mapKey].planQty += rootQty;
+                    hits.forEach(h => {
+                        planDemandMap[mapKey].neededQty = Math.round((planDemandMap[mapKey].neededQty + h.qty) * 10000) / 10000;
+                        const pathStr = h.path.join(' ➔ ');
+                        if (pathStr && !planDemandMap[mapKey].paths.includes(pathStr)) {
+                            planDemandMap[mapKey].paths.push(pathStr);
+                        }
+                    });
                 }
             });
-        });
 
-        // 5. Маршрутни карти
-        let routeOps = (spotlightCache.routes || []).filter(r => 
-            targetKeys.has(String(r['Код на детайла'] || '').trim().toLowerCase())
-        ).sort((a,b) => (parseInt(a['№ Операция'])||0) - (parseInt(b['№ Операция'])||0));
+            const planDemandEntries = Object.values(planDemandMap);
+            const bomPlanQty = Math.round(planDemandEntries.reduce((acc, e) => acc + e.neededQty, 0) * 10000) / 10000;
+            const activePlanParentSet = new Set(planDemandEntries.map(e => e.planCode.toLowerCase()));
 
-        // 6. БОМ състав (Компоненти)
-        let bomChildren = (spotlightCache.bom || []).filter(b => 
-            targetKeys.has(String(b['ID Родител'] || '').trim().toLowerCase())
-        );
+            // Директни BOM родители ("Къде се влага")
+            let bomParents = [];
+            const seenParentKeys = new Set();
+            Object.values(bomChildrenMap).forEach(list => {
+                list.forEach(edge => {
+                    if (targetKeys.has(edge.component.toLowerCase())) {
+                        const pk = edge.parent.toLowerCase();
+                        if (!seenParentKeys.has(pk) && !targetKeys.has(pk)) {
+                            seenParentKeys.add(pk);
+                            bomParents.push({ parent: edge.parent, qty: edge.qty });
+                        }
+                    }
+                });
+            });
 
-        // 7. Заложени буфери по операции (на живо от sklad_bufferi)
-        const bufLookupCodes = Array.from(new Set([formalCode, cleanCode].filter(Boolean)));
-        let spotBufRows = [];
-        if (bufLookupCodes.length > 0) {
-            const bufResults = await Promise.all(
-                bufLookupCodes.map(c => client.from('sklad_bufferi').select('*').ilike('ID Детайл', c))
+            // 5. Маршрутни карти
+            let routeOps = (spotlightCache.routes || []).filter(r =>
+                targetKeys.has(String(r['Код на детайла'] || '').trim().toLowerCase())
+            ).sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
+
+            // 6. БОМ състав (Компоненти)
+            let bomChildren = (spotlightCache.bom || []).filter(b =>
+                targetKeys.has(String(b['ID Родител'] || '').trim().toLowerCase())
             );
-            const seenBufKey = new Set();
-            bufResults.forEach(res => {
-                ((res && res.data) || []).forEach(b => {
-                    const k = `${String(b['ID Детайл'] || '').trim().toLowerCase()}___${String(b['Операция'] || '').trim().toLowerCase()}`;
-                    if (!seenBufKey.has(k)) {
-                        seenBufKey.add(k);
-                        spotBufRows.push(b);
-                    }
+
+            // 7. Заложени буфери по операции (на живо от sklad_bufferi)
+            const bufLookupCodes = Array.from(new Set([formalCode, cleanCode].filter(Boolean)));
+            let spotBufRows = [];
+            if (bufLookupCodes.length > 0) {
+                const bufResults = await Promise.all(
+                    bufLookupCodes.map(c => client.from('sklad_bufferi').select('*').ilike('ID Детайл', c))
+                );
+                const seenBufKey = new Set();
+                bufResults.forEach(res => {
+                    ((res && res.data) || []).forEach(b => {
+                        const k = `${String(b['ID Детайл'] || '').trim().toLowerCase()}___${String(b['Операция'] || '').trim().toLowerCase()}`;
+                        if (!seenBufKey.has(k)) {
+                            seenBufKey.add(k);
+                            spotBufRows.push(b);
+                        }
+                    });
                 });
-            });
-        }
-        const spotBufferHtml = (typeof window.buildPartBufferSectionHtml === 'function' && (spotBufRows.some(b => (parseFloat(b['Буфер']) || 0) > 0) || routeOps.length > 0 || spotInvRows.length > 0))
-            ? window.buildPartBufferSectionHtml(spotBufRows, routeOps, spotInvRows)
-            : '';
+            }
+            const spotBufferHtml = (typeof window.buildPartBufferSectionHtml === 'function' && (spotBufRows.some(b => (parseFloat(b['Буфер']) || 0) > 0) || routeOps.length > 0 || spotInvRows.length > 0))
+                ? window.buildPartBufferSectionHtml(spotBufRows, routeOps, spotInvRows)
+                : '';
 
-        let planCardQty = directPlanQty > 0 ? (bomPlanQty > 0 ? `${directPlanQty} + ${bomPlanQty}` : directPlanQty) : bomPlanQty;
-        let planCardSub = directPlanQty > 0
-            ? `${activePlans[0]['Месец']} ${activePlans[0]['Година']}` + (bomPlanQty > 0 ? ` (+ по БОМ в ${planDemandEntries.length} изд.)` : '')
-            : (bomPlanQty > 0 ? `Чрез ${planDemandEntries.length} ${planDemandEntries.length === 1 ? 'изделие' : 'изделия'} в плана` : 'Няма активен');
+            let planCardQty = directPlanQty > 0 ? (bomPlanQty > 0 ? `${directPlanQty} + ${bomPlanQty}` : directPlanQty) : bomPlanQty;
+            let planCardSub = directPlanQty > 0
+                ? `${activePlans[0]['Месец']} ${activePlans[0]['Година']}` + (bomPlanQty > 0 ? ` (+ по БОМ в ${planDemandEntries.length} изд.)` : '')
+                : (bomPlanQty > 0 ? `Чрез ${planDemandEntries.length} ${planDemandEntries.length === 1 ? 'изделие' : 'изделия'} в плана` : 'Няма активен');
 
-        const safeDrawingHref = safeHttpUrl(drawingUrl);
-        const safeSopHref = safeHttpUrl(sopUrl);
+            const safeDrawingHref = safeHttpUrl(drawingUrl);
+            const safeSopHref = safeHttpUrl(sopUrl);
 
-        // Построяване на HTML интерфейса на досието
-        let html = `
+            // Построяване на HTML интерфейса на досието
+            let html = `
             <div>
                 <!-- Top Header: Back button + Title -->
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #f1f5f9; padding-bottom:12px; margin-bottom:14px;">
@@ -705,16 +715,16 @@
                         </div>
                         <div style="padding:10px; display:flex; flex-wrap:wrap; gap:8px;">
                             ${bomParents.map(p => {
-                                const inActivePlan = activePlanParentSet.has(p.parent.toLowerCase());
-                                const borderCol = inActivePlan ? '#a855f7' : '#cbd5e1';
-                                const bgCol = inActivePlan ? '#faf5ff' : '#f8fafc';
-                                return `
+                const inActivePlan = activePlanParentSet.has(p.parent.toLowerCase());
+                const borderCol = inActivePlan ? '#a855f7' : '#cbd5e1';
+                const bgCol = inActivePlan ? '#faf5ff' : '#f8fafc';
+                return `
                                 <div onclick="openSpotlightPartDossier(decodeURIComponent('${encodeUriArg(p.parent)}'))"
                                      style="background:${bgCol}; border:1px solid ${borderCol}; border-radius:6px; padding:6px 10px; font-size:0.82em; cursor:pointer;"
                                      onmouseover="this.style.borderColor='#4338ca'; this.style.background='#eef2ff';" onmouseout="this.style.borderColor='${borderCol}'; this.style.background='${bgCol}';">
                                     ${inActivePlan ? '📅 ' : ''}<b style="color:#4338ca;">${escapeHtml(p.parent)}</b> <span style="color:#64748b;">(×${p.qty})</span>
                                 </div>`;
-                            }).join('')}
+            }).join('')}
                         </div>
                     </div>
                 ` : ''}
@@ -795,7 +805,7 @@
             </div>
         `;
 
-        container.innerHTML = html;
+            container.innerHTML = html;
         } catch (err) {
             console.error('openSpotlightPartDossier error:', err);
             container.innerHTML = `
@@ -808,7 +818,7 @@
         }
     };
 
-    window.spotlightNavigateToTab = function(tabKey, filterQuery) {
+    window.spotlightNavigateToTab = function (tabKey, filterQuery) {
         closeSpotlightModal();
         if (typeof switchTab === 'function') {
             switchTab(tabKey);
