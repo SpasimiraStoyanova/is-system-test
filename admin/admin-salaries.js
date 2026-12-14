@@ -1269,6 +1269,20 @@ function renderSalariesLayout() {
     container.innerHTML = html;
 }
 
+function ensureSalaryWriteAccess() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return false;
+    }
+    if (typeof window.isFinanceUnlocked === 'function' && !window.isFinanceUnlocked()) {
+        if (typeof window.promptUnlockFinancePin === 'function') {
+            window.promptUnlockFinancePin('Промяна в модул Заплати и Бонуси');
+        }
+        return false;
+    }
+    return true;
+}
+
 window.changeSalaryPeriod = function (monthIdx, year) {
     currentSalaryMonthIndex = parseInt(monthIdx, 10);
     currentSalaryYear = parseInt(year, 10);
@@ -1276,6 +1290,7 @@ window.changeSalaryPeriod = function (monthIdx, year) {
 };
 
 window.setMonthWorkingDaysOverride = function (val) {
+    if (!ensureSalaryWriteAccess()) return;
     const num = parseFloat(val);
     salaryMonthMeta.manualBaseDaysOverride = (!isNaN(num) && num > 0) ? num : null;
     if (salaryMonthMeta.manualBaseDaysOverride) {
@@ -1288,12 +1303,14 @@ window.setMonthWorkingDaysOverride = function (val) {
 };
 
 window.updateWorkerBaseBonus = function (idx, val) {
+    if (!ensureSalaryWriteAccess()) return;
     if (!salaryCalculations[idx]) return;
     salaryCalculations[idx].baseBonus = Math.max(0, parseFloat(val) || 0);
     recomputeWorkerCalculations(idx);
 };
 
 window.updateWorkerWorkedDays = function (idx, val) {
+    if (!ensureSalaryWriteAccess()) return;
     if (!salaryCalculations[idx]) return;
     if (val === '' || isNaN(parseFloat(val))) {
         salaryCalculations[idx].manualWorkedDays = null;
@@ -1549,6 +1566,7 @@ window.showDisciplineModal = function (idx) {
 };
 
 window.toggleDiscLateExcused = function (workerIdx, lateIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const l = salaryCalculations[workerIdx]?.lates?.[lateIdx];
     if (!l) return;
     l.isExcused = !l.isExcused;
@@ -1558,6 +1576,7 @@ window.toggleDiscLateExcused = function (workerIdx, lateIdx) {
 };
 
 window.toggleDiscLocationExcused = function (workerIdx, locIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const v = salaryCalculations[workerIdx]?.locationViolations?.[locIdx];
     if (!v) return;
     v.isExcused = !v.isExcused;
@@ -1567,6 +1586,7 @@ window.toggleDiscLocationExcused = function (workerIdx, locIdx) {
 };
 
 window.toggleDiscMissingExcused = function (workerIdx, missIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const m = salaryCalculations[workerIdx]?.missingReports?.[missIdx];
     if (!m) return;
     m.isExcused = !m.isExcused;
@@ -1576,6 +1596,7 @@ window.toggleDiscMissingExcused = function (workerIdx, missIdx) {
 };
 
 window.toggleOtchetScrapFault = function (workerIdx, scrapIdx, isFault) {
+    if (!ensureSalaryWriteAccess()) return;
     const s = salaryCalculations[workerIdx]?.otchetiScraps?.[scrapIdx];
     if (!s) return;
     s.isOperatorFault = Boolean(isFault);
@@ -1584,6 +1605,7 @@ window.toggleOtchetScrapFault = function (workerIdx, scrapIdx, isFault) {
 };
 
 window.toggle3sViolationExcused = function (workerIdx, vIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const v = salaryCalculations[workerIdx]?.audit3sViolations?.[vIdx];
     if (!v) return;
     v.isExcused = !v.isExcused;
@@ -1593,6 +1615,7 @@ window.toggle3sViolationExcused = function (workerIdx, vIdx) {
 };
 
 window.addManualDisciplineEvent = function (workerIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     const type = document.getElementById('discNewType')?.value || 'wrong';
@@ -1607,6 +1630,7 @@ window.addManualDisciplineEvent = function (workerIdx) {
 };
 
 window.removeManualDisciplineEvent = function (workerIdx, kind, evIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     if (kind === 'wrong') calc.wrongReports.splice(evIdx, 1);
@@ -1700,6 +1724,7 @@ window.show3sDetailsModal = function (idx) {
 };
 
 window.toggle3sIndExcused = function (workerIdx, auditIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     const a = calc?.workerIndAudits?.[auditIdx];
     if (!a) return;
@@ -1714,6 +1739,7 @@ window.toggle3sIndExcused = function (workerIdx, auditIdx) {
 };
 
 window.setManual3sPoints = function (workerIdx, field, val) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     const parsed = (val === '' || isNaN(parseFloat(val))) ? null : Math.max(0, parseFloat(val));
@@ -1849,6 +1875,7 @@ window.presetReward = function (type, amt) {
 };
 
 window.toggleWorkerPerfectMonth = function (workerIdx, checked) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     calc.perfectMonthOverride = Boolean(checked);
@@ -1857,6 +1884,7 @@ window.toggleWorkerPerfectMonth = function (workerIdx, checked) {
 };
 
 window.addWorkerReward = function (workerIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     const type = (document.getElementById('rewTypeInp')?.value || 'Поощрение').trim();
@@ -1885,6 +1913,7 @@ window.addWorkerReward = function (workerIdx) {
 };
 
 window.removeWorkerReward = function (workerIdx, rIdx) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[workerIdx];
     if (!calc) return;
     calc.rewards.splice(rIdx, 1);
@@ -1893,6 +1922,7 @@ window.removeWorkerReward = function (workerIdx, rIdx) {
 };
 
 window.updateWorkerManualAdjFromModal = function (workerIdx, val) {
+    if (!ensureSalaryWriteAccess()) return;
     if (!salaryCalculations[workerIdx]) return;
     salaryCalculations[workerIdx].manualAdjustment = parseFloat(val) || 0;
     recomputeWorkerCalculations(workerIdx);
@@ -1900,6 +1930,7 @@ window.updateWorkerManualAdjFromModal = function (workerIdx, val) {
 };
 
 window.updateWorkerNotesFromModal = function (workerIdx, val) {
+    if (!ensureSalaryWriteAccess()) return;
     if (!salaryCalculations[workerIdx]) return;
     salaryCalculations[workerIdx].manualNotes = String(val || '');
 };
@@ -2110,6 +2141,7 @@ window.exportSalariesToExcel = function () {
 };
 
 window.publishMonthlySalariesToTerminals = async function () {
+    if (!ensureSalaryWriteAccess()) return;
     if (!salaryCalculations || salaryCalculations.length === 0) return;
     const monthName = MONTH_NAMES_BG[currentSalaryMonthIndex];
     const confirm = await Swal.fire({
@@ -2125,6 +2157,7 @@ window.publishMonthlySalariesToTerminals = async function () {
 };
 
 window.unpublishMonthlySalaries = async function () {
+    if (!ensureSalaryWriteAccess()) return;
     const monthName = MONTH_NAMES_BG[currentSalaryMonthIndex];
     const confirm = await Swal.fire({
         title: `Връщане в чернова за ${monthName}?`,
@@ -2185,6 +2218,7 @@ window.openPositionLevelMatrixModal = function () {
 };
 
 window.openWorkerPositionLevelModal = function (idx) {
+    if (!ensureSalaryWriteAccess()) return;
     const calc = salaryCalculations[idx];
     if (!calc) return;
 
@@ -2299,9 +2333,7 @@ window.openWorkerPositionLevelModal = function (idx) {
 };
 
 window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова') {
-    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
-        return window.showViewerReadOnlyAlert();
-    }
+    if (!ensureSalaryWriteAccess()) return;
     if (!salaryCalculations || salaryCalculations.length === 0) return;
 
     const monthName = MONTH_NAMES_BG[currentSalaryMonthIndex];

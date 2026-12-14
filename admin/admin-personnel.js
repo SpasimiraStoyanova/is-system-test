@@ -286,14 +286,28 @@ async function openWorkerFolder(email) {
     }
     const isViewer = (typeof isViewerMode === 'function' && isViewerMode());
     const pwInput = document.getElementById('workerPasswordInput');
+    const pwStatus = document.getElementById('workerPasswordStatus');
+    const savePwBtn = document.getElementById('saveWorkerPasswordBtn');
+    const clearPwBtn = document.getElementById('clearWorkerPasswordBtn');
     if (pwInput) {
         if (pwInput.dataset.origPlaceholder === undefined) {
             pwInput.dataset.origPlaceholder = pwInput.placeholder || '';
         }
+        pwInput.type = 'password';
         pwInput.value = '';
-        pwInput.placeholder = isViewer ? '🔒 Скрито в режим преглед' : pwInput.dataset.origPlaceholder;
+        pwInput.placeholder = isViewer ? '🔒 Скрито в режим преглед' : 'Проверка...';
         pwInput.readOnly = isViewer;
         pwInput.disabled = isViewer;
+    }
+    if (savePwBtn) savePwBtn.disabled = isViewer;
+    if (clearPwBtn) {
+        clearPwBtn.disabled = isViewer;
+        clearPwBtn.style.display = isViewer ? 'none' : '';
+    }
+    if (pwStatus) {
+        pwStatus.textContent = isViewer ? '🔒 Режим преглед' : '⏳ Проверка...';
+        pwStatus.style.background = '#e2e8f0';
+        pwStatus.style.color = '#475569';
     }
     document.getElementById('folderModalBackdrop').style.display = 'flex';
     switchFolderTab('att');
@@ -307,6 +321,7 @@ async function openWorkerFolder(email) {
 async function loadWorkerPassword(email) {
     if (typeof isViewerMode === 'function' && isViewerMode()) return;
     const pwInput = document.getElementById('workerPasswordInput');
+    const pwStatus = document.getElementById('workerPasswordStatus');
     if (!pwInput) return;
     const normalizedEmail = (email || '').toLowerCase().trim();
     if (!normalizedEmail) return;
@@ -314,9 +329,21 @@ async function loadWorkerPassword(email) {
         const { data, error } = await fetchAllPersonnelRows('personal', 'id, Имейл, password');
         if (error) throw error;
         const match = (data || []).find(r => (r['Имейл'] || '').toLowerCase().trim() === normalizedEmail);
-        pwInput.value = (match && match.password) ? match.password : '';
+        const hasPin = Boolean(match && String(match.password || '').trim());
+        pwInput.value = '';
+        pwInput.placeholder = hasPin ? 'Въведете нов ПИН за смяна...' : 'Въведете ПИН (напр. 1234)...';
+        if (pwStatus) {
+            pwStatus.textContent = hasPin ? '🔒 Зададен ПИН (криптиран)' : '⚠️ Няма зададен ПИН';
+            pwStatus.style.background = hasPin ? '#dcfce7' : '#fef3c7';
+            pwStatus.style.color = hasPin ? '#166534' : '#92400e';
+        }
     } catch (e) {
-        console.warn('Could not load worker password:', e);
+        console.warn('Could not load worker password status:', e);
+        if (pwStatus) {
+            pwStatus.textContent = '⚠️ Грешка при проверка';
+            pwStatus.style.background = '#fee2e2';
+            pwStatus.style.color = '#b91c1c';
+        }
     }
 }
 
@@ -327,6 +354,10 @@ async function saveWorkerPassword() {
     const pwInput = document.getElementById('workerPasswordInput');
     const newPassword = pwInput ? pwInput.value.trim() : '';
     if (!currentFolderEmail) return;
+    if (!newPassword) {
+        Swal.fire('Въведете ПИН', 'Въведете нов ПИН код, за да го зададете/смените. За премахване на ПИН използвайте бутона „🗑️ Премахни“.', 'info');
+        return;
+    }
     const normalizedEmail = currentFolderEmail.toLowerCase().trim();
 
     Swal.fire({ title: 'Запазване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
@@ -345,22 +376,75 @@ async function saveWorkerPassword() {
 
         const { error } = await client
             .from('personal')
-            .update({ password: newPassword || null })
+            .update({ password: newPassword })
             .in('id', matchedIds);
         if (error) throw error;
-        if (newPassword) {
-            await unlockWorkerPinAccess(true);
-        }
+        await unlockWorkerPinAccess(true);
+        if (pwInput) pwInput.value = '';
+        await loadWorkerPassword(currentFolderEmail);
         Swal.fire({
             icon: 'success',
             title: 'Успешно запазено!',
-            text: newPassword ? `Индивидуалната парола за ${currentFolderEmail} е обновена.` : `Паролата за ${currentFolderEmail} е премахната.`,
-            timer: 1600,
+            text: `Индивидуалната парола за ${currentFolderEmail} е криптирана и обновена.`,
+            timer: 1700,
             showConfirmButton: false
         });
     } catch (err) {
         console.error('saveWorkerPassword error:', err);
         Swal.fire('Грешка', err.message || 'Неуспешно обновяване на паролата.', 'error');
+    }
+}
+
+async function clearWorkerPassword() {
+    if (typeof isViewerMode === 'function' && isViewerMode()) {
+        return typeof showViewerReadOnlyAlert === 'function' ? showViewerReadOnlyAlert() : false;
+    }
+    if (!currentFolderEmail) return;
+    const confirm = await Swal.fire({
+        title: 'Премахване на ПИН кода?',
+        text: `Сигурни ли сте, че искате да премахнете ПИН защитата за ${currentFolderEmail}?`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#dc2626',
+        confirmButtonText: '🗑️ Премахни',
+        cancelButtonText: 'Отказ'
+    });
+    if (!confirm.isConfirmed) return;
+
+    const normalizedEmail = currentFolderEmail.toLowerCase().trim();
+    Swal.fire({ title: 'Премахване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+        const { data: rows, error: findErr } = await fetchAllPersonnelRows('personal', 'id, Имейл');
+        if (findErr) throw findErr;
+
+        const matchedIds = (rows || [])
+            .filter(r => (r['Имейл'] || '').toLowerCase().trim() === normalizedEmail)
+            .map(r => r.id)
+            .filter(id => id !== null && id !== undefined);
+
+        if (matchedIds.length === 0) {
+            throw new Error(`Не е намерен запис за служител ${currentFolderEmail} в таблица personal.`);
+        }
+
+        const { error } = await client
+            .from('personal')
+            .update({ password: null })
+            .in('id', matchedIds);
+        if (error) throw error;
+
+        const pwInput = document.getElementById('workerPasswordInput');
+        if (pwInput) pwInput.value = '';
+        await loadWorkerPassword(currentFolderEmail);
+        Swal.fire({
+            icon: 'success',
+            title: 'Премахнато!',
+            text: `Паролата за ${currentFolderEmail} е премахната.`,
+            timer: 1600,
+            showConfirmButton: false
+        });
+    } catch (err) {
+        console.error('clearWorkerPassword error:', err);
+        Swal.fire('Грешка', err.message || 'Неуспешно премахване на паролата.', 'error');
     }
 }
 

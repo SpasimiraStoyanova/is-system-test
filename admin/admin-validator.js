@@ -48,19 +48,19 @@ async function fetchAllValidatorRows(tableName, selectCols = '*', extraFilter = 
     return all;
 }
 
-window.openPlanValidatorModal = async function() {
+window.openPlanValidatorModal = async function () {
     const backdrop = document.getElementById('planValidatorModalBackdrop');
     if (!backdrop) return;
     backdrop.style.display = 'flex';
-    
+
     // Populate month and year select boxes based on plans
     await initValidatorSelectors();
-    
+
     // Run validation immediately for selected month/year
     await runPlanValidation();
 };
 
-window.closePlanValidatorModal = function() {
+window.closePlanValidatorModal = function () {
     const backdrop = document.getElementById('planValidatorModalBackdrop');
     if (backdrop) backdrop.style.display = 'none';
 };
@@ -69,23 +69,23 @@ async function initValidatorSelectors() {
     const monthSel = document.getElementById('validatorMonthSelect');
     const yearSel = document.getElementById('validatorYearSelect');
     if (!monthSel || !yearSel) return;
-    
+
     const months = ['Януари', 'Февруари', 'Март', 'Април', 'Май', 'Юни', 'Юли', 'Август', 'Септември', 'Октомври', 'Ноември', 'Декември'];
     const currentMonthIndex = new Date().getMonth();
     const currentYear = new Date().getFullYear();
-    
+
     try {
         const plans = await fetchAllValidatorRows('plan', 'Месец, Година');
         let foundMonths = new Set();
         let foundYears = new Set();
-        
+
         if (plans && plans.length > 0) {
             plans.forEach(p => {
                 if (p['Месец']) foundMonths.add(p['Месец']);
                 if (p['Година']) foundYears.add(p['Година']);
             });
         }
-        
+
         monthSel.innerHTML = '';
         months.forEach(m => {
             const opt = document.createElement('option');
@@ -94,9 +94,9 @@ async function initValidatorSelectors() {
             if (m === months[currentMonthIndex]) opt.selected = true;
             monthSel.appendChild(opt);
         });
-        
+
         yearSel.innerHTML = '';
-        const yearsToUse = foundYears.size > 0 ? Array.from(foundYears).sort((a,b) => b-a) : [currentYear, currentYear - 1];
+        const yearsToUse = foundYears.size > 0 ? Array.from(foundYears).sort((a, b) => b - a) : [currentYear, currentYear - 1];
         yearsToUse.forEach(y => {
             const opt = document.createElement('option');
             opt.value = y;
@@ -104,21 +104,21 @@ async function initValidatorSelectors() {
             if (parseInt(y) === currentYear) opt.selected = true;
             yearSel.appendChild(opt);
         });
-    } catch(e) {
+    } catch (e) {
         console.error("Error initializing validator selectors:", e);
     }
 }
 
-window.runPlanValidation = async function() {
+window.runPlanValidation = async function () {
     const monthSel = document.getElementById('validatorMonthSelect');
     const yearSel = document.getElementById('validatorYearSelect');
     const content = document.getElementById('validatorContent');
     const statusText = document.getElementById('validatorStatusText');
-    
+
     if (!monthSel || !yearSel || !content) return;
     const selectedMonth = monthSel.value;
     const selectedYear = yearSel.value;
-    
+
     content.innerHTML = `
         <div style="text-align: center; padding: 50px 20px;">
             <div style="font-size: 2.2em; animation: spin 1s linear infinite; display: inline-block;">⚙️</div>
@@ -179,7 +179,7 @@ window.runPlanValidation = async function() {
             marshrutiMap[code].push(r);
         });
         Object.keys(marshrutiMap).forEach(k => {
-            marshrutiMap[k].sort((a,b) => (parseInt(a['№ Операция'])||0) - (parseInt(b['№ Операция'])||0));
+            marshrutiMap[k].sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
         });
 
         // Group BOM by normalized parent code/name
@@ -289,6 +289,30 @@ window.runPlanValidation = async function() {
             invMap[itemCode] = (invMap[itemCode] || 0) + freeQty;
         });
 
+        // Virtual remaining shopfloor buffer pool across all plan rows in the month
+        const remainingInv = {};
+        Object.keys(invMap).forEach(k => { remainingInv[k] = invMap[k]; });
+
+        function resolveInvKey(rawCode) {
+            const upper = String(rawCode || '').trim().toUpperCase();
+            if (!upper) return '';
+            if (remainingInv[upper] !== undefined) return upper;
+            const nomEntry = nomMap[upper];
+            const nomAlias = (nomEntry && nomEntry['ID Детайл']) ? String(nomEntry['ID Детайл']).trim().toUpperCase() : '';
+            if (nomAlias && remainingInv[nomAlias] !== undefined) return nomAlias;
+            return upper;
+        }
+
+        function consumeShopBuffer(rawCode, neededQty) {
+            const key = resolveInvKey(rawCode);
+            const avail = (key && remainingInv[key] !== undefined) ? remainingInv[key] : 0;
+            const used = Math.min(Math.max(0, avail), Math.max(0, neededQty));
+            if (key && remainingInv[key] !== undefined) {
+                remainingInv[key] = Math.max(0, avail - used);
+            }
+            return { avail, used, netNeeded: Math.max(0, neededQty - used) };
+        }
+
         // Helper to find routes
         function findRoutesFor(code, name) {
             const upperC = (code || '').trim().toUpperCase();
@@ -391,8 +415,9 @@ window.runPlanValidation = async function() {
                     const isTrackedInSklad = !!skladEntry;
                     const isMatNom = isRawMaterialNom(compCode);
 
-                    const shopBuffer = invMap[compUpper] !== undefined ? invMap[compUpper] : 
-                                      (nomMap[compUpper] && invMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] !== undefined ? invMap[String(nomMap[compUpper]['ID Детайл']).toUpperCase()] : 0);
+                    const bufInfo = consumeShopBuffer(compCode, needed);
+                    const shopBuffer = bufInfo.avail;
+                    const netSubNeeded = bufInfo.netNeeded;
 
                     // Child detail manufactured in-house vs warehouse material
                     const isChildPart = hasRoutes || hasSubBom || (!isTrackedInSklad && !isMatNom);
@@ -405,11 +430,18 @@ window.runPlanValidation = async function() {
                                 title: `Съставен детайл: ${compCode}`,
                                 desc: `Детайлът се влага като съставна част, но няма въведена маршрутна карта за изработка в цеха.`
                             });
+                        } else if (!hasRoutes) {
+                            warnings.push({
+                                type: 'missing_child_route',
+                                title: `Съставен детайл без маршрут: ${compCode}`,
+                                desc: `Има BOM структура, но липсва маршрутна карта за изработка в цеха.`
+                            });
                         }
                         inHouseParts.push({
                             code: compCode,
                             needed,
                             shopBuffer,
+                            netNeeded: netSubNeeded,
                             hasRoutes,
                             routesCount: compRoutes.length,
                             opsSummary: compRoutes.map(o => o['Име на операция'] || o['Операция']).filter(Boolean).slice(0, 3).join(' → ')
@@ -439,8 +471,17 @@ window.runPlanValidation = async function() {
                                 const ncUnit = (ncNom && ncNom['Единици']) ? String(ncNom['Единици']).trim() : 'бр.';
 
                                 if (ncHasRoutes || ncHasSubBom) {
-                                    explodeSubBom(ncUpper, ncNeeded, nextVis);
+                                    if (!ncHasRoutes) {
+                                        warnings.push({
+                                            type: 'missing_child_route',
+                                            title: `Съставен детайл без маршрут (под-възел ${subCode}): ${nc}`,
+                                            desc: `Има BOM структура, но липсва маршрутна карта за изработка в цеха.`
+                                        });
+                                    }
+                                    const ncBuf = consumeShopBuffer(nc, ncNeeded);
+                                    explodeSubBom(ncUpper, ncBuf.netNeeded, nextVis);
                                 } else if (ncSkladEntry || ncIsMatNom) {
+                                    if (ncNeeded <= 0) return;
                                     const res = consumeSkladMaterial(nc, ncNeeded, ncUnit);
                                     if (res.deficit > 0) {
                                         materialDeficits.push({ code: nc, needed: ncNeeded, available: res.available, unit: ncUnit, deficit: res.deficit });
@@ -457,7 +498,13 @@ window.runPlanValidation = async function() {
                                         warehouseMaterialsOk.push({ code: nc, needed: ncNeeded, available: res.available, unit: ncUnit });
                                     }
                                 } else if (ncHasNomParent) {
-                                    explodeSubBom(ncUpper, ncNeeded, nextVis);
+                                    warnings.push({
+                                        type: 'missing_child_route',
+                                        title: `Съставен детайл без маршрут (под-възел ${subCode}): ${nc}`,
+                                        desc: `Има посочена заготовка в Номенклатура, но липсва маршрутна карта за изработка в цеха.`
+                                    });
+                                    const ncBuf = consumeShopBuffer(nc, ncNeeded);
+                                    explodeSubBom(ncUpper, ncBuf.netNeeded, nextVis);
                                 } else {
                                     warnings.push({
                                         type: 'missing_child_route',
@@ -473,25 +520,27 @@ window.runPlanValidation = async function() {
                                 const subNorm = parseFloat(subNom['Разходна норма']) || 0;
                                 const subUnit = String(subNom['Единици'] || 'бр.').trim();
                                 const blankNeeded = Math.ceil(subNeeded * (subNorm > 0 ? subNorm : 1));
-                                const res = consumeSkladMaterial(subNomParent, blankNeeded, subUnit);
-                                if (res.deficit > 0) {
-                                    materialDeficits.push({ code: subNomParent, needed: blankNeeded, available: res.available, unit: subUnit, deficit: res.deficit });
-                                    errors.push({
-                                        type: 'material_deficit',
-                                        title: res.tracked
-                                            ? `Дефицит на заготовка (под-възел ${subCode}): ${subNomParent}`
-                                            : `Липсваща заготовка в Склад Материали (под-възел ${subCode}): ${subNomParent}`,
-                                        desc: res.tracked
-                                            ? `Нужни: ${blankNeeded} ${subUnit} | Свободни: ${res.available} ${subUnit} (Недостигат: ${res.deficit} ${subUnit})`
-                                            : `Нужни: ${blankNeeded} ${subUnit} | Заготовката няма запис в Склад Материали!`
-                                    });
-                                } else {
-                                    warehouseMaterialsOk.push({ code: subNomParent, needed: blankNeeded, available: res.available, unit: subUnit });
+                                if (blankNeeded > 0) {
+                                    const res = consumeSkladMaterial(subNomParent, blankNeeded, subUnit);
+                                    if (res.deficit > 0) {
+                                        materialDeficits.push({ code: subNomParent, needed: blankNeeded, available: res.available, unit: subUnit, deficit: res.deficit });
+                                        errors.push({
+                                            type: 'material_deficit',
+                                            title: res.tracked
+                                                ? `Дефицит на заготовка (под-възел ${subCode}): ${subNomParent}`
+                                                : `Липсваща заготовка в Склад Материали (под-възел ${subCode}): ${subNomParent}`,
+                                            desc: res.tracked
+                                                ? `Нужни: ${blankNeeded} ${subUnit} | Свободни: ${res.available} ${subUnit} (Недостигат: ${res.deficit} ${subUnit})`
+                                                : `Нужни: ${blankNeeded} ${subUnit} | Заготовката няма запис в Склад Материали!`
+                                        });
+                                    } else {
+                                        warehouseMaterialsOk.push({ code: subNomParent, needed: blankNeeded, available: res.available, unit: subUnit });
+                                    }
                                 }
                             }
                         };
                         if (hasSubBom || compHasNomParent) {
-                            explodeSubBom(compUpper, needed, new Set([upperCode, compUpper]));
+                            explodeSubBom(compUpper, netSubNeeded, new Set([upperCode, compUpper]));
                         }
                     } else {
                         // Purchased material / standard component from warehouse
@@ -611,7 +660,7 @@ window.runPlanValidation = async function() {
     }
 };
 
-window.filterValidatorList = function(filter) {
+window.filterValidatorList = function (filter) {
     currentValidatorFilter = filter;
     renderValidatorResults();
 };
@@ -686,9 +735,9 @@ function renderValidatorResults() {
 
             <!-- Health Progress Bar -->
             <div style="margin-top: 15px; background: #e2e8f0; height: 10px; border-radius: 5px; overflow: hidden; display: flex;">
-                <div style="background: #10b981; width: ${total > 0 ? (okCount/total)*100 : 0}%; transition: width 0.3s;"></div>
-                <div style="background: #f59e0b; width: ${total > 0 ? (warnsCount/total)*100 : 0}%; transition: width 0.3s;"></div>
-                <div style="background: #ef4444; width: ${total > 0 ? (errorsCount/total)*100 : 0}%; transition: width 0.3s;"></div>
+                <div style="background: #10b981; width: ${total > 0 ? (okCount / total) * 100 : 0}%; transition: width 0.3s;"></div>
+                <div style="background: #f59e0b; width: ${total > 0 ? (warnsCount / total) * 100 : 0}%; transition: width 0.3s;"></div>
+                <div style="background: #ef4444; width: ${total > 0 ? (errorsCount / total) * 100 : 0}%; transition: width 0.3s;"></div>
             </div>
         </div>
 
@@ -800,7 +849,7 @@ function renderValidatorResults() {
                                     </div>
                                     <div>
                                         ${p.shopBuffer > 0 ? `
-                                            <span style="color: #16a34a; font-weight: 700;">✅ Наличен буфер в цеха: ${p.shopBuffer} бр.</span>
+                                            <span style="color: #16a34a; font-weight: 700;">✅ Буфер: ${p.shopBuffer} бр.${p.netNeeded > 0 ? ` (остават ${p.netNeeded} бр. за материал/производство)` : ' (покрито изцяло)'}</span>
                                         ` : `
                                             <span style="color: #0284c7; font-weight: 600;">🔧 За изработка по план</span>
                                         `}
@@ -842,7 +891,7 @@ function renderValidatorResults() {
 }
 
 // Quick action helpers to bridge directly to forms
-window.quickAddRouteFromValidator = function(detailName) {
+window.quickAddRouteFromValidator = function (detailName) {
     window.closePlanValidatorModal();
     switchTab('marshruti');
     setTimeout(() => {
@@ -854,7 +903,7 @@ window.quickAddRouteFromValidator = function(detailName) {
     }, 100);
 };
 
-window.quickEditNomenclatureFromValidator = function(detailName) {
+window.quickEditNomenclatureFromValidator = function (detailName) {
     window.closePlanValidatorModal();
     switchTab('nomenklatura');
     setTimeout(() => {

@@ -13,6 +13,7 @@ let audit3sSectorWorkersCache = [];
 let allPersonnelListCache = [];
 let editingQuestionId = null;
 let current3sSearchQuery = '';
+let audit3sLastLoadError = '';
 
 async function render3sTab(forceRefresh = false) {
     const mainTable = document.getElementById('mainTable');
@@ -39,6 +40,7 @@ async function render3sTab(forceRefresh = false) {
 }
 
 async function loadAll3sData() {
+    audit3sLastLoadError = '';
     try {
         const [auditorsRes, templatesRes, areasRes, logsRes, sectorWorkersRes, personalRes] = await Promise.all([
             client.from('audit_3s_auditors').select('*').order('id', { ascending: true }),
@@ -51,13 +53,31 @@ async function loadAll3sData() {
             client.from('personal').select('Име, Имейл, Длъжност, Статус').eq('Статус', 'Активен')
         ]);
 
-        audit3sAuditorsCache = auditorsRes.data || [];
-        audit3sTemplatesCache = templatesRes.data || [];
-        audit3sAreasCache = areasRes.data || [];
-        audit3sLogsCache = logsRes.data || [];
-        audit3sSectorWorkersCache = sectorWorkersRes.data || [];
-        allPersonnelListCache = (personalRes.data || []).filter(p => p['Име']).sort((a,b) => a['Име'].localeCompare(b['Име']));
+        const loadErrors = [];
+        if (auditorsRes.error) loadErrors.push('одитори: ' + auditorsRes.error.message);
+        else audit3sAuditorsCache = auditorsRes.data || [];
+
+        if (templatesRes.error) loadErrors.push('въпроси: ' + templatesRes.error.message);
+        else audit3sTemplatesCache = templatesRes.data || [];
+
+        if (areasRes.error) loadErrors.push('зони: ' + areasRes.error.message);
+        else audit3sAreasCache = areasRes.data || [];
+
+        if (logsRes.error) loadErrors.push('история: ' + logsRes.error.message);
+        else audit3sLogsCache = logsRes.data || [];
+
+        if (sectorWorkersRes.error) loadErrors.push('работници 3S: ' + sectorWorkersRes.error.message);
+        else audit3sSectorWorkersCache = sectorWorkersRes.data || [];
+
+        if (personalRes.error) loadErrors.push('персонал: ' + personalRes.error.message);
+        else allPersonnelListCache = (personalRes.data || []).filter(p => p['Име']).sort((a,b) => a['Име'].localeCompare(b['Име']));
+
+        if (loadErrors.length > 0) {
+            audit3sLastLoadError = loadErrors.join(' | ');
+            console.error("Частична/пълна грешка при зареждане на 3S данни:", audit3sLastLoadError);
+        }
     } catch (err) {
+        audit3sLastLoadError = err?.message || String(err);
         console.error("Грешка при зареждане на 3S данни:", err);
     }
 }
@@ -66,8 +86,19 @@ function render3sLayout() {
     const container = document.getElementById('audit3sContainer');
     if (!container) return;
 
+    const loadErrorBanner = audit3sLastLoadError ? `
+        <div style="background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; border-radius:10px; padding:12px 14px; margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <div>
+                <div style="font-weight:900; font-size:0.95em;">⚠️ Възникна грешка при зареждане на част от 3S данните</div>
+                <div style="font-size:0.84em; margin-top:2px;">Предишните заредени данни са запазени. Детайли: ${escapeHtml(audit3sLastLoadError)}</div>
+            </div>
+            <button type="button" onclick="loadAll3sData().then(render3sLayout)" style="background:#dc2626; color:#fff; border:none; padding:7px 12px; border-radius:7px; font-weight:800; cursor:pointer;">🔄 Опитай отново</button>
+        </div>
+    ` : '';
+
     container.innerHTML = `
         <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:14px; padding:20px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.03);">
+            ${loadErrorBanner}
             <!-- Module Top Bar -->
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; border-bottom:2px solid #f1f5f9; padding-bottom:14px; margin-bottom:18px;">
                 <div>

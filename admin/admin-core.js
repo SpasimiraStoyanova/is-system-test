@@ -467,6 +467,17 @@ function installViewerSupabaseGuard() {
             return bucket;
         };
     }
+
+    if (client.functions && typeof client.functions.invoke === 'function') {
+        const origInvoke = client.functions.invoke.bind(client.functions);
+        client.functions.invoke = function (fnName, options) {
+            if (window.isViewerMode()) {
+                window.showViewerReadOnlyAlert();
+                return Promise.resolve({ data: null, error: { message: 'Режим само за преглед (Viewer): нямате права за изпълнение на сървърни функции.' } });
+            }
+            return origInvoke(fnName, options);
+        };
+    }
 }
 
 async function detectAdminViewerRole(user) {
@@ -2717,11 +2728,14 @@ function buildForm(data = null) {
             input.className = 'form-input';
         } else if (currentTab === 'personal' && f.name === 'password') {
             input = document.createElement('input');
-            input.type = 'text';
+            input.type = 'password';
             input.id = 'inp_' + f.name;
-            input.autocomplete = 'off';
-            input.placeholder = 'напр. 1234 (празно = без ПИН защита)';
-            input.value = (data && data.password !== undefined && data.password !== null) ? String(data.password) : '';
+            input.autocomplete = 'new-password';
+            const hasExistingPin = Boolean(isEditMode && data && String(data.password || '').trim());
+            input.placeholder = isEditMode
+                ? (hasExistingPin ? '🔒 Зададен ПИН — въведете нов само при смяна' : 'Въведете нов ПИН (празно = без промяна)')
+                : 'напр. 1234 (празно = без ПИН защита)';
+            input.value = '';
         } else if (f.type === 'select') {
             input = document.createElement('select');
             input.id = 'inp_' + f.name;
@@ -2909,14 +2923,13 @@ function buildForm(data = null) {
                 }
             }, 50);
 
-            // Add bottom button for Card / History
-            const safeMatCode = String(matCode).replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            // Add bottom button for Card / History (предаваме чистия matCode, без HTML екраниране в JS closure)
             const historyBtn = document.createElement('button');
             historyBtn.type = 'button';
             historyBtn.className = 'btn-primary';
             historyBtn.style.cssText = 'background:#4338ca; width:100%; margin-top:14px; padding:9px 12px; font-weight:800; border-radius:8px; font-size:0.9em;';
             historyBtn.innerHTML = '📜 Виж Картон на материала (История на движенията)';
-            historyBtn.onclick = () => openMaterialDossier(safeMatCode);
+            historyBtn.onclick = () => openMaterialDossier(matCode);
             area.appendChild(historyBtn);
         } else if (!isEditMode) {
             // In Add Mode: duplicate detection live in form
@@ -3149,6 +3162,37 @@ async function saveForm(e) {
     const config = tableConfigs[currentTab]; const btn = e.target.querySelector('button[type="submit"]'); btn.innerText = 'Записване...'; btn.disabled = true;
 
     if (currentTab === 'sklad_inventory') {
+        const escBufIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
+        const saveSkladBufferSafe = async (detCode, opName, resolveTargetFn) => {
+            let prevQ = client.from('sklad_bufferi').select('*').ilike('ID Детайл', escBufIlike(detCode));
+            if (opName) prevQ = prevQ.ilike('Операция', escBufIlike(opName));
+            const { data: prevRows, error: prevErr } = await prevQ;
+            if (prevErr) throw prevErr;
+
+            const { bufferQty: targetBuf, scrapPct: targetScrap } = resolveTargetFn(prevRows || []);
+            let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', escBufIlike(detCode));
+            if (opName) delBuf = delBuf.ilike('Операция', escBufIlike(opName));
+            const { error: delBufErr } = await delBuf;
+            if (delBufErr) throw delBufErr;
+
+            const { error: bufError } = await client.from('sklad_bufferi').insert([{
+                "ID Детайл": detCode,
+                "Операция": opName,
+                "Буфер": targetBuf,
+                "% Брак": targetScrap
+            }]);
+            if (bufError) {
+                if (prevRows && prevRows.length > 0) {
+                    try {
+                        await client.from('sklad_bufferi').insert(prevRows);
+                    } catch (restoreErr) {
+                        console.warn('Грешка при възстановяване на предишен буфер:', restoreErr);
+                    }
+                }
+                throw bufError;
+            }
+        };
+
         try {
             if (!isEditMode) {
                 const det = document.getElementById('inp_skladDetail').value.trim();
@@ -3249,26 +3293,16 @@ async function saveForm(e) {
                     }
                 }
 
-                const escSkladIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
                 if (bufferQty !== 0 || scrapInput !== "") {
                     Swal.fire({ title: 'Запазване на буфер...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-                    let currentBuffer = 0;
-                    let currentScrap = 0;
-                    let queryBuf = client.from('sklad_bufferi').select('Буфер, "% Брак"').ilike('ID Детайл', escSkladIlike(det));
-                    if (normalizedAddOp) queryBuf = queryBuf.ilike('Операция', escSkladIlike(normalizedAddOp));
-                    const { data: bufData } = await queryBuf;
-                    if (bufData && bufData.length > 0) {
-                        currentBuffer = parseFloat(bufData[0]['Буфер']) || 0;
-                        currentScrap = parseFloat(bufData[0]['% Брак']) || 0;
-                    }
-                    const newBufferTotal = currentBuffer + bufferQty;
-                    const newScrap = scrapInput !== "" ? parseFloat(scrapInput) : currentScrap;
-                    let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', escSkladIlike(det));
-                    if (normalizedAddOp) delBuf = delBuf.ilike('Операция', escSkladIlike(normalizedAddOp));
-                    const { error: delBufErr } = await delBuf;
-                    if (delBufErr) throw delBufErr;
-                    const { error: bufError } = await client.from('sklad_bufferi').insert([{ "ID Детайл": det, "Операция": normalizedAddOp, "Буфер": newBufferTotal, "% Брак": newScrap }]);
-                    if (bufError) throw bufError;
+                    await saveSkladBufferSafe(det, normalizedAddOp, (prevRows) => {
+                        const currentBuffer = prevRows.length > 0 ? (parseFloat(prevRows[0]['Буфер']) || 0) : 0;
+                        const currentScrap = prevRows.length > 0 ? (parseFloat(prevRows[0]['% Брак']) || 0) : 0;
+                        return {
+                            bufferQty: currentBuffer + bufferQty,
+                            scrapPct: scrapInput !== "" ? parseFloat(scrapInput) : currentScrap
+                        };
+                    });
                 }
 
                 Swal.fire({ icon: 'success', title: 'Успешно добавено в склада!', timer: 1500, showConfirmButton: false });
@@ -3345,13 +3379,7 @@ async function saveForm(e) {
 
                 let bufOp = op.trim();
                 if (bufOp.toLowerCase() === 'готов детайл') bufOp = 'готов продукт';
-                const escBufIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
-                let delBuf = client.from('sklad_bufferi').delete().ilike('ID Детайл', escBufIlike(det));
-                if (bufOp) delBuf = delBuf.ilike('Операция', escBufIlike(bufOp));
-                const { error: delBufErr } = await delBuf;
-                if (delBufErr) throw delBufErr;
-                const { error: bufError } = await client.from('sklad_bufferi').insert([{ "ID Детайл": det, "Операция": bufOp, "Буфер": newBuffer, "% Брак": newScrap }]);
-                if (bufError) throw bufError;
+                await saveSkladBufferSafe(det, bufOp, () => ({ bufferQty: newBuffer, scrapPct: newScrap }));
 
                 Swal.fire({ icon: 'success', title: 'Успешен запис!', timer: 1500, showConfirmButton: false });
             }
@@ -3416,7 +3444,18 @@ async function saveForm(e) {
         payload['Имейл'] = String(payload['Имейл'] || '').trim().toLowerCase();
         payload['Име'] = String(payload['Име'] || '').trim();
         payload['Длъжност'] = String(payload['Длъжност'] || '').trim();
-        payload['password'] = String(payload['password'] || '').trim() || null;
+        const rawPinInput = (payload['password'] !== undefined && payload['password'] !== null)
+            ? String(payload['password']).trim()
+            : '';
+        if (isEditMode) {
+            if (window.isFinanceUnlocked() && rawPinInput !== '') {
+                payload['password'] = rawPinInput;
+            } else {
+                delete payload['password'];
+            }
+        } else {
+            payload['password'] = rawPinInput || null;
+        }
 
         if (window.isFinanceUnlocked()) {
             payload['Ниво'] = String(payload['Ниво'] || '').trim() || null;
@@ -3539,17 +3578,18 @@ async function saveForm(e) {
                 .select('*')
                 .ilike('ID Детайл', escapeLikePattern(itemCode));
             if (skErr) throw skErr;
-            if (skData && skData.length > 0) {
-                const matchedRow = skData.find(s => String(s['ID Детайл'] || '').trim() === itemCode) || skData[0];
-                const matchedKey = matchedRow['ID Детайл'];
-                const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
-                const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
-                const { error: updSkErr } = await client.from('sklad').update({
-                    'Доставено': currentDostaveno + qty,
-                    'Остатък': currentOstatuk + qty
-                }).eq('ID Детайл', matchedKey);
-                if (updSkErr) throw updSkErr;
+            if (!skData || skData.length === 0) {
+                throw new Error(`Материалът "${itemCode}" не е намерен в Склад Материали (sklad). Добавете го първо в склада или проверете точното име, за да не се приеме поръчката без заприходяване.`);
             }
+            const matchedRow = skData.find(s => String(s['ID Детайл'] || '').trim() === itemCode) || skData[0];
+            const matchedKey = matchedRow['ID Детайл'];
+            const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
+            const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
+            const { error: updSkErr } = await client.from('sklad').update({
+                'Доставено': currentDostaveno + qty,
+                'Остатък': currentOstatuk + qty
+            }).eq('ID Детайл', matchedKey);
+            if (updSkErr) throw updSkErr;
         };
 
         if (isEditMode) {

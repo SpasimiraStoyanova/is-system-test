@@ -214,8 +214,9 @@ async function handlePackingSubmit(taskId, btn) {
                     const { error } = await client.from('otcheti').insert(inserts);
                     if (error) throw error;
                     
-                    if (val >= taskData.target) {
-                        await client.from('plan').update({ 'Статус': '📦 Опакован' }).eq('id', taskData.plan_id);
+                    if (val >= taskData.target && taskData.plan_id) {
+                        const { error: packRpcErr } = await client.rpc('mark_plan_packed', { p_plan_id: parseInt(taskData.plan_id, 10) });
+                        if (packRpcErr) console.warn('mark_plan_packed warning:', packRpcErr);
                     }
                     
                     addLogToHistory('КАШОН ' + boxNum, val, taskData.name); 
@@ -394,7 +395,8 @@ async function executeBoxAssignment(btn) {
                             .reduce((acc, row) => acc + (parseFloat(row['Количество']) || 0), 0);
                         const targetQty = parseFloat(pRow['Целево количество']) || 0;
                         if (targetQty > 0 && boxedSum >= targetQty) {
-                            await client.from('plan').update({ 'Статус': '📦 Опакован' }).eq('id', numPid);
+                            const { error: packRpcErr } = await client.rpc('mark_plan_packed', { p_plan_id: numPid });
+                            if (packRpcErr) console.warn('mark_plan_packed warning:', packRpcErr);
                         }
                     } catch (planCheckErr) {
                         console.warn('Plan status check warning:', planCheckErr);

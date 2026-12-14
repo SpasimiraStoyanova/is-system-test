@@ -112,6 +112,17 @@
                 return bucket;
             };
         }
+
+        if (client.functions && typeof client.functions.invoke === 'function') {
+            const origInvoke = client.functions.invoke.bind(client.functions);
+            client.functions.invoke = function (fnName, options) {
+                if (window.isViewerMode()) {
+                    window.showViewerReadOnlyAlert();
+                    return Promise.resolve({ data: null, error: { message: 'Режим само за преглед (Viewer): нямате права за изпълнение на сървърни функции.' } });
+                }
+                return origInvoke(fnName, options);
+            };
+        }
     }
 
     async function detectViewerRole(client, user) {

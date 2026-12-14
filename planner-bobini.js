@@ -1269,6 +1269,10 @@ function renderFullMonthMatrix() {
 
 // Cell click / button toggle for OFF mode
 async function toggleOperatorOffDay(dateStr, opName) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     let existingOff = globalState.quotas.find(q => q.operator_name === opName && q.date === dateStr && q.detail_name === 'OFF');
     
     const loader = document.getElementById('loading');
@@ -1301,6 +1305,10 @@ async function cellClick(dateStr, opName) {
 
 // Copy forward logic
 async function copyForward(quotaId) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     let q = globalState.quotas.find(x => String(x.id) === String(quotaId));
     if (!q) return;
     
@@ -1556,6 +1564,10 @@ window.setQcQty = function(num) {
 };
 
 window.confirmQuickCellAssign = async function() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     let select = document.getElementById('qc-detail-select');
     if (!select || !select.value) return;
     let parts = select.value.split('___');
@@ -1979,6 +1991,10 @@ window.updateWizardCalc = function() {
 };
 
 window.confirmWizardAssign = async function() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     let select = document.getElementById('wz-detail-select');
     if (!select || !select.value) {
         alert("Моля, изберете детайл.");
@@ -2086,6 +2102,10 @@ window.openTaskOptionsModal = function(quotaId, detailName, operationName, curre
     document.getElementById('opt-task-qty').value = currentQty || '';
 
     document.getElementById('opt-btn-save-qty').onclick = async function() {
+        if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+            if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+            return;
+        }
         let newQty = parseInt(document.getElementById('opt-task-qty').value) || 0;
         if (newQty <= 0) {
             alert("Моля, въведете валидно количество.");
@@ -2165,6 +2185,10 @@ window.togglePoolMobile = function() {
 };
 
 async function deleteQuota(id) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     if(!confirm("Сигурни ли сте, че искате да изтриете тази задача?")) return;
     
     const loader = document.getElementById('loading');
@@ -2190,6 +2214,7 @@ async function deleteQuota(id) {
 let isReconciling = false;
 
 async function reconcileScheduleSurplus() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) return;
     if (isReconciling) return;
     isReconciling = true;
 
@@ -2309,6 +2334,10 @@ async function reconcileScheduleSurplus() {
 }
 
 window.triggerManualReconcile = async function() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     const loader = document.getElementById('loading');
     if (loader) loader.style.display = 'flex';
     try {
@@ -2322,6 +2351,10 @@ window.triggerManualReconcile = async function() {
 };
 
 async function clearMonth() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     const selectedMonth = document.getElementById('month-picker')?.value || getMonthString();
     
     let year = parseInt(selectedMonth.split('-')[0]);
@@ -2947,7 +2980,7 @@ async function generateTerminalTasks(client) {
           }
       });
 
-      if (Object.keys(scrapUpdatesToSave).length > 0) {
+      if (Object.keys(scrapUpdatesToSave).length > 0 && !(typeof window.isViewerMode === 'function' && window.isViewerMode())) {
           Promise.all(Object.keys(scrapUpdatesToSave).map(pId => {
               return client.from('plan').update({ scrap_details: scrapUpdatesToSave[pId] }).eq('id', pId);
           })).catch(e => console.error('Failed to save scrap details:', e));

@@ -755,49 +755,40 @@ window.openTerminalSignProtocolModal = async function(protocolId) {
                     return false;
                 }
 
-                // Сървърна проверка на ПИН кода чрез RPC verify_worker_pin
+                // Атомарно сървърно подписване чрез RPC sign_equipment_protocol (проверява собственост + ПИН на сървъра)
                 try {
-                    const { data: authRes, error: pErr } = await client.rpc('verify_worker_pin', {
-                        p_email: proto.worker_email,
+                    const { data: signRes, error: pErr } = await client.rpc('sign_equipment_protocol', {
+                        p_protocol_id: protocolId,
+                        p_worker_email: (typeof currentEmail === 'string' && currentEmail) ? currentEmail : proto.worker_email,
                         p_pin: enteredPin
                     });
 
                     if (pErr) {
                         const msg = String(pErr.message || '');
-                        if (pErr.code === 'PGRST202' || pErr.code === '42883' || msg.includes('verify_worker_pin')) {
-                            Swal.showValidationMessage('⚠️ Първо изпълнете SQL скрипта setup_worker_pin_and_salary_security.sql в Supabase.');
+                        if (pErr.code === 'PGRST202' || pErr.code === '42883' || msg.includes('sign_equipment_protocol')) {
+                            Swal.showValidationMessage('⚠️ Първо изпълнете SQL скрипта setup_point3_rls_rpc_hardening.sql в Supabase.');
                             return false;
                         }
                         throw pErr;
                     }
-                    if (!authRes || authRes.ok !== true) {
-                        Swal.showValidationMessage('❌ ' + ((authRes && authRes.error) || 'Грешен ПИН код! Моля, опитайте отново.'));
+                    if (!signRes || signRes.ok !== true) {
+                        if (signRes && signRes.code === 'ALREADY_SIGNED') {
+                            return { alreadySigned: true };
+                        }
+                        Swal.showValidationMessage('❌ ' + ((signRes && signRes.error) || 'Грешен ПИН код или невалиден протокол.'));
                         return false;
                     }
 
-                    return true;
-                } catch(err) {
-                    Swal.showValidationMessage('Грешка при проверка: ' + err.message);
+                    return { signed: true };
+                } catch (err) {
+                    Swal.showValidationMessage('Грешка при подписване: ' + err.message);
                     return false;
                 }
             }
         });
 
         if (verified) {
-            Swal.fire({ title: 'Записване на подписа...', didOpen: () => Swal.showLoading() });
-            const { data: signedRows, error: updErr } = await client
-                .from('equipment_protocols')
-                .update({
-                    status: 'Приет',
-                    signed_at: new Date().toISOString(),
-                    signed_by_pin: true
-                })
-                .eq('id', protocolId)
-                .eq('status', 'Чака подпис')
-                .select('id');
-
-            if (updErr) throw updErr;
-            if (!signedRows || signedRows.length === 0) {
+            if (verified.alreadySigned) {
                 await Swal.fire({
                     icon: 'info',
                     title: 'Статусът е променен',

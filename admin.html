@@ -19,18 +19,18 @@
   <script src="admin/admin-config.js?v=22" defer></script>
   <script src="admin/admin-pdf.js?v=5" defer></script>
   <script src="admin/admin-notif.js?v=8" defer></script>
-  <script src="admin/admin-personnel.js?v=27" defer></script>
+  <script src="admin/admin-personnel.js?v=28" defer></script>
   <script src="admin/admin-archives.js?v=6" defer></script>
-  <script src="admin/admin-core.js?v=86" defer></script>
+  <script src="admin/admin-core.js?v=88" defer></script>
   <script src="admin/admin-resolver.js?v=11" defer></script>
-  <script src="admin/admin-salaries.js?v=21" defer></script>
+  <script src="admin/admin-salaries.js?v=22" defer></script>
   <script src="admin/admin-transform.js?v=5" defer></script>
   <script src="admin/admin-calendar.js?v=15" defer></script>
   <script src="admin/admin-report.js?v=7" defer></script>
-  <script src="admin/admin-validator.js?v=5" defer></script>
+  <script src="admin/admin-validator.js?v=6" defer></script>
   <script src="admin/admin-requests.js?v=19" defer></script>
   <script src="admin/admin-probi.js?v=11" defer></script>
-  <script src="admin/admin-3s.js?v=6" defer></script>
+  <script src="admin/admin-3s.js?v=7" defer></script>
   <script src="admin/admin-spotlight.js?v=7" defer></script>
   <script src="admin/admin-bulk.js?v=3" defer></script>
   <script src="admin/admin-tooling.js?v=12" defer></script>
@@ -341,16 +341,19 @@
             style="border:none;background:transparent;cursor:pointer;font-size:1.2em;color:#94a3b8;">✖</button>
         </div>
         <div class="dossier-pin-bar">
-          <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="font-size: 1.1em;">🔑</span>
             <span style="font-weight: 700; color: #334155; font-size: 0.88em;">Парола / ПИН за достъп на служителя
               (Терминал / Портал):</span>
+            <span id="workerPasswordStatus" style="font-size: 0.8em; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #e2e8f0; color: #475569;">⏳ Проверка...</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <input type="text" id="workerPasswordInput" class="dossier-pin-input" placeholder="напр. 1234"
-              autocomplete="off">
-            <button type="button" class="btn-primary" onclick="saveWorkerPassword()"
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <input type="password" id="workerPasswordInput" class="dossier-pin-input" placeholder="Въведете нов ПИН..."
+              autocomplete="new-password">
+            <button type="button" id="saveWorkerPasswordBtn" class="btn-primary" onclick="saveWorkerPassword()"
               style="padding: 6px 14px; font-size: 0.85em; border-radius: 6px;">💾 Запази</button>
+            <button type="button" id="clearWorkerPasswordBtn" onclick="clearWorkerPassword()"
+              style="padding: 6px 10px; font-size: 0.82em; border-radius: 6px; border: 1px solid #fecaca; background: #fef2f2; color: #dc2626; font-weight: 700; cursor: pointer;">🗑️ Премахни</button>
           </div>
         </div>
         <div id="workerPinLockBanner" style="display: none;"></div>

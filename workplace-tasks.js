@@ -1690,6 +1690,10 @@ function setSaveStatus(hasChanges) {
 
 // Global Save: Upsert priorities & transfers to Supabase
 async function saveAllPriorities() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     const selectedYear = parseInt(document.getElementById('selectYear').value) || 2026;
     const selectedMonth = document.getElementById('selectMonth').value;
     const isAllMonths = (selectedMonth === 'ALL');
@@ -2316,6 +2320,10 @@ async function sendSpotAuditPushNotification({ machine, targetWorker, targetEmai
 }
 
 async function submitNewSpotAudit() {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     const machine = (document.getElementById('auditMachineSelect').value || '').trim();
     const wSelect = document.getElementById('auditWorkerSelect');
     const targetWorker = (wSelect.value || '').trim() || null;
@@ -2623,6 +2631,10 @@ function renderSpotAuditHistoryTable() {
 }
 
 async function cancelSpotAudit(id) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     const res = await Swal.fire({
         title: 'Анулиране на ревизия',
         text: 'Сигурни ли сте, че искате да анулирате тази изпратена проверка?',
@@ -3017,6 +3029,10 @@ function initIdleRemindersAdminRealtime() {
  * и на неговата машина има свободни (неблокирани) сини задачи -> изпраща напомняне.
  */
 async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (isManualTrigger && typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     if (isCentralScanningIdle) return;
     if (!client) return;
 

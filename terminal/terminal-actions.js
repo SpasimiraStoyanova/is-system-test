@@ -441,7 +441,7 @@ async function fetchLiveTaskStockLimits(taskData) {
                 }
             });
             remainingReserve = Math.max(0, remainingReserve - doneOnPlanSinceLoad);
-        } catch (e) {}
+        } catch (e) { }
         limit = Math.max(0, limit - remainingReserve);
     }
 
@@ -644,7 +644,7 @@ async function claimCurrentTaskDOM(taskId) {
             const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
             storedMap[opKey] = taskId;
             sessionStorage.setItem('mes_claimed_card_by_op', JSON.stringify(storedMap));
-        } catch (e) {}
+        } catch (e) { }
         try { localStorage.removeItem('mes_last_task_idle_start'); } catch (e) { }
         window['startTime_' + taskId] = existingStartTime || nowIso;
 
@@ -721,7 +721,7 @@ function keepTaskActiveAfterScrap(taskData, val, startedAt) {
         const storedMap = JSON.parse(sessionStorage.getItem('mes_claimed_card_by_op') || '{}');
         storedMap[opKey] = taskId;
         sessionStorage.setItem('mes_claimed_card_by_op', JSON.stringify(storedMap));
-    } catch (e) {}
+    } catch (e) { }
 }
 
 function clearTaskActiveState(taskId) {
@@ -741,7 +741,7 @@ function clearTaskActiveState(taskId) {
                         delete storedMap[opKey];
                         sessionStorage.setItem('mes_claimed_card_by_op', JSON.stringify(storedMap));
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
         });
     }
@@ -1072,14 +1072,14 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
                     .order('created_at', { ascending: false })
                     .limit(200);
                 existingPending = exData || [];
-            } catch (e) {}
+            } catch (e) { }
 
             const findExistingPending = (tPartStr, tOpNumStr) => {
                 const pN = normalizeStr(tPartStr || '');
                 const oS = String(tOpNumStr || '').trim();
                 return existingPending.find(ep => {
                     let en = {};
-                    try { en = JSON.parse(ep.notes || '{}'); } catch (e) {}
+                    try { en = JSON.parse(ep.notes || '{}'); } catch (e) { }
                     if (!en || en.type !== 'discrepancy' || en.phase === 'waiting_sibling_branches') return false;
                     const epPart = normalizeStr(en.target_part || ep.target_part || '');
                     const epOp = String(en.target_op_num || ep.target_op_num || '').trim();
@@ -1709,16 +1709,12 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         const resumeAtIso = new Date(scrapAtMs + 25).toISOString();
         let inserts = [{ "ID План": taskData.plan_id, "ID Детайл": taskData.name, "Оператор": currentOperator, "Количество": val, "Операция": taskData.op, "Статус": "Брак", "Дата": scrapAtIso, "Време Старт": startedAt }];
 
-        let savedMaterials = [];
         allChildren.forEach(child => {
             let cName = String(child['ID Компонент']).trim();
             let multiplier = parseFloat(child['Количество']) || 1;
             let qty = val * multiplier;
             if (!scrappedChildrenNames.includes(cName)) {
-                const { isMat, opToLog } = resolveSavedChildTarget(cName, child);
-                if (isMat) {
-                    savedMaterials.push({ name: cName, qty: qty });
-                }
+                const { opToLog } = resolveSavedChildTarget(cName, child);
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Спасен)", "Количество": qty, "Операция": opToLog, "Статус": "Отчетено", "Дата": scrapAtIso, "Време Старт": startedAt });
             } else {
                 inserts.push({ "ID План": taskData.plan_id, "ID Детайл": cName, "Оператор": "СИСТЕМА (Бракуван Компонент)", "Количество": qty, "Операция": "Бракуван в " + taskData.name, "Статус": "Брак", "Дата": scrapAtIso, "Време Старт": startedAt });
@@ -1755,19 +1751,8 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
         if (error) throw error;
 
         // Забележка: За спасените суровини SQL тригерът process_inventory_on_otchet() сам възстановява
-        // наличността в sklad (чрез записа "СИСТЕМА (Спасен)"), затова НЕ правим втори ръчен update на sklad.
-        if (savedMaterials.length > 0) {
-            for (let mat of savedMaterials) {
-                try {
-                    await client.from('inventory')
-                        .delete()
-                        .ilike('ID Детайл', _escapeActionIlike(mat.name))
-                        .in('Операция', ['готов продукт', 'готово', 'склад материали']);
-                } catch (invErr) {
-                    console.warn('Грешка при изтриване на спасен материал от inventory:', invErr);
-                }
-            }
-        }
+        // наличността в sklad (чрез записа "СИСТЕМА (Спасен)"), затова НЕ правим втори ръчен update
+        // и НЕ трием записи от inventory (по изрично правило на системата).
 
         if (isDiscrepancyAccepted) {
             await sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preScrapSnapshot);

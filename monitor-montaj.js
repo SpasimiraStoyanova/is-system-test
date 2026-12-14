@@ -240,9 +240,12 @@ async function loadData() {
         });
 
         if (plansToComplete.length > 0) {
-            client.from('plan').update({ 'Статус': 'Завършен' }).in('id', plansToComplete).then(res => {
-                if (!res.error && plansToComplete.length > 0) console.log("Auto-completed plans:", plansToComplete);
-            });
+            const uniquePlanIds = [...new Set(plansToComplete.map(id => parseInt(id, 10)).filter(Boolean))];
+            if (uniquePlanIds.length > 0) {
+                client.rpc('auto_complete_finished_plans', { p_plan_ids: uniquePlanIds }).then(res => {
+                    if (!res.error) console.log("Auto-completed plans:", uniquePlanIds);
+                });
+            }
         }
 
     } catch (err) {
