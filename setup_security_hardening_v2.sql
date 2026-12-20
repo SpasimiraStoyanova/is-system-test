@@ -543,12 +543,29 @@ BEGIN
 END $$;
 
 -- -------------------------------------------------------------------------
--- 7. Премахване на auto-open политиката "Allow default access" (FOR ALL TO anon)
+-- 7. Премахване на auto-open политиката "Allow default access" И създаване
+--    на явни политики за оперативните таблици, нужни на терминала и мониторите
+--    (без да се пипат чувствителните таблици като personal, salary_*, admin_roles,
+--     admin_secrets, audit_logs, acc_*, planner_bobini и т.н.)
 -- -------------------------------------------------------------------------
 DO $$
 DECLARE
     v_pol record;
+    v_tbl text;
+    v_term_ro_tables text[] := ARRAY[
+        'bom', 'marshruti', 'Номенклатура', 'sklad_bufferi', 'stock', 'sklad_history',
+        'system_commands', 'factory_rooms', 'factory_machines', 'factory_tools',
+        'tooling_inventory', 'factory_tool_calibrations', 'porachki_materiali',
+        'audit_3s_auditors', 'audit_3s_areas', 'audit_3s_templates', 'audit_3s_workers'
+    ];
+    v_term_rw_tables text[] := ARRAY[
+        'otcheti', 'inventory', 'inventory_gp', 'inventory_wip', 'sklad',
+        'material_requests', 'factory_events', 'factory_maintenance_log',
+        'tooling_requests', 'probi', 'probi_components', 'probi_inventory',
+        'task_reminders', 'worker_machines'
+    ];
 BEGIN
+    -- Премахваме старата глобална политика "Allow default access"
     FOR v_pol IN
         SELECT schemaname, tablename, policyname
         FROM pg_policies
@@ -556,6 +573,48 @@ BEGIN
           AND policyname = 'Allow default access'
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', v_pol.policyname, v_pol.schemaname, v_pol.tablename);
+    END LOOP;
+
+    -- chekiraniya: терминал/check-in има нужда от SELECT + INSERT; админ (не-viewer) — пълен достъп
+    IF to_regclass('public.chekiraniya') IS NOT NULL THEN
+        ALTER TABLE public.chekiraniya ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS "chekiraniya_anon_select" ON public.chekiraniya;
+        DROP POLICY IF EXISTS "chekiraniya_anon_insert" ON public.chekiraniya;
+        DROP POLICY IF EXISTS "chekiraniya_auth_select" ON public.chekiraniya;
+        DROP POLICY IF EXISTS "chekiraniya_admin_write" ON public.chekiraniya;
+        CREATE POLICY "chekiraniya_anon_select" ON public.chekiraniya FOR SELECT TO anon USING (true);
+        CREATE POLICY "chekiraniya_anon_insert" ON public.chekiraniya FOR INSERT TO anon WITH CHECK (true);
+        CREATE POLICY "chekiraniya_auth_select" ON public.chekiraniya FOR SELECT TO authenticated USING (true);
+        CREATE POLICY "chekiraniya_admin_write" ON public.chekiraniya FOR ALL TO authenticated
+            USING (NOT public.is_admin_viewer()) WITH CHECK (NOT public.is_admin_viewer());
+    END IF;
+
+    -- Таблици само за четене от терминала/мониторите; админ (не-viewer) — пълен достъп
+    FOREACH v_tbl IN ARRAY v_term_ro_tables
+    LOOP
+        IF to_regclass('public.' || quote_ident(v_tbl)) IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_tbl);
+            EXECUTE format('DROP POLICY IF EXISTS "op_ro_anon_select" ON public.%I', v_tbl);
+            EXECUTE format('DROP POLICY IF EXISTS "op_ro_auth_select" ON public.%I', v_tbl);
+            EXECUTE format('DROP POLICY IF EXISTS "op_ro_admin_write" ON public.%I', v_tbl);
+            EXECUTE format('CREATE POLICY "op_ro_anon_select" ON public.%I FOR SELECT TO anon USING (true)', v_tbl);
+            EXECUTE format('CREATE POLICY "op_ro_auth_select" ON public.%I FOR SELECT TO authenticated USING (true)', v_tbl);
+            EXECUTE format('CREATE POLICY "op_ro_admin_write" ON public.%I FOR ALL TO authenticated USING (NOT public.is_admin_viewer()) WITH CHECK (NOT public.is_admin_viewer())', v_tbl);
+        END IF;
+    END LOOP;
+
+    -- Оперативни таблици за работа на терминала/пакетажа; админ (не-viewer) — пълен достъп
+    FOREACH v_tbl IN ARRAY v_term_rw_tables
+    LOOP
+        IF to_regclass('public.' || quote_ident(v_tbl)) IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_tbl);
+            EXECUTE format('DROP POLICY IF EXISTS "op_rw_anon_all" ON public.%I', v_tbl);
+            EXECUTE format('DROP POLICY IF EXISTS "op_rw_auth_select" ON public.%I', v_tbl);
+            EXECUTE format('DROP POLICY IF EXISTS "op_rw_admin_write" ON public.%I', v_tbl);
+            EXECUTE format('CREATE POLICY "op_rw_anon_all" ON public.%I FOR ALL TO anon USING (true) WITH CHECK (true)', v_tbl);
+            EXECUTE format('CREATE POLICY "op_rw_auth_select" ON public.%I FOR SELECT TO authenticated USING (true)', v_tbl);
+            EXECUTE format('CREATE POLICY "op_rw_admin_write" ON public.%I FOR ALL TO authenticated USING (NOT public.is_admin_viewer()) WITH CHECK (NOT public.is_admin_viewer())', v_tbl);
+        END IF;
     END LOOP;
 END $$;
 
