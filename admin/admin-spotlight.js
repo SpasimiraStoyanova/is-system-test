@@ -587,7 +587,7 @@
             let spotBufRows = [];
             if (bufLookupCodes.length > 0) {
                 const bufResults = await Promise.all(
-                    bufLookupCodes.map(c => client.from('sklad_bufferi').select('*').ilike('ID Детайл', c))
+                    bufLookupCodes.map(c => client.from('sklad_bufferi').select('*').ilike('ID Детайл', String(c).replace(/[\\%_]/g, '\\$&')))
                 );
                 const seenBufKey = new Set();
                 bufResults.forEach(res => {

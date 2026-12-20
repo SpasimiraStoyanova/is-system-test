@@ -1,16 +1,38 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const corsHeaders: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const ALLOWED_ORIGINS = new Set([
+  'https://is-systems.github.io',
+  'https://spasimirastoyanova.github.io',
+  'http://localhost',
+  'http://127.0.0.1',
+  'http://localhost:5500',
+  'http://127.0.0.1:5500',
+  'http://localhost:8080',
+  'http://127.0.0.1:8080',
+]);
 
-function jsonResponse(body: unknown, status = 200): Response {
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = (req.headers.get('origin') || '').trim();
+  const allowedOrigin = ALLOWED_ORIGINS.has(origin) ? origin : 'https://spasimirastoyanova.github.io';
+  return {
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Vary': 'Origin',
+  };
+}
+
+function jsonResponse(req: Request, body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+    headers: { ...getCorsHeaders(req), 'Content-Type': 'application/json; charset=utf-8' },
   });
+}
+
+function isValidEmail(email: string): boolean {
+  if (!email || email.length > 254) return false;
+  if (email.includes('/') || email.includes('\\') || email.includes('..')) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
 function normalizeEmail(raw: unknown): string {
@@ -45,18 +67,18 @@ async function makeDocNotifKey(email: string, fileName: string): Promise<string>
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: getCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+    return jsonResponse(req, { ok: false, error: 'Method not allowed' }, 405);
   }
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     if (!supabaseUrl || !serviceRoleKey) {
-      return jsonResponse({ ok: false, error: 'Missing Supabase server configuration' }, 500);
+      return jsonResponse(req, { ok: false, error: 'Missing Supabase server configuration' }, 500);
     }
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
@@ -68,8 +90,8 @@ Deno.serve(async (req: Request) => {
     const email = normalizeEmail(body?.email);
     const pin = String(body?.pin ?? '').trim();
 
-    if (!email || !email.includes('@') || email.includes('/') || email.includes('\\') || email.includes('..')) {
-      return jsonResponse({ ok: false, code: 'INVALID_EMAIL', error: 'Невалиден имейл адрес.' }, 400);
+    if (!isValidEmail(email)) {
+      return jsonResponse(req, { ok: false, code: 'INVALID_EMAIL', error: 'Невалиден имейл адрес.' }, 400);
     }
 
     const listFolderFiles = async (folder: string) => {
@@ -102,12 +124,12 @@ Deno.serve(async (req: Request) => {
     if (action === 'notif_keys') {
       const files = await listFolderFiles(email);
       const keys = await Promise.all(files.map((f) => makeDocNotifKey(email, f.name)));
-      return jsonResponse({ ok: true, keys });
+      return jsonResponse(req, { ok: true, keys });
     }
 
     // Всички останали действия изискват валиден ПИН на служителя
     if (!pin) {
-      return jsonResponse({ ok: false, code: 'NO_PIN_PROVIDED', error: 'Необходим е личен ПИН / парола.' }, 401);
+      return jsonResponse(req, { ok: false, code: 'NO_PIN_PROVIDED', error: 'Необходим е личен ПИН / парола.' }, 401);
     }
 
     const { data: authRes, error: authErr } = await supabaseAdmin.rpc('verify_worker_pin', {
@@ -116,10 +138,12 @@ Deno.serve(async (req: Request) => {
     });
 
     if (authErr) {
-      return jsonResponse({ ok: false, error: authErr.message }, 500);
+      console.error('verify_worker_pin error:', authErr);
+      return jsonResponse(req, { ok: false, error: 'Грешка при проверка на достъпа.' }, 500);
     }
     if (!authRes || authRes.ok !== true) {
       return jsonResponse(
+        req,
         {
           ok: false,
           code: authRes?.code ?? 'UNAUTHORIZED',
@@ -135,7 +159,7 @@ Deno.serve(async (req: Request) => {
     if (action === 'worker_list') {
       const files = await listFolderFiles(verifiedEmail);
       if (files.length === 0) {
-        return jsonResponse({ ok: true, files: [] });
+        return jsonResponse(req, { ok: true, files: [] });
       }
 
       const paths = files.map((f) => `${verifiedEmail}/${f.name}`);
@@ -144,7 +168,8 @@ Deno.serve(async (req: Request) => {
         .createSignedUrls(paths, 1800);
 
       if (signErr) {
-        return jsonResponse({ ok: false, error: signErr.message }, 500);
+        console.error('createSignedUrls error:', signErr);
+        return jsonResponse(req, { ok: false, error: 'Грешка при генериране на линкове.' }, 500);
       }
 
       const urlMap = new Map<string, string>();
@@ -173,7 +198,7 @@ Deno.serve(async (req: Request) => {
         };
       }));
 
-      return jsonResponse({ ok: true, files: enriched });
+      return jsonResponse(req, { ok: true, files: enriched });
     }
 
     // 3. Генериране на нов временен подписан линк за конкретен файл
@@ -181,7 +206,12 @@ Deno.serve(async (req: Request) => {
       const fileName = String(body?.fileName ?? '').trim();
       const isDownload = Boolean(body?.download);
       if (!isSafeFileName(fileName)) {
-        return jsonResponse({ ok: false, error: 'Невалидно име на файл.' }, 400);
+        return jsonResponse(req, { ok: false, error: 'Невалидно име на файл.' }, 400);
+      }
+
+      const existingFiles = await listFolderFiles(verifiedEmail);
+      if (!existingFiles.some((f) => f.name === fileName)) {
+        return jsonResponse(req, { ok: false, error: 'Файлът не е намерен.' }, 404);
       }
 
       const path = `${verifiedEmail}/${fileName}`;
@@ -191,16 +221,17 @@ Deno.serve(async (req: Request) => {
         .createSignedUrl(path, 600, isDownload ? { download: cleanName } : undefined);
 
       if (error || !data?.signedUrl) {
-        return jsonResponse({ ok: false, error: error?.message || 'Грешка при генериране на линк.' }, 500);
+        console.error('createSignedUrl error:', error);
+        return jsonResponse(req, { ok: false, error: 'Грешка при генериране на линк.' }, 500);
       }
 
-      return jsonResponse({ ok: true, signedUrl: data.signedUrl });
+      return jsonResponse(req, { ok: true, signedUrl: data.signedUrl });
     }
 
-    return jsonResponse({ ok: false, error: 'Unknown action' }, 400);
+    return jsonResponse(req, { ok: false, error: 'Unknown action' }, 400);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return jsonResponse({ ok: false, error: message }, 500);
+    console.error('dossier-files unexpected error:', err);
+    return jsonResponse(req, { ok: false, error: 'Вътрешна грешка на сървъра.' }, 500);
   }
 });
 

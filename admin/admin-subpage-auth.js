@@ -133,16 +133,15 @@
                 isViewer = true;
             } else if (user && user.email) {
                 const cleanEmail = String(user.email).trim().toLowerCase();
+                const safeEmailLike = cleanEmail.replace(/[\\%_]/g, '\\$&');
                 const { data, error } = await client
                     .from('admin_roles')
                     .select('role')
-                    .ilike('email', cleanEmail)
+                    .ilike('email', safeEmailLike)
                     .limit(1);
                 if (error) {
-                    if (error.code !== '42P01') {
-                        console.warn('detectViewerRole failed closed due to query error:', error);
-                        isViewer = true;
-                    }
+                    console.warn('detectViewerRole failed closed due to query error:', error);
+                    isViewer = true;
                 } else if (data && data.length > 0 && String(data[0].role || '').trim().toLowerCase() === 'viewer') {
                     isViewer = true;
                 }

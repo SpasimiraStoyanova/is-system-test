@@ -278,7 +278,7 @@ async function fetchDynamicData() {
         throw (plansRes.error || reportsRes.error || skladRes.error || invRes.error);
     }
 
-    let activePlans = (plansRes.data || []).filter(p => ['Активен', 'Завършен', 'Опакован'].includes(p['Статус']));
+    let activePlans = (plansRes.data || []).filter(p => ['Активен', 'Завършен', 'Опакован', '📦 Опакован'].includes(p['Статус']));
     let realReports = (reportsRes.data || []).filter(r => r['Оператор'] !== '💉 СИСТЕМА (Виртуална компенсация)' && !String(r['ID План'] || '').startsWith('PROBA_'));
     
     let invData = invRes.data || [];

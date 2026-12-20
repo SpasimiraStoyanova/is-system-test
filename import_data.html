@@ -3,50 +3,64 @@
 <head>
     <meta charset="UTF-8">
     <title>Импорт на данни (Prod -> Test)</title>
-    <!-- Зареждаме Supabase JS Library директно от CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <style>
-        body { font-family: sans-serif; padding: 20px; }
-        button { padding: 10px 20px; font-size: 16px; cursor: pointer; }
+        body { font-family: sans-serif; padding: 20px; max-width: 780px; }
+        label { display: block; font-weight: 700; margin-top: 12px; margin-bottom: 4px; }
+        input { width: 100%; max-width: 640px; padding: 8px 10px; box-sizing: border-box; }
+        button { padding: 10px 20px; font-size: 16px; cursor: pointer; margin-top: 16px; }
         #log { margin-top: 20px; padding: 10px; background: #f0f0f0; border-radius: 5px; min-height: 200px; white-space: pre-wrap; }
     </style>
 </head>
 <body>
 
     <h2>Импорт на Номенклатура, БОМ, Маршрути и Буфери от Реалната към Тестовата база</h2>
-    <p>Натиснете бутона, за да стартирате процеса.</p>
+    <p>Изисква се админ вход. Ключовете на PROD базата вече не се пазят в кода — въведете ги ръчно само при нужда.</p>
+
+    <label for="prodUrl">PROD Supabase URL:</label>
+    <input id="prodUrl" type="url" autocomplete="off" placeholder="https://xxxxxxxxxxxx.supabase.co">
+
+    <label for="prodKey">PROD Supabase Anon Key:</label>
+    <input id="prodKey" type="password" autocomplete="off" placeholder="Въведете PROD ключ...">
+
     <button onclick="startImport()">▶ СТАРТИРАЙ ИМПОРТА</button>
 
     <div id="log"></div>
 
     <script>
+        const testUrl = 'https://zdythzcgcjxwbxufunuh.supabase.co';
+        const testKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
+        const client = window.supabase.createClient(testUrl, testKey, {
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
+
         const logEl = document.getElementById('log');
         function log(msg) {
             logEl.textContent += msg + "\n";
-            console.log(msg);
         }
 
         async function startImport() {
-            log("Инициализиране на връзките към базите...");
+            if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+                window.showViewerReadOnlyAlert?.();
+                return;
+            }
+            const prodUrl = (document.getElementById('prodUrl').value || '').trim();
+            const prodKey = (document.getElementById('prodKey').value || '').trim();
+            if (!prodUrl || !prodKey) {
+                log('❌ Моля, въведете PROD URL и PROD ключ.');
+                return;
+            }
+            if (!confirm('Сигурни ли сте, че искате да импортирате данни от PROD в TEST базата?')) return;
 
-            // Реалната (PROD) база данни
-            const prodUrl = 'https://aoekbmhgbohsgpwqsizv.supabase.co';
-            const prodKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFvZWtibWhnYm9oc2dwd3FzaXp2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY5NDU1OTEsImV4cCI6MjEwMjUyMTU5MX0.ikCySPlyg0kPHt0sx34pndAWJAJ9tVCyWonBuG-lLQU';
+            log("Инициализиране на връзката към PROD...");
             const prodClient = window.supabase.createClient(prodUrl, prodKey);
-
-            // Тестовата (TEST) база данни
-            const testUrl = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-            const testKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-            const testClient = window.supabase.createClient(testUrl, testKey);
-
             const tablesToCopy = ['Номенклатура', 'bom', 'marshruti', 'sklad_bufferi', 'sklad'];
 
             for (const table of tablesToCopy) {
                 log(`\n--- Обработка на таблица: ${table} ---`);
                 log(`Извличане от реалната база...`);
-                
-                let { data, error } = await prodClient.from(table).select('*').limit(100000);
-                
+
+                const { data, error } = await prodClient.from(table).select('*').limit(100000);
                 if (error) {
                     log(`❌ Грешка при извличане от ${table}: ${error.message}`);
                     continue;
@@ -56,9 +70,7 @@
 
                 if (data.length > 0) {
                     log(`Започва импортиране в тестовата база...`);
-                    
-                    let { error: insErr } = await testClient.from(table).insert(data);
-                    
+                    const { error: insErr } = await client.from(table).insert(data);
                     if (insErr) {
                         log(`❌ Грешка при импортиране в ${table}: ${insErr.message}`);
                     } else {
@@ -69,8 +81,9 @@
                 }
             }
 
-            log(`\n🎉 Импортът приключи! Можете да затворите този прозорец и да рефрешнете системата си.`);
+            log(`\n🎉 Импортът приключи!`);
         }
     </script>
+    <script src="admin/admin-subpage-auth.js"></script>
 </body>
 </html>

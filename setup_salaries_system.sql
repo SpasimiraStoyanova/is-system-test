@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Този скрипт дава anon SELECT достъп до salary_monthly_logs и personal. Използвайте setup_worker_pin_and_salary_security.sql и setup_security_hardening_v2.sql!';
+END $$;
+
 -- ==============================================================
 -- Скрипт за Система "Заплати, Бонуси & Мотивация" (AMCI MES)
 -- Включва: Създаване на таблици + Сигурност за достъп от Терминала и Админа

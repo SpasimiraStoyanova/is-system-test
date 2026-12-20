@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Този скрипт отваря публичен достъп до dosieta и storage.objects. Използвайте setup_dosieta_private_and_photos_bucket.sql и setup_security_hardening_v2.sql!';
+END $$;
+
 -- ==============================================================
 -- Скрипт за Тестовата База Данни (Supabase: zdythzcgcjxwbxufunuh)
 -- 1. Създава публичен storage bucket 'dosieta'

@@ -327,7 +327,7 @@
                 return;
             }
             isCheckingInSubmit = true;
-            if (submitBtn) submitBtn.disabled = true;
+            if (btn) btn.disabled = true;
 
             try {
                 Swal.fire({ title: 'Проверка...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
@@ -352,6 +352,8 @@
                         Swal.fire('Непознат имейл!', 'Този имейл адрес не е регистриран в списъка на персонала. Моля, проверете за грешка или се свържете с администратор.', 'error');
                     } else if (code === 'BLOCKED') {
                         Swal.fire('Отказан достъп!', 'Достъпът на вашия профил е временно блокиран.', 'error');
+                    } else if (code === 'PIN_LOCKED') {
+                        Swal.fire('🔒 Достъпът е блокиран!', authRes.error || 'Въведени са 3 поредни грешни ПИН кода. Обърнете се към администратор за отключване.', 'warning');
                     } else if (code === 'NO_PIN') {
                         Swal.fire('Няма зададен ПИН!', authRes.error || 'За вашия профил все още не е зададен ПИН / парола. Моля, обърнете се към администратор.', 'info');
                     } else {
@@ -473,7 +475,7 @@
                 Swal.fire('❌ Грешка при връзката', (err && err.message) ? err.message : 'Моля, проверете интернета си и опитайте отново.', 'error');
             } finally {
                 isCheckingInSubmit = false;
-                if (submitBtn) submitBtn.disabled = false;
+                if (btn) btn.disabled = false;
             }
         }
     </script>

@@ -485,9 +485,10 @@ window.openToolingOrderModal = async function(reqId) {
         if (defaultSupplier) {
             defaultEmail = localStorage.getItem('tooling_supplier_email_' + defaultSupplier.trim().toLowerCase()) || '';
             if (!defaultEmail) {
+                const safeSupLike = defaultSupplier.trim().replace(/[\\%_]/g, '\\$&');
                 const { data: prevSuppliers } = await client.from('porachki_materiali')
                     .select('"Имейл на доставчик"')
-                    .ilike('Доставчик', `%${defaultSupplier.trim()}%`)
+                    .ilike('Доставчик', `%${safeSupLike}%`)
                     .limit(1);
                 if (prevSuppliers && prevSuppliers.length > 0 && prevSuppliers[0]['Имейл на доставчик']) {
                     defaultEmail = prevSuppliers[0]['Имейл на доставчик'];
@@ -602,9 +603,10 @@ window.openToolingOrderModal = async function(reqId) {
                 await client.from('tooling_inventory').update(updPayload).eq('id', invItemId);
             } else {
                 const cleanTool = (req.tool_item || '').split(' - ')[0].trim();
+                const safeToolLike = cleanTool.replace(/[\\%_]/g, '\\$&');
                 let updPayload = { order_status: 'Поръчано' };
                 if (formValues.supplier) updPayload.supplier = formValues.supplier;
-                await client.from('tooling_inventory').update(updPayload).ilike('item_code', cleanTool);
+                await client.from('tooling_inventory').update(updPayload).ilike('item_code', safeToolLike);
             }
 
             // 3. АВТОМАТИЧНО отваряне на Gmail с предварително заредена бланка

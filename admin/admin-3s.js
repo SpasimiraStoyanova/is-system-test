@@ -788,8 +788,13 @@ function render3sLogsSubTab() {
 }
 
 function preview3sPhoto(url) {
+    const cleanUrl = String(url || '').trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+        Swal.fire('Невалиден линк', 'Адресът на снимката не е валиден HTTP/HTTPS линк.', 'warning');
+        return;
+    }
     Swal.fire({
-        imageUrl: url,
+        imageUrl: cleanUrl,
         imageAlt: 'Снимка от 3S одит',
         width: 600,
         showCloseButton: true,

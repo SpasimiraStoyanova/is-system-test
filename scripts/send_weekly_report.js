@@ -394,7 +394,7 @@ async function run() {
           <!-- Footer -->
           <tr>
             <td style="background:#f8fafc; padding:20px 32px; border-top:1px solid #e2e8f0; font-size:12px; color:#94a3b8; text-align:center;">
-              Този имейл е генериран автоматично за <b>${RECIPIENT_EMAIL}</b> от облачната система AMCI MES/ERP.<br>
+              Този имейл е генериран автоматично за <b>${escapeHtml(RECIPIENT_EMAIL)}</b> от облачната система AMCI MES/ERP.<br>
               График на изпращане: Всеки понеделник сутрин до 08:30 ч.
             </td>
           </tr>
@@ -407,6 +407,9 @@ async function run() {
 </html>
     `;
 
+    if (!RESEND_API_KEY) {
+        throw new Error('Липсва RESEND_API_KEY environment променлива.');
+    }
     console.log(`Sending email to ${RECIPIENT_EMAIL} via Resend...`);
 
     const resendRes = await fetch('https://api.resend.com/emails', {

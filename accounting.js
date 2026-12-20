@@ -1329,7 +1329,7 @@ window.restoreArchivedInvoice = function (id) {
             toast: true,
             position: 'top-end',
             icon: 'success',
-            title: `Фактура № ${item.invoice_number} е заредена успешно!`,
+            title: `Фактура № ${escapeAccHtml(item.invoice_number)} е заредена успешно!`,
             showConfirmButton: false,
             timer: 2500
         });
@@ -1469,7 +1469,7 @@ window.deleteArchivedInvoice = async function (id) {
             toast: true,
             position: 'top-end',
             icon: 'success',
-            title: `Фактура № ${num} беше изтрита.`,
+            title: `Фактура № ${escapeAccHtml(num)} беше изтрита.`,
             showConfirmButton: false,
             timer: 2000
         });

@@ -5,6 +5,8 @@ let transformAvailableQty = 0;
 let currentSourceResolver = null;
 
 async function openTransformModal() {
+    currentSourceResolver = null;
+    transformAvailableQty = 0;
     document.getElementById('transformModalBackdrop').style.display = 'flex';
     document.getElementById('transQtyInput').value = '';
     document.getElementById('transTargetSelect').innerHTML = '<option value="">-- Изберете Цел --</option>';
@@ -88,6 +90,8 @@ async function openTransformModal() {
 }
 
 function onTransformSourceChange() {
+    currentSourceResolver = null;
+    transformAvailableQty = 0;
     let sourceId = document.getElementById('transSourceSelect').value;
     let opSelect = document.getElementById('transOpSelect');
     opSelect.innerHTML = '<option value="">-- Изберете Операция --</option>';
@@ -248,10 +252,14 @@ async function executeTransformation(btnEl) {
             if (targetFetchErr) throw targetFetchErr;
 
             if (targetExists && targetExists.length > 0) {
-                const targetRec = targetExists.find(r =>
+                const exactTarget = targetExists.find(r =>
                     String(r['ID Детайл'] || '').trim() === cleanTarget &&
                     String(r['Операция'] || '').trim() === cleanOp
-                ) || targetExists[0];
+                );
+                if (!exactTarget && targetExists.length > 1) {
+                    throw new Error(`Намерени са няколко двусмислени записа за "${cleanTarget}" / "${cleanOp}" в склада.`);
+                }
+                const targetRec = exactTarget || targetExists[0];
                 const origTargetQty = parseFloat(targetRec['Количество'] || 0);
                 const { error: err2 } = await client.from('inventory')
                     .update({ 'Количество': origTargetQty + qty })

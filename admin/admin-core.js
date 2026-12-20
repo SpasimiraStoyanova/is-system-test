@@ -57,7 +57,7 @@ window.applyFinanceVisibilityGuards = function () {
     const allowed = window.canViewFinance();
     const unlocked = window.isFinanceUnlocked();
 
-    ['navSalariesBtn', 'subTabBtnSalaries'].forEach(btnId => {
+    ['subTabBtnSalaries'].forEach(btnId => {
         const el = document.getElementById(btnId);
         if (el) {
             el.style.display = allowed ? '' : 'none';
@@ -141,9 +141,9 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
         title: '🔐 Финансов ПИН / Парола',
         html: `
             <div style="font-size:0.9em; color:#475569; margin-bottom:10px;">
-                ${actionLabel}
+                ${typeof escapeHtml === 'function' ? escapeHtml(actionLabel) : String(actionLabel || '').replace(/[&<>"']/g, '')}
             </div>
-            <input id="swalFinancePinInp" type="text" name="fin_pin_unlock" autocomplete="off" data-lpignore="true" placeholder="Въведете парола / ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800; -webkit-text-security: disc;">
+            <input id="swalFinancePinInp" type="password" name="fin_pin_unlock" autocomplete="new-password" data-lpignore="true" placeholder="Въведете парола / ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800;">
         `,
         showCancelButton: true,
         confirmButtonText: '🔓 Отключи',
@@ -218,15 +218,15 @@ window.openChangeFinancePinModal = async function () {
                 </div>
                 <div>
                     <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Текуща финансова парола / ПИН:</label>
-                    <input id="swalFinOldPin" type="text" name="fin_old_pin" autocomplete="off" data-lpignore="true" placeholder="••••••" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em; -webkit-text-security: disc;">
+                    <input id="swalFinOldPin" type="password" name="fin_old_pin" autocomplete="current-password" data-lpignore="true" placeholder="••••••" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em;">
                 </div>
                 <div>
                     <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Нова парола / ПИН (поне 4 символа):</label>
-                    <input id="swalFinNewPin1" type="text" name="fin_new_pin_1" autocomplete="off" data-lpignore="true" placeholder="Минимум 4 символа" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em; -webkit-text-security: disc;">
+                    <input id="swalFinNewPin1" type="password" name="fin_new_pin_1" autocomplete="new-password" data-lpignore="true" placeholder="Минимум 4 символа" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em;">
                 </div>
                 <div>
                     <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Повторете новата парола / ПИН:</label>
-                    <input id="swalFinNewPin2" type="text" name="fin_new_pin_2" autocomplete="off" data-lpignore="true" placeholder="Повторете новата парола" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em; -webkit-text-security: disc;">
+                    <input id="swalFinNewPin2" type="password" name="fin_new_pin_2" autocomplete="new-password" data-lpignore="true" placeholder="Повторете новата парола" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em;">
                 </div>
             </div>
         `,
@@ -488,16 +488,15 @@ async function detectAdminViewerRole(user) {
             isViewer = true;
         } else if (user && user.email) {
             const cleanEmail = String(user.email).trim().toLowerCase();
+            const safeEmailLike = cleanEmail.replace(/[\\%_]/g, '\\$&');
             const { data, error } = await client
                 .from('admin_roles')
                 .select('role')
-                .ilike('email', cleanEmail)
+                .ilike('email', safeEmailLike)
                 .limit(1);
             if (error) {
-                if (error.code !== '42P01') {
-                    console.warn('detectAdminViewerRole failed closed due to query error:', error);
-                    isViewer = true;
-                }
+                console.warn('detectAdminViewerRole failed closed due to query error:', error);
+                isViewer = true;
             } else if (data && data.length > 0 && String(data[0].role || '').trim().toLowerCase() === 'viewer') {
                 isViewer = true;
             }
@@ -526,11 +525,7 @@ window.getAdminEmail = function () {
     if (currentAdminUser && currentAdminUser.email) {
         return String(currentAdminUser.email).trim();
     }
-    try {
-        return (localStorage.getItem('last_admin_email') || '').trim();
-    } catch (e) {
-        return '';
-    }
+    return '';
 };
 
 window.getAdminDisplayName = function () {
@@ -1419,7 +1414,17 @@ async function deleteSelectedItems() {
     if (res.isConfirmed) {
         try {
             Swal.fire({ title: 'Изтриване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-            const keysToDelete = Array.from(selectedIndices).map(idx => globalRows[idx][config.key]);
+            if (!config || !config.key) {
+                Swal.fire('Грешка', 'Липсва конфигурация за ключ на таблицата.', 'error');
+                return;
+            }
+            const keysToDelete = Array.from(selectedIndices)
+                .map(idx => (globalRows[idx] ? globalRows[idx][config.key] : undefined))
+                .filter(k => k !== undefined && k !== null && k !== '');
+            if (keysToDelete.length === 0) {
+                Swal.fire('Внимание', 'Няма валидни записи за изтриване.', 'warning');
+                return;
+            }
             const { error } = await client.from(config.table).delete().in(config.key, keysToDelete);
             if (error) throw error;
             selectedIndices.clear(); updateMassActionBar();
@@ -2075,8 +2080,9 @@ function buildDynamicTableRow(item, trueIndex, config) {
         if (f.hideOnAdd || f.hideInTable || isPersonalFinanceFieldHidden(f)) return; const td = document.createElement('td'); let val = item[f.name] !== undefined && item[f.name] !== null ? item[f.name] : '';
 
         if (currentTab === 'personal' && f.name === 'Статус') {
-            if (val === 'Активен') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${val}</span>`;
-            else td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🛑 ${val}</span>`;
+            const safeStatusVal = escapeHtml(val);
+            if (val === 'Активен') td.innerHTML = `<span style="background:#dcfce7; color:#15803d; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🟢 ${safeStatusVal}</span>`;
+            else td.innerHTML = `<span style="background:#fee2e2; color:#b91c1c; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">🛑 ${safeStatusVal}</span>`;
             row.appendChild(td); return;
         }
 
@@ -2123,7 +2129,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
             let pct = item['__pct'] !== undefined ? item['__pct'] : 0;
             let done = item['__doneQty'] !== undefined ? item['__doneQty'] : 0;
             let target = item['__targetQty'] !== undefined ? item['__targetQty'] : (parseFloat(item['Целево количество']) || 0);
-            let lastOp = item['__lastOp'] ? ` | Последна оп.: ${item['__lastOp']}` : '';
+            let lastOp = item['__lastOp'] ? ` | Последна оп.: ${escapeHtml(item['__lastOp'])}` : '';
 
             let barColor = 'linear-gradient(90deg, #10b981, #059669)';
             let badgeBg = '#dcfce7';
@@ -3262,7 +3268,13 @@ async function saveForm(e) {
                     let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
                     if (upsertErr) throw upsertErr;
 
-                    await insertAdminAuditLog({ table_name: tName, action_type: 'MANUAL_ADJUSTMENT', old_data: { "Количество": currentStock }, new_data: auditNewData });
+                    const rollbackInventory = async () => {
+                        try {
+                            await client.from(tName).upsert([{ "ID Детайл": exactDet, "Операция": exactOp, "Количество": currentStock }], { onConflict: 'ID Детайл, Операция' });
+                        } catch (rbErr) {
+                            console.error('Inventory rollback failed:', rbErr);
+                        }
+                    };
 
                     if (qty !== 0) {
                         let otchetiPayload = {
@@ -3275,7 +3287,10 @@ async function saveForm(e) {
                             "Дата": new Date().toISOString()
                         };
                         const { error: otchErr } = await client.from('otcheti').insert([otchetiPayload]);
-                        if (otchErr) throw otchErr;
+                        if (otchErr) {
+                            await rollbackInventory();
+                            throw otchErr;
+                        }
                     }
 
                     if (defectsQty > 0) {
@@ -3289,8 +3304,13 @@ async function saveForm(e) {
                             "Дата": new Date().toISOString()
                         };
                         const { error: brakErr } = await client.from('otcheti').insert([brakPayload]);
-                        if (brakErr) throw brakErr;
+                        if (brakErr) {
+                            await rollbackInventory();
+                            throw brakErr;
+                        }
                     }
+
+                    await insertAdminAuditLog({ table_name: tName, action_type: 'MANUAL_ADJUSTMENT', old_data: { "Количество": currentStock }, new_data: auditNewData });
                 }
 
                 if (bufferQty !== 0 || scrapInput !== "") {
@@ -4637,7 +4657,7 @@ async function fetchAuditLogs() {
         html += '<thead style="background:#e2e8f0; color:#475569;"><tr><th style="padding:10px; border:1px solid #cbd5e1; text-align:left; width:150px;">Време</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:left; width:170px;">Потребител</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:left; width:120px;">Таблица</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:center; width:90px;">Действие</th><th style="padding:10px; border:1px solid #cbd5e1; text-align:left;">Детайли</th></tr></thead><tbody>';
 
         visibleData.forEach(log => {
-            let dateStr = new Date(log.changed_at).toLocaleString('bg-BG');
+            let dateStr = new Date(normalizeUtcIsoString(log.changed_at)).toLocaleString('bg-BG');
             let actorBadge = formatAuditActorBadge(resolveAuditActor(log));
             let actionBadge = '';
             if (log.action_type === 'DELETE') actionBadge = '<span style="background:#fee2e2; color:#b91c1c; padding:3px 8px; border-radius:12px; font-weight:bold; font-size:0.8em;">ИЗТРИВАНЕ</span>';
@@ -4842,8 +4862,9 @@ window.openMaterialDossier = async function (materialCode) {
                 }
                 return { data: resArr.flatMap(r => (r && r.data) ? r.data : []) };
             };
+            const safeCleanCodeLike = typeof safeDosCode !== 'undefined' ? safeDosCode : String(cleanCode || '').replace(/[\\%_]/g, '\\$&');
             const [selfOtchRes, parentOtchRes, parentRoutesRes] = await Promise.all([
-                window.fetchAllAdminRows('otcheti', '*', q => q.ilike('ID Детайл', cleanCode), { column: 'Дата', ascending: false }),
+                window.fetchAllAdminRows('otcheti', '*', q => q.ilike('ID Детайл', safeCleanCodeLike), { column: 'Дата', ascending: false }),
                 fetchSafeByList('otcheti', 'ID Детайл', parentCodes, 'Дата'),
                 fetchSafeByList('marshruti', 'Код на детайла', parentCodes, null)
             ]);
@@ -5462,15 +5483,16 @@ window.openSilentLocationCheckModal = async function () {
                         const pingMs = new Date(normalizeUtcIsoString(pingTime)).getTime();
                         const windowStart = new Date((Number.isFinite(pingMs) ? pingMs : Date.now()) - 120000).toISOString();
                         const windowEnd = new Date((Number.isFinite(pingMs) ? pingMs : Date.now()) + 120000).toISOString();
+                        const safePingEmailLike = String(pingTargetEmail).trim().replace(/[\\%_]/g, '\\$&');
                         const { data: existingRows } = await client.from('chekiraniya')
                             .select('id')
-                            .ilike('Имейл', pingTargetEmail)
+                            .ilike('Имейл', safePingEmailLike)
                             .eq('Действие', 'Проверка локация')
                             .gte('Време', windowStart)
                             .lte('Време', windowEnd);
 
                         if (!existingRows || existingRows.length === 0) {
-                            const coords = (resultData.result_lat && resultData.result_lng) ? `${resultData.result_lat},${resultData.result_lng}` : 'Няма GPS';
+                            const coords = (resultData.result_lat != null && resultData.result_lng != null) ? `${resultData.result_lat},${resultData.result_lng}` : 'Няма GPS';
                             await client.from('chekiraniya').insert([{
                                 "Имейл": pingTargetEmail,
                                 "Действие": "Проверка локация",

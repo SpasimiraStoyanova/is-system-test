@@ -1,4 +1,9 @@
 
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
 supabase.exe
 supabase.tar.gz
 supabase-go.exe

@@ -326,10 +326,21 @@ async function loadWorkerPassword(email) {
     const normalizedEmail = (email || '').toLowerCase().trim();
     if (!normalizedEmail) return;
     try {
-        const { data, error } = await fetchAllPersonnelRows('personal', 'id, Имейл, password');
-        if (error) throw error;
-        const match = (data || []).find(r => (r['Имейл'] || '').toLowerCase().trim() === normalizedEmail);
-        const hasPin = Boolean(match && String(match.password || '').trim());
+        let hasPin = false;
+        const { data: rpcRes, error: rpcErr } = await client.rpc('has_worker_pin', { p_email: normalizedEmail });
+        if (!rpcErr && typeof rpcRes === 'boolean') {
+            hasPin = rpcRes;
+        } else {
+            const safeEmailLike = normalizedEmail.replace(/[\\%_]/g, '\\$&');
+            const { data, error } = await client
+                .from('personal')
+                .select('id, Имейл, password')
+                .ilike('Имейл', safeEmailLike)
+                .limit(1);
+            if (error) throw error;
+            const match = (data || [])[0];
+            hasPin = Boolean(match && String(match.password || '').trim());
+        }
         pwInput.value = '';
         pwInput.placeholder = hasPin ? 'Въведете нов ПИН за смяна...' : 'Въведете ПИН (напр. 1234)...';
         if (pwStatus) {
@@ -514,11 +525,12 @@ async function loadWorkerEquipmentProtocols() {
     if (!list) return;
     list.innerHTML = '<div style="padding:25px; text-align:center; color:#64748b;">Зареждане на зачислена екипировка и протоколи... 🦺</div>';
     try {
-        const safeEsc = (typeof escapeHtml === 'function') ? escapeHtml : (str => String(str || '').replace(/[&<>"']/g, ''));
+        const safeEsc = (typeof escapeHtml === 'function') ? escapeHtml : (str => String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+        const safeFolderEmailLike = String(currentFolderEmail || '').trim().replace(/[\\%_]/g, '\\$&');
         const { data: protocols, error } = await client
             .from('equipment_protocols')
             .select('*')
-            .ilike('worker_email', currentFolderEmail)
+            .ilike('worker_email', safeFolderEmailLike)
             .order('created_at', { ascending: false });
 
         if (error) {
@@ -548,7 +560,7 @@ async function loadWorkerEquipmentProtocols() {
                         Чакащи подпис с ПИН: <b style="color:${pendingSignCount > 0 ? '#ea580c' : '#15803d'};">${pendingSignCount}</b>
                     </div>
                 </div>
-                <button type="button" class="btn-primary" onclick="if(typeof openCreateEquipmentProtocolModal==='function') openCreateEquipmentProtocolModal('${safeEsc(currentFolderEmail)}')" style="background:#ea580c; padding:7px 14px; font-size:0.85em; font-weight:800; border-radius:8px; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                <button type="button" class="btn-primary" data-email="${safeEsc(currentFolderEmail)}" onclick="if(typeof openCreateEquipmentProtocolModal==='function') openCreateEquipmentProtocolModal(this.dataset.email)" style="background:#ea580c; padding:7px 14px; font-size:0.85em; font-weight:800; border-radius:8px; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
                     <span>➕</span> <span>Нов Протокол за този служител</span>
                 </button>
             </div>
@@ -618,7 +630,7 @@ async function loadWorkerEquipmentProtocols() {
         list.innerHTML = summaryHeader + itemsHtml;
 
     } catch (err) {
-        list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на зачислените вещи: ${err.message}</div>`;
+        list.innerHTML = `<div style="color:#ef4444; padding:15px;">Грешка при зареждане на зачислените вещи: ${personnelEsc(err.message)}</div>`;
     }
 }
 
@@ -629,7 +641,8 @@ async function loadWorker3sAudits() {
 
     try {
         let workerName = '';
-        const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', currentFolderEmail).limit(1);
+        const safeEmailLike3s = String(currentFolderEmail || '').trim().replace(/[\\%_]/g, '\\$&');
+        const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', safeEmailLike3s).limit(1);
         if (pData && pData.length > 0 && pData[0]['Име']) {
             workerName = pData[0]['Име'];
         }
@@ -795,7 +808,8 @@ async function loadWorkerBonuses() {
 async function loadWorkerAttendance() {
     const tbody = document.getElementById('workerAttList'); tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Зареждане...</td></tr>';
     try {
-        const { data, error } = await client.from('chekiraniya').select('*').ilike('Имейл', currentFolderEmail).order('Време', { ascending: false }).limit(100); if (error) throw error;
+        const safeEmailLikeAtt = String(currentFolderEmail || '').trim().replace(/[\\%_]/g, '\\$&');
+        const { data, error } = await client.from('chekiraniya').select('*').ilike('Имейл', safeEmailLikeAtt).order('Време', { ascending: false }).limit(100); if (error) throw error;
         if (!data || data.length === 0) { tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:#94a3b8;">Няма записи.</td></tr>'; return; }
         let html = '';
         data.forEach(item => {
@@ -836,7 +850,8 @@ async function loadWorkerAttendance() {
 async function loadWorkerWork() {
     const tbody = document.getElementById('workerWorkList'); tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Зареждане...</td></tr>';
     try {
-        const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', currentFolderEmail).limit(1);
+        const safeEmailLikeWork = String(currentFolderEmail || '').trim().replace(/[\\%_]/g, '\\$&');
+        const { data: pData } = await client.from('personal').select('Име').ilike('Имейл', safeEmailLikeWork).limit(1);
         let operatorName = (pData && pData.length > 0) ? pData[0]['Име'] : null;
 
         let query = client.from('otcheti').select('*')
@@ -946,7 +961,6 @@ async function loadWorkerDocs() {
     listDiv.innerHTML = '<div style="text-align:center; padding:25px; color:#64748b;"><span style="font-size:1.4em;">⏳</span> Зареждане на документи от досието...</div>';
 
     try {
-        console.log('Loading worker docs for:', currentFolderEmail);
         let allFiles = [];
         let storageOffset = 0;
         const STORAGE_PAGE_SIZE = 100;
@@ -962,7 +976,6 @@ async function loadWorkerDocs() {
             storageOffset += STORAGE_PAGE_SIZE;
         }
 
-        console.log('Received worker docs:', allFiles);
         currentWorkerDocs = allFiles.filter(f => f.name && f.name !== '.emptyFolderPlaceholder');
         // Sort newest first
         currentWorkerDocs.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
@@ -1111,6 +1124,28 @@ async function uploadWorkerDoc() {
 
     if (!currentFolderEmail) {
         Swal.fire('Грешка', 'Няма избран служител.', 'error');
+        return;
+    }
+
+    const ALLOWED_DOC_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt', 'rtf', 'odt', 'ods']);
+    const MAX_DOC_SIZE_BYTES = 15 * 1024 * 1024;
+    const rawExt = String(file.name || '').split('.').pop().toLowerCase();
+    if (!rawExt || !ALLOWED_DOC_EXTENSIONS.has(rawExt)) {
+        Swal.fire({
+            icon: 'warning',
+            title: 'Непозволен формат на файл',
+            text: 'Разрешени са само: PDF, изображения (PNG/JPG/WEBP), Office документи (DOC/DOCX/XLS/XLSX/CSV/ODT/ODS) и TXT/RTF.',
+            confirmButtonColor: '#4338ca'
+        });
+        return;
+    }
+    if (file.size > MAX_DOC_SIZE_BYTES) {
+        Swal.fire({
+            icon: 'warning',
+            title: 'Файлът е твърде голям',
+            text: 'Максималният допустим размер е 15 MB.',
+            confirmButtonColor: '#4338ca'
+        });
         return;
     }
 
@@ -1263,14 +1298,31 @@ async function runInvisibleAutoCheckout() {
             for (let item of toCheckout) {
                 let email = String(item['Имейл'] || '').trim();
                 let name = emailToName[email.toLowerCase()];
-                if (name) {
-                    const safeName = String(name).replace(/[\\%_]/g, '\\$&');
-                    await client.from('otcheti').delete().ilike('Оператор', safeName).eq('Статус', 'Започната');
-                }
-                if (email) {
-                    const safeEmail = String(email).replace(/[\\%_]/g, '\\$&');
-                    await client.from('otcheti').delete().ilike('Оператор', safeEmail).eq('Статус', 'Започната');
-                }
+                const cutoffIso = item['Време'];
+                const cutoffMs = new Date(cutoffIso).getTime();
+                const cleanStaleStartedRows = async (operatorFilter) => {
+                    const safeVal = String(operatorFilter).replace(/[\\%_]/g, '\\$&');
+                    const { data: openRows } = await client
+                        .from('otcheti')
+                        .select('id, "Време Старт", "Дата"')
+                        .ilike('Оператор', safeVal)
+                        .eq('Статус', 'Започната');
+                    if (!Array.isArray(openRows) || openRows.length === 0) return;
+                    const staleIds = openRows
+                        .filter(r => {
+                            const rawTs = r['Време Старт'] || r['Дата'];
+                            if (!rawTs) return false;
+                            const ms = new Date(normalizePersonnelUtcTs(rawTs)).getTime();
+                            return Number.isFinite(ms) && Number.isFinite(cutoffMs) && ms <= cutoffMs;
+                        })
+                        .map(r => r.id)
+                        .filter(id => id !== undefined && id !== null);
+                    if (staleIds.length > 0) {
+                        await client.from('otcheti').delete().in('id', staleIds);
+                    }
+                };
+                if (name) await cleanStaleStartedRows(name);
+                if (email) await cleanStaleStartedRows(email);
             }
 
             if (window.invalidateAdminCache) window.invalidateAdminCache('chekiraniya');

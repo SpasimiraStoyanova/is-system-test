@@ -1021,7 +1021,7 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
                 </div>
                 ${a.notes ? `<div style="font-size:0.8em; color:#475569; margin-top:3px;">💬 ${dossierEsc(a.notes)}</div>` : ''}
                 ${(a.answers && a.answers._unfulfilled_prev_rec && a.answers._unfulfilled_prev_rec.violated) ? `<div style="font-size:0.78em; color:#b91c1c; font-weight:800; margin-top:3px;">🚫 Нарушение (-15 т. Дисциплина): неизпълнена предходна препоръка${excused3sViolationIds.has(String(a.id)) ? ' [Оправдано]' : ''}</div>` : ''}
-                ${a.photo_url ? `<div style="margin-top:5px;"><a href="${dossierEsc(a.photo_url)}" target="_blank" style="display:inline-flex; align-items:center; gap:4px; background:#eff6ff; color:#1d4ed8; padding:3px 8px; border-radius:5px; font-size:0.78em; font-weight:800; text-decoration:none; border:1px solid #bfdbfe;">🖼️ Отвори снимка от одита</a></div>` : ''}
+                ${(a.photo_url && /^https?:\/\//i.test(String(a.photo_url).trim())) ? `<div style="margin-top:5px;"><a href="${dossierEsc(String(a.photo_url).trim())}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; gap:4px; background:#eff6ff; color:#1d4ed8; padding:3px 8px; border-radius:5px; font-size:0.78em; font-weight:800; text-decoration:none; border:1px solid #bfdbfe;">🖼️ Отвори снимка от одита</a></div>` : ''}
                 ${checklistHtml}
             </div>
         `;

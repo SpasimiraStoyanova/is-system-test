@@ -304,7 +304,7 @@ async function fetchPartAllHistory(query) {
             fetchAllRows(() => client.from('otcheti')
                 .select('*')
                 .in('Статус', ['Отчетено', 'Брак'])
-                .ilike('ID Детайл', `%${query}%`)
+                .ilike('ID Детайл', `%${String(query || '').replace(/[\\%_]/g, '\\$&')}%`)
                 .order('Дата', { ascending: true })
                 .order('id', { ascending: true })),
             fetchAllRows(() => client.from('marshruti')

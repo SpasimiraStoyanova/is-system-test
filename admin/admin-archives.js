@@ -1,4 +1,4 @@
-﻿﻿// admin/admin-archives.js - Месечни Архиви: Йерархия (BOM) на екрана и в Ексел
+﻿// admin/admin-archives.js - Месечни Архиви: Йерархия (BOM) на екрана и в Ексел
 
 // 1. Автоматично или ръчно генериране на месечен архив
 function archEsc(str) {
@@ -64,6 +64,7 @@ const ARCHIVE_BG_MONTH_MAP = {
 };
 
 async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false) {
+    if (typeof isViewerMode === 'function' && isViewerMode()) return;
     try {
         if (!isManual) {
             const checkRes = await client.from('plan')

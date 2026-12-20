@@ -600,8 +600,14 @@
           state.auditors = auditorsData;
           await populateAuditorDropdown();
         }
+      } catch (err) {
+        console.error("Грешка при зареждане на начални данни:", err);
+      }
+    }
 
-        // Load workers from personal table
+    async function loadWorkersAfterAuth() {
+      if (state.workers && state.workers.length > 0) return;
+      try {
         const { data: workersData, error: wErr } = await client
           .from('personal')
           .select('Име, Длъжност, Статус')
@@ -612,7 +618,7 @@
           populateWorkersDropdown();
         }
       } catch (err) {
-        console.error("Грешка при зареждане на начални данни:", err);
+        console.error("Грешка при зареждане на служители:", err);
       }
     }
 
@@ -639,27 +645,8 @@
         select.appendChild(opt);
       });
 
-      // Check if already authenticated in this session
-      const cachedId = sessionStorage.getItem('audit_3s_auth_auditor_id');
-      if (cachedId) {
-        const found = state.auditors.find(a => String(a.id) === String(cachedId));
-        if (found) {
-          select.value = found.id;
-          state.isAuthenticatedAuditor = true;
-          state.selectedAuditor = found;
-          document.getElementById('auditorAuthBadge').style.display = 'flex';
-          document.getElementById('sectorBadgeText').innerText = `Звено: ${found.sector}`;
-          document.getElementById('targetSectionGroup').style.display = 'block';
-          await loadSectorQuestions(found.sector);
-          await loadSectorAreas(found.sector);
-          await loadSectorWorkers(found.sector);
-          await loadPreviousAuditRecommendation();
-          document.getElementById('notesPhotoCard').style.display = 'block';
-          document.getElementById('stickyFooter').style.display = 'flex';
-          checkFormValidity();
-          return;
-        }
-      }
+      // Security: never trust sessionStorage for auditor authentication; always require server-verified PIN
+      try { sessionStorage.removeItem('audit_3s_auth_auditor_id'); } catch (e) {}
 
       // If not authenticated, lock form by default
       lockAuditForm();
@@ -761,13 +748,13 @@
       if (result.isConfirmed) {
         state.isAuthenticatedAuditor = true;
         state.selectedAuditor = candidateAuditor;
-        sessionStorage.setItem('audit_3s_auth_auditor_id', String(candidateAuditor.id));
 
         document.getElementById('auditorSelect').value = candidateAuditor.id;
         document.getElementById('auditorAuthBadge').style.display = 'flex';
         document.getElementById('sectorBadgeText').innerText = `Звено: ${candidateAuditor.sector}`;
         document.getElementById('targetSectionGroup').style.display = 'block';
 
+        await loadWorkersAfterAuth();
         await loadSectorQuestions(candidateAuditor.sector);
         await loadSectorAreas(candidateAuditor.sector);
         await loadSectorWorkers(candidateAuditor.sector);

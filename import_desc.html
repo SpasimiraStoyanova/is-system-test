@@ -7,16 +7,29 @@
     <style>body { font-family: sans-serif; padding: 20px; }</style>
 </head>
 <body>
-    <h2>Importing Descriptions...</h2>
-    <div id="log" style="white-space: pre-wrap; font-family: monospace; background: #f0f0f0; padding: 10px; border: 1px solid #ccc; max-height: 80vh; overflow-y: auto;"></div>
+    <h2>Импорт на описания (Descriptions)</h2>
+    <p>Изисква се админ вход. Натиснете бутона, за да обновите описанията от <code>descriptions.csv</code>.</p>
+    <button id="btnRunImport" onclick="run()">▶ Стартирай импорта</button>
+    <div id="log" style="white-space: pre-wrap; font-family: monospace; background: #f0f0f0; padding: 10px; border: 1px solid #ccc; max-height: 80vh; overflow-y: auto; margin-top: 12px;"></div>
 
-    <script src="app.js?v=2"></script>
     <script>
+        const client = supabase.createClient(
+            'https://zdythzcgcjxwbxufunuh.supabase.co',
+            'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE',
+            { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }
+        );
         function log(msg) {
             document.getElementById('log').innerText += msg + '\n';
         }
 
         async function run() {
+            if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+                window.showViewerReadOnlyAlert?.();
+                return;
+            }
+            if (!confirm('Сигурни ли сте, че искате да обновите описанията в Номенклатура от descriptions.csv?')) return;
+            const btn = document.getElementById('btnRunImport');
+            if (btn) btn.disabled = true;
             try {
                 log("Fetching descriptions.csv...");
                 const response = await fetch('descriptions.csv');
@@ -85,10 +98,11 @@
                 
             } catch(e) {
                 log("ERROR: " + e.message);
+            } finally {
+                if (btn) btn.disabled = false;
             }
         }
-        
-        run();
     </script>
+    <script src="admin/admin-subpage-auth.js"></script>
 </body>
 </html>

@@ -1189,9 +1189,6 @@ function initMonthlyMaterialDeficitsModalHtml() {
                         <span>🚀 Поръчай ВСИЧКИ с 1 клик</span>
                         <span id="badgeOrderAllCount" style="background:rgba(255,255,255,0.25); padding:1px 7px; border-radius:8px; font-size:0.82em;">0</span>
                     </button>
-                    <button type="button" onclick="simulateMaterialDeficit()" style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:7px 11px; border-radius:8px; font-size:0.83em; font-weight:700; cursor:pointer;" title="Добави демонстрационен дефицит (Стомана Ф5: Наличност 10 м, Мин 100 м -> Дефицит 90 м)">
-                        🧪 Демо пример
-                    </button>
                     <button type="button" onclick="checkMonthlyMaterialDeficits(false).then(renderMonthlyDeficitsTable)" style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:7px 10px; border-radius:8px; font-size:0.85em; cursor:pointer;" title="Опресни изчисленията">
                         🔄
                     </button>
@@ -1267,12 +1264,9 @@ function renderMonthlyDeficitsTable() {
             <div style="text-align:center; padding:50px 20px; background:white; border-radius:12px; border:1px dashed #cbd5e1;">
                 <div style="font-size:3em; margin-bottom:10px;">🎉</div>
                 <div style="font-size:1.25em; font-weight:800; color:#15803d; margin-bottom:6px;">Всички суровини са над минималния праг!</div>
-                <div style="font-size:0.9em; color:#64748b; max-width:550px; margin:0 auto 16px auto;">
+                <div style="font-size:0.9em; color:#64748b; max-width:550px; margin:0 auto;">
                     Няма намерени суровини в Склад Материали с наличност по-малка от зададеното Минимално количество. Складът е напълно обезпечен.
                 </div>
-                <button type="button" onclick="simulateMaterialDeficit()" style="background:#7c3aed; color:white; border:none; padding:8px 16px; border-radius:8px; font-weight:800; font-size:0.88em; cursor:pointer; box-shadow:0 3px 6px rgba(124,58,237,0.3);">
-                    🧪 Зареди демо пример: Стомана Ф5 (10м наличност / 100м минимум)
-                </button>
             </div>
         `;
         return;

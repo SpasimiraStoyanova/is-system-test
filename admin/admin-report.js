@@ -88,8 +88,18 @@ function setReportPeriod(period) {
     } else if (period === 'custom') {
         const sVal = document.getElementById('reportCustomStart')?.value;
         const eVal = document.getElementById('reportCustomEnd')?.value;
-        if (sVal) startDate = new Date(sVal + 'T00:00:00');
-        if (eVal) endDate = new Date(eVal + 'T23:59:59');
+        if (sVal) {
+            const parsedStart = new Date(sVal + 'T00:00:00.000');
+            if (!isNaN(parsedStart.getTime())) startDate = parsedStart;
+        }
+        if (eVal) {
+            const parsedEnd = new Date(eVal + 'T23:59:59.999');
+            if (!isNaN(parsedEnd.getTime())) endDate = parsedEnd;
+        }
+        if (startDate && endDate && startDate > endDate) {
+            Swal.fire('Невалиден период', 'Началната дата не може да е след крайната дата.', 'warning');
+            return;
+        }
     }
 
     loadAndRenderExecutiveReport(startDate, endDate);

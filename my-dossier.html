@@ -497,6 +497,7 @@
     };
 
     let currentUser = null;
+    let currentPortalPin = '';
     let allUserDocs = [];
     let currentFilter = 'ALL';
 
@@ -601,15 +602,16 @@
           return;
         }
 
-        // Login successful
+        // Login successful — keep PIN ONLY in memory (never in sessionStorage/localStorage)
+        currentPortalPin = password;
         currentUser = {
           id: authRes.id,
           email: String(authRes.email || email).trim().toLowerCase(),
-          name: authRes.name || email,
-          pin: password
+          name: authRes.name || email
         };
 
-        sessionStorage.setItem('portal_user', JSON.stringify(currentUser));
+        try { sessionStorage.removeItem('portal_user'); } catch (e) {}
+        pwInput.value = '';
         Swal.close();
         showDashboard();
       } catch (err) {
@@ -619,33 +621,12 @@
     }
 
     async function checkSavedSession() {
-      const saved = sessionStorage.getItem('portal_user');
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (!parsed || !parsed.email || !parsed.pin) {
-            sessionStorage.removeItem('portal_user');
-            return;
-          }
-          const { data: authRes, error: authErr } = await portalClient.rpc('verify_worker_pin', {
-            p_email: parsed.email,
-            p_pin: parsed.pin
-          });
-          if (authErr || !authRes || authRes.ok !== true) {
-            sessionStorage.removeItem('portal_user');
-            return;
-          }
-          currentUser = {
-            id: authRes.id,
-            email: String(authRes.email || parsed.email).trim().toLowerCase(),
-            name: authRes.name || parsed.name || parsed.email,
-            pin: parsed.pin
-          };
-          showDashboard();
-        } catch (e) {
+      // Remove any legacy saved portal session that previously stored plaintext PIN
+      try {
+        if (sessionStorage.getItem('portal_user')) {
           sessionStorage.removeItem('portal_user');
         }
-      }
+      } catch (e) {}
     }
 
     function showDashboard() {
@@ -799,8 +780,9 @@
     }
 
     function logout() {
-      sessionStorage.removeItem('portal_user');
+      try { sessionStorage.removeItem('portal_user'); } catch (e) {}
       currentUser = null;
+      currentPortalPin = '';
       document.getElementById('dashboardScreen').style.display = 'none';
       document.getElementById('navUserArea').style.display = 'none';
       document.getElementById('loginScreen').style.display = 'block';
@@ -860,7 +842,7 @@
           body: {
             action: 'worker_list',
             email: folderEmail,
-            pin: currentUser.pin || ''
+            pin: currentPortalPin || ''
           }
         });
         if (error) throw error;

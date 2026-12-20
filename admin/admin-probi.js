@@ -53,9 +53,13 @@ async function renderProbiTab(forceRefresh = false) {
 
     if (mainTable) mainTable.style.display = 'none';
     if (addNewBtn) {
-        addNewBtn.style.display = 'flex';
-        addNewBtn.innerText = '➕ Нова Проба';
-        addNewBtn.onclick = () => openCreateProbaModal();
+        if (typeof isViewerMode === 'function' && isViewerMode()) {
+            addNewBtn.style.display = 'none';
+        } else {
+            addNewBtn.style.display = 'flex';
+            addNewBtn.innerText = '➕ Нова Проба';
+            addNewBtn.onclick = () => openCreateProbaModal();
+        }
     }
 
     let container = document.getElementById('probiContainer');
@@ -78,7 +82,7 @@ async function renderProbiTab(forceRefresh = false) {
     } catch (err) {
         console.error('Грешка при зареждане на проби:', err);
         container.innerHTML = `<div style="text-align:center; padding:40px; color:#ef4444; font-weight:800;">
-            ❌ Грешка при зареждане на модул Проби:<br>${err.message}<br><br>
+            ❌ Грешка при зареждане на модул Проби:<br>${typeof escapeHtml === 'function' ? escapeHtml(err.message) : String(err.message || '').replace(/[&<>"']/g, '')}<br><br>
             <span style="font-size:0.9em; color:#64748b; font-weight:400;">
             Уверете се, че таблицата <code>probi</code> е създадена в базата данни чрез скрипта <code>setup_probi.sql</code>.
             </span>

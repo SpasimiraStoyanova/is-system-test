@@ -2307,16 +2307,21 @@ window.openWorkerPositionLevelModal = function (idx) {
         })
     }).then(async (res) => {
         if (!res.isConfirmed || !res.value) return;
-        calc.position = res.value.position;
-        calc.workerLevel = res.value.workerLevel;
-        calc.baseBonus = res.value.baseBonus;
+        const prevPosition = calc.position;
+        const prevWorkerLevel = calc.workerLevel;
+        const prevBaseBonus = calc.baseBonus;
 
-        const baseUpd = { "Длъжност": calc.position, "Базов бонус": calc.baseBonus };
+        const nextPosition = res.value.position;
+        const nextWorkerLevel = res.value.workerLevel;
+        const nextBaseBonus = res.value.baseBonus;
+
+        const baseUpd = { "Длъжност": nextPosition, "Базов бонус": nextBaseBonus };
         let updErr = null;
         if (calc.workerEmail) {
-            const { error: errWithLvl } = await client.from('personal').update({ ...baseUpd, "Ниво": calc.workerLevel || null }).ilike('Имейл', calc.workerEmail);
+            const safeEmailLike = String(calc.workerEmail).trim().replace(/[\\%_]/g, '\\$&');
+            const { error: errWithLvl } = await client.from('personal').update({ ...baseUpd, "Ниво": nextWorkerLevel || null }).ilike('Имейл', safeEmailLike);
             if (errWithLvl && (errWithLvl.code === '42703' || String(errWithLvl.message || '').includes('Ниво'))) {
-                const { error: errBase } = await client.from('personal').update(baseUpd).ilike('Имейл', calc.workerEmail);
+                const { error: errBase } = await client.from('personal').update(baseUpd).ilike('Имейл', safeEmailLike);
                 updErr = errBase;
             } else {
                 updErr = errWithLvl;
@@ -2325,10 +2330,17 @@ window.openWorkerPositionLevelModal = function (idx) {
                 window.invalidateAdminCache('personal');
             }
         }
-        recomputeWorkerCalculations(idx);
         if (updErr) {
-            Swal.fire('Внимание', `Промяната е активна във ведомостта, но записът в personal върна грешка: ${updErr.message}`, 'warning');
+            calc.position = prevPosition;
+            calc.workerLevel = prevWorkerLevel;
+            calc.baseBonus = prevBaseBonus;
+            Swal.fire('Грешка', `Записът в personal не беше успешен: ${updErr.message}`, 'error');
+            return;
         }
+        calc.position = nextPosition;
+        calc.workerLevel = nextWorkerLevel;
+        calc.baseBonus = nextBaseBonus;
+        recomputeWorkerCalculations(idx);
     });
 };
 

@@ -21,15 +21,16 @@ CREATE TABLE IF NOT EXISTS public.admin_secrets (
 ALTER TABLE public.admin_secrets ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.admin_secrets FROM anon, authenticated, public;
 
--- Начален ПИН ('141516'), записва се само ако все още няма зададен запис
-INSERT INTO public.admin_secrets (secret_key, secret_hash, updated_by)
-SELECT
-    'finance_pin',
-    crypt('141516', gen_salt('bf')),
-    'initial_setup'
-WHERE NOT EXISTS (
-    SELECT 1 FROM public.admin_secrets WHERE secret_key = 'finance_pin'
-);
+-- Начален ПИН: заменете '<СЛОЖЕТЕ_СИЛНА_ФИНАНСОВА_ПАРОЛА>' преди първо изпълнение (не пазете реална парола в git!).
+-- Записва се само като bcrypt хеш и само ако все още няма зададен запис.
+-- INSERT INTO public.admin_secrets (secret_key, secret_hash, updated_by)
+-- SELECT
+--     'finance_pin',
+--     crypt('<СЛОЖЕТЕ_СИЛНА_ФИНАНСОВА_ПАРОЛА>', gen_salt('bf')),
+--     'initial_setup'
+-- WHERE NOT EXISTS (
+--     SELECT 1 FROM public.admin_secrets WHERE secret_key = 'finance_pin'
+-- );
 
 -- RPC 1: Проверка на финансовата парола (за логнати потребители в Админ панела)
 CREATE OR REPLACE FUNCTION public.verify_finance_pin(p_pin text)
