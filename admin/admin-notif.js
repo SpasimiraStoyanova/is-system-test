@@ -88,15 +88,17 @@ async function sendOneSignalNotification(target, title, body) {
 // ==============================================================================
 // AMCI ИЗВЕСТИЯ НА ТЕЛЕФОНА (GOOGLE PUSH WEBHOOK)
 // ==============================================================================
-const DEFAULT_AMCI_NOTIF_WEBHOOK = "https://script.google.com/macros/s/AKfycbwdGTqsIF_ZQiSR-j2jkcytHMLBl4F7DUe0Yc5Fp7l1bWpdBwLxnHr88QoGNNDzUcVb/exec";
+// По сигурностни причини webhook URL не се съхранява в публичния код.
+// Задава се локално в браузъра: localStorage.setItem('amci_notif_webhook_url', 'https://script.google.com/macros/...')
+const DEFAULT_AMCI_NOTIF_WEBHOOK = "";
 
 window.sendAmciPushNotification = async function (title, text) {
     if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
         return false;
     }
     try {
-        const webhookUrl = localStorage.getItem('amci_notif_webhook_url') || DEFAULT_AMCI_NOTIF_WEBHOOK;
-        if (!webhookUrl) return false;
+        const webhookUrl = (localStorage.getItem('amci_notif_webhook_url') || DEFAULT_AMCI_NOTIF_WEBHOOK || '').trim();
+        if (!webhookUrl || !/^https:\/\/script\.google\.com\/macros\//i.test(webhookUrl)) return false;
 
         const payload = JSON.stringify({
             title: String(title || '🔔 AMCI Сигнал'),
@@ -132,10 +134,19 @@ window.testAmciPushNotification = async function () {
     });
 
     try {
-        await window.sendAmciPushNotification(
+        const sent = await window.sendAmciPushNotification(
             '🔔 AMCI Тестово Известие',
             'Връзката със системата работи перфектно! Всички важни сигнали от цеха ще звънят директно на телефона ви.'
         );
+        if (!sent) {
+            Swal.fire({
+                icon: 'info',
+                title: 'Webhook не е настроен',
+                text: 'По сигурностни причини Google Webhook URL вече не е записан в кода. Задайте го локално чрез localStorage.setItem("amci_notif_webhook_url", "https://script.google.com/macros/...") в конзолата на браузъра.',
+                confirmButtonColor: '#4338ca'
+            });
+            return;
+        }
         Swal.fire({
             icon: 'success',
             title: 'Изпратено!',

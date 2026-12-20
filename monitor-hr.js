@@ -127,10 +127,15 @@ async function fetchAllRows(buildQuery) {
 
 let firstLoad = true;
 let isMonitorHrLoading = false;
+let pendingMonitorHrReload = false;
 
 async function loadData() {
-    if (isMonitorHrLoading) return;
+    if (isMonitorHrLoading) {
+        pendingMonitorHrReload = true;
+        return;
+    }
     isMonitorHrLoading = true;
+    pendingMonitorHrReload = false;
     if (firstLoad) {
         document.getElementById('loading').style.display = 'flex';
         document.getElementById('main-layout').style.display = 'none';
@@ -180,6 +185,10 @@ async function loadData() {
         }
     } finally {
         isMonitorHrLoading = false;
+        if (pendingMonitorHrReload) {
+            pendingMonitorHrReload = false;
+            setTimeout(() => loadData(), 0);
+        }
     }
 }
 
@@ -290,17 +299,16 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName, selectedDate
         let status = String(row['Статус'] || '').trim();
         
         let rawPIds = plan.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
-        let opDetailKey = `${name.toLowerCase()}___${detail.toLowerCase()}___${op.toLowerCase()}`;
         let taskKey = `${name.toLowerCase()}___${plan.toLowerCase()}___${detail.toLowerCase()}___${op.toLowerCase()}`;
         
         if (status !== 'Започната' && (rawPIds.includes('СВРЪХПРОИЗВОДСТВО') || rawPIds.includes('ДООТЧИТАНЕ_ДЕФИЦИТ'))) {
-            closedExcessTasks.add(opDetailKey);
+            closedExcessTasks.add(taskKey);
         }
 
         if (!latestStatusPerTask[taskKey]) {
             latestStatusPerTask[taskKey] = status;
             
-            if (status === 'Започната' && !closedExcessTasks.has(opDetailKey)) {
+            if (status === 'Започната' && !closedExcessTasks.has(taskKey)) {
                 let startTime = new Date(normalizeIso(row['Време Старт'] || row['Дата']));
                 const normName = normalizePersonKey(name);
                 const lastUserCheckin = latestCheckins[normName];

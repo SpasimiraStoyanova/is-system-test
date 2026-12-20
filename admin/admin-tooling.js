@@ -664,7 +664,7 @@ window.prepareToolingEmailDraft = function(toolItem, workstation) {
     const body = `Здравейте,\n\nМоля да приемете поръчка за следните артикули:\n\n- Артикул / Пластина: ${toolItem}\n- Количество: ${qty} бр.\n- Предназначение: Машина ${workstation}\n\nМоля за потвърждение на наличността и срок за доставка.\n\nПоздрави,\nAMCI`;
 
     const mailtoUrl = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    window.open(mailtoUrl, '_blank');
+    window.open(mailtoUrl, '_blank', 'noopener,noreferrer');
 };
 
 // 2. Модал за заприходяване на доставена екипировка (както Склад Материали!)

@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Стар скрипт — не го изпълнявайте (рискува да отвори RLS дупки или да презапише fix_triggers_complete.sql)!';
+END $$;
+
 -- СТЪПКА 4: Корекция за отчитане на Брак
 CREATE OR REPLACE FUNCTION public.process_inventory_on_otchet()
 RETURNS trigger

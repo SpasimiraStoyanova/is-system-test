@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Стар скрипт — не го изпълнявайте (рискува да отвори RLS дупки или да презапише fix_triggers_complete.sql)!';
+END $$;
+
 -- 1. Дропваме съществуващите тригъри
 DROP TRIGGER IF EXISTS trg_otcheti_insert ON public.otcheti;
 DROP TRIGGER IF EXISTS trg_otcheti_delete ON public.otcheti;

@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Стар скрипт — не го изпълнявайте (рискува да отвори RLS дупки или да презапише fix_triggers_complete.sql)!';
+END $$;
+
 -- 1. Оправяме типовете на колоните в таблиците да бъдат твърдо числа (numeric), а не текст
 ALTER TABLE public.inventory ALTER COLUMN "Количество" TYPE numeric USING (COALESCE(NULLIF("Количество"::text, ''), '0')::numeric);
 ALTER TABLE public.sklad ALTER COLUMN "Остатък" TYPE numeric USING (COALESCE(NULLIF("Остатък"::text, ''), '0')::numeric);

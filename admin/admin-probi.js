@@ -2623,9 +2623,10 @@ async function openExportModal(probaId) {
                             if (invInsErr) throw invInsErr;
                             existingInv.push({ "ID Детайл": sCode, "Операция": sOp, "Количество": addQty });
                         }
+                        // Изтриваме прехвърления ред веднага след успешен запис в inventory, за да не се дублира при частичен провал и повторен опит
+                        const { error: pRowDelErr } = await client.from('probi_inventory').delete().eq('id', s.id);
+                        if (pRowDelErr) throw pRowDelErr;
                     }
-                    const { error: pDelErr } = await client.from('probi_inventory').delete().eq('proba_id', probaId);
-                    if (pDelErr) throw pDelErr;
                 }
             }
 

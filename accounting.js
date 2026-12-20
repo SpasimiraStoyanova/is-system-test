@@ -360,11 +360,10 @@ const hotInvoice = new AccountingGrid(document.getElementById('grid-invoice'), {
         });
         if (setProps.length > 0) {
             hotInvoice.setDataAtRowProp(setProps, 'calc');
-            setTimeout(() => {
-                let total = hotInvoice.getData().reduce((sum, r) => sum + (parseFloat(r[6]) || 0), 0);
-                document.getElementById('invoice-total').innerText = total.toFixed(2);
-                saveActiveInvoiceDraft();
-            }, 60);
+            const totalNow = hotInvoice.getData().reduce((sum, r) => sum + (parseFloat(r[6]) || 0), 0);
+            const totalEl = document.getElementById('invoice-total');
+            if (totalEl) totalEl.innerText = totalNow.toFixed(2);
+            saveActiveInvoiceDraft();
         } else {
             saveActiveInvoiceDraft();
         }
@@ -1060,9 +1059,9 @@ window.exportToExcel = function () {
     html += '<tr><td colspan="3"></td><td colspan="3">Sofia 1407, Bulgaria</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
 
-    // Rate Table at top right
-    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
-    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(invoiceDate) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
+        // Rate Table at top right (16 + 2 + 2 = 20 columns to match exportHeaders)
+        html += '<tr><td colspan="16"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
+        html += '<tr><td colspan="16"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(invoiceDate) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
 
     // Table Headers
@@ -1100,7 +1099,11 @@ window.exportToExcel = function () {
                     val = cell;
                 }
             }
-            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + escapeAccHtml(val) + '</td>';
+            let outVal = String(val ?? '');
+            if (outVal && /^[=+\-@\t\r]/.test(outVal) && !/^-?\d+(\.\d+)?$/.test(outVal)) {
+                outVal = "'" + outVal;
+            }
+            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + escapeAccHtml(outVal) + '</td>';
         });
         html += '</tr>';
     });
@@ -1134,6 +1137,10 @@ window.exportToExcel = function () {
 let archivedInvoicesList = [];
 
 window.saveInvoiceToArchive = async function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        if (typeof window.showViewerReadOnlyAlert === 'function') window.showViewerReadOnlyAlert();
+        return;
+    }
     if (!hotInvoice) return;
     const rawData = hotInvoice.getSourceData();
     const validRows = rawData.filter(r => r && (r.item_no || r.description) && (parseFloat(r.qty) > 0 || parseFloat(r.amount) > 0));
@@ -1318,8 +1325,9 @@ window.restoreArchivedInvoice = function (id) {
         if (document.getElementById('invoice-rate')) document.getElementById('invoice-rate').value = item.rate_usd_eur || '';
         if (document.getElementById('invoice-total')) document.getElementById('invoice-total').innerText = (parseFloat(item.total_usd) || 0).toFixed(2);
 
-        // Load rows into AccountingGrid
+        // Load rows into AccountingGrid and persist draft immediately
         hotInvoice.loadData(item.invoice_rows || []);
+        saveActiveInvoiceDraft();
 
         // Switch tab
         $('#accTabs a[href="#content-invoice"]').tab('show');
@@ -1360,9 +1368,9 @@ window.downloadArchivedExcel = function (id) {
     html += '<tr><td colspan="3"></td><td colspan="3">Sofia 1407, Bulgaria</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
 
-    // Rate Table at top right
-    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
-    html += '<tr><td colspan="15"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(dateStr) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
+    // Rate Table at top right (16 + 2 + 2 = 20 columns to match exportHeaders)
+    html += '<tr><td colspan="16"></td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">Дата</td><td colspan="2" style="border: 1px solid #000; background: #e0e0e0; font-weight: bold; text-align: center;">USD/EUR</td></tr>';
+    html += '<tr><td colspan="16"></td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(dateStr) + '</td><td colspan="2" style="border: 1px solid #000; text-align: center;">' + escapeAccHtml(rate) + '</td></tr>';
     html += '<tr><td colspan="4"></td></tr>';
 
     // Table Headers
@@ -1408,7 +1416,11 @@ window.downloadArchivedExcel = function (id) {
         ];
 
         rowCells.forEach(cell => {
-            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + escapeAccHtml(cell) + '</td>';
+            let outVal = String(cell ?? '');
+            if (outVal && /^[=+\-@\t\r]/.test(outVal) && !/^-?\d+(\.\d+)?$/.test(outVal)) {
+                outVal = "'" + outVal;
+            }
+            html += '<td style="border: 1px solid #000; padding: 5px; text-align: center;">' + escapeAccHtml(outVal) + '</td>';
         });
         html += '</tr>';
     });
@@ -1460,7 +1472,8 @@ window.deleteArchivedInvoice = async function (id) {
         if (error) throw error;
 
         archivedInvoicesList = archivedInvoicesList.filter(x => x.id !== id);
-        renderArchiveTable(archivedInvoicesList);
+        if (typeof filterArchiveTable === 'function') filterArchiveTable();
+        else renderArchiveTable(archivedInvoicesList);
 
         const badge = document.getElementById('archive-count-badge');
         if (badge) badge.innerText = `${archivedInvoicesList.length} архивирани фактури`;

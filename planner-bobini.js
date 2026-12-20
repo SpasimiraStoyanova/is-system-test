@@ -1357,7 +1357,8 @@ async function copyForward(quotaId) {
         }
 
         if (existingIdsToDelete.length > 0) {
-            await client.from('planner_bobini').delete().in('id', existingIdsToDelete);
+            const { error: delErr } = await client.from('planner_bobini').delete().in('id', existingIdsToDelete);
+            if (delErr) throw delErr;
             globalState.quotas = globalState.quotas.filter(x => !existingIdsToDelete.includes(x.id));
         }
 
@@ -2064,7 +2065,8 @@ window.confirmWizardAssign = async function() {
             });
 
             if (existingIdsToDelete.length > 0) {
-                await client.from('planner_bobini').delete().in('id', existingIdsToDelete);
+                const { error: delErr } = await client.from('planner_bobini').delete().in('id', existingIdsToDelete);
+                if (delErr) throw delErr;
                 globalState.quotas = globalState.quotas.filter(q => !existingIdsToDelete.includes(q.id));
             }
         }
@@ -2085,7 +2087,11 @@ window.confirmWizardAssign = async function() {
         let endD = new Date(result.endDateStr + 'T00:00:00');
         let dayNames = ['Неделя', 'Понеделник', 'Вторник', 'Сряда', 'Четвъртък', 'Петък', 'Събота'];
         let actionMsg = isOverwrite ? 'презаписани' : 'добавени';
-        alert(`✅ Успешно ${actionMsg} ${inputQty} бр. в графика за ${result.workDaysCount} работни дни!\n\n🏁 Очаквано завършване (ETA): ${String(endD.getDate()).padStart(2,'0')}.${String(endD.getMonth()+1).padStart(2,'0')}.${endD.getFullYear()} г. (${dayNames[endD.getDay()]})\n\nКалендарът е обновен.`);
+        const assignedQty = Math.max(0, inputQty - (result.remainingUnassigned || 0));
+        const partialNote = (result.remainingUnassigned || 0) > 0
+            ? `\n\n⚠️ ВНИМАНИЕ: Графикът достигна лимита от 90 дни — ${result.remainingUnassigned} бр. НЕ са разпределени!`
+            : '';
+        alert(`✅ Успешно ${actionMsg} ${assignedQty} от ${inputQty} бр. в графика за ${result.workDaysCount} работни дни!\n\n🏁 Очаквано завършване (ETA): ${String(endD.getDate()).padStart(2,'0')}.${String(endD.getMonth()+1).padStart(2,'0')}.${endD.getFullYear()} г. (${dayNames[endD.getDay()]})${partialNote}\n\nКалендарът е обновен.`);
     } catch (err) {
         alert("Грешка при запис: " + err.message);
         loader.style.display = 'none';
@@ -2297,10 +2303,8 @@ async function reconcileScheduleSurplus() {
 
                     if (newQty <= 0) {
                         idsToDelete.push(q.id);
-                        q._toDelete = true;
                     } else if (newQty < q.qty) {
-                        updates.push({ id: q.id, newQty: newQty });
-                        q.qty = newQty;
+                        updates.push({ id: q.id, newQty: newQty, qRef: q });
                     }
                 }
             }
@@ -2318,13 +2322,16 @@ async function reconcileScheduleSurplus() {
             globalState.quotas = globalState.quotas.filter(q => !delSet.has(q.id));
         }
 
-        // Update partially trimmed quotas in DB
+        // Update partially trimmed quotas in DB, then reflect in memory
         if (updates.length > 0) {
             const updResults = await Promise.all(updates.map(u =>
                 client.from('planner_bobini').update({ qty: u.newQty }).eq('id', u.id)
             ));
             const firstErr = updResults.find(r => r && r.error);
             if (firstErr) throw firstErr.error;
+            updates.forEach(u => {
+                if (u.qRef) u.qRef.qty = u.newQty;
+            });
         }
     } catch (err) {
         console.error("Грешка при динамично преизчисляване на графика:", err);
@@ -2990,7 +2997,12 @@ async function generateTerminalTasks(client) {
           let getWeight = (t) => {
               if (t.plan_name === "БУФЕРИ") return Infinity;
               if (t.plan_name === "СВРЪХПРОИЗВОДСТВО") return 9999999;
-              let baseWeight = groupEarliestId[t.plan_id] || 0;
+              let baseWeight = groupEarliestId[t.plan_id];
+              if (baseWeight === undefined && typeof t.plan_id === 'string' && t.plan_id.includes(',')) {
+                  const weights = t.plan_id.split(',').map(p => groupEarliestId[p.trim()]).filter(w => w !== undefined);
+                  baseWeight = weights.length > 0 ? Math.min(...weights) : 0;
+              }
+              baseWeight = baseWeight || 0;
               if (t.pureQty <= 0 && t.scrapAllowance > 0) {
                   baseWeight += 5000000;
               }

@@ -2397,7 +2397,7 @@ window.printRoomPassport = function (roomNumber) {
         </html>
     `;
 
-    let win = window.open('', '_blank');
+    let win = window.open('', '_blank', 'noopener,noreferrer');
     if (!win) {
         Swal.fire('Блокиран изскачащ прозорец', 'Моля, разрешете изскачащите прозорци (pop-ups) в браузъра, за да разпечатате описа.', 'warning');
         return;

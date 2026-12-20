@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Стар скрипт — не го изпълнявайте (рискува да отвори RLS дупки или да презапише fix_triggers_complete.sql)!';
+END $$;
+
 CREATE TABLE IF NOT EXISTS public.planner_bobini (
     id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
     date date NOT NULL,

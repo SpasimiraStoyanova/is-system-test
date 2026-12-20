@@ -1130,7 +1130,7 @@ function initAdminSpotAuditModalHtml() {
             <button class="btn-secondary" onclick="loadAdminSpotAuditHistory()" style="font-size: 0.85em; padding: 6px 12px; cursor: pointer;">
               🔄 Опресни
             </button>
-            <button class="btn-primary" onclick="window.open('workplace-tasks.html?openSpotAudit=1', '_blank')" style="font-size: 0.85em; padding: 6px 12px; background: #0284c7; color: white; border: none; border-radius: 8px; font-weight: 700; cursor: pointer;">
+            <button class="btn-primary" onclick="window.open('workplace-tasks.html?openSpotAudit=1', '_blank', 'noopener,noreferrer')" style="font-size: 0.85em; padding: 6px 12px; background: #0284c7; color: white; border: none; border-radius: 8px; font-weight: 700; cursor: pointer;">
               🎯 Отвори в Табло Машини
             </button>
           </div>

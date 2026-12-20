@@ -173,14 +173,11 @@ BEGIN
 
     UPDATE public.sklad
     SET "Изразходено" = CAST(
-            GREATEST(
-                0,
-                (CASE
-                    WHEN REPLACE(TRIM(COALESCE("Изразходено"::text, '')), ',', '.') ~ '^-?[0-9]+(\.[0-9]+)?$'
-                    THEN CAST(REPLACE(TRIM("Изразходено"::text), ',', '.') AS numeric)
-                    ELSE 0
-                END) + p_delta_used
-            ) AS text
+            (CASE
+                WHEN REPLACE(TRIM(COALESCE("Изразходено"::text, '')), ',', '.') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                THEN CAST(REPLACE(TRIM("Изразходено"::text), ',', '.') AS numeric)
+                ELSE 0
+            END) + p_delta_used AS text
         ),
         "Остатък" = COALESCE("Остатък", 0) - p_delta_used
     WHERE LOWER(TRIM("ID Детайл")) = v_key;
@@ -214,8 +211,8 @@ BEGIN
     UPDATE public.inventory
     SET "Количество" = (
         CASE
-            WHEN TRIM(COALESCE("Количество"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
-            THEN CAST(TRIM("Количество"::text) AS numeric)
+            WHEN REPLACE(TRIM(COALESCE("Количество"::text, '')), ',', '.') ~ '^-?[0-9]+(\.[0-9]+)?$'
+            THEN CAST(REPLACE(TRIM("Количество"::text), ',', '.') AS numeric)
             ELSE 0
         END
     ) + p_delta
@@ -291,8 +288,8 @@ AS $$
             LOWER(TRIM(COALESCE(b."ID Компонент", ''))) AS child_id,
             COALESCE(b."Количество", 1) AS req_qty,
             CASE
-                WHEN TRIM(COALESCE(b."Влага се на Оп. №"::text, '')) ~ '^-?[0-9]+(\.[0-9]+)?$'
-                THEN CAST(TRIM(b."Влага се на Оп. №"::text) AS numeric)
+                WHEN REPLACE(TRIM(COALESCE(b."Влага се на Оп. №"::text, '')), ',', '.') ~ '^-?[0-9]+(\.[0-9]+)?$'
+                THEN CAST(REPLACE(TRIM(b."Влага се на Оп. №"::text), ',', '.') AS numeric)
                 ELSE NULL
             END AS bom_op_num,
             COALESCE(
@@ -325,8 +322,8 @@ AS $$
         SELECT
             LOWER(TRIM(n."ID Родител")) AS child_id,
             CASE
-                WHEN TRIM(COALESCE(n."Разходна норма"::text, '')) ~ '^[0-9]+(\.[0-9]+)?$'
-                THEN CAST(TRIM(n."Разходна норма"::text) AS numeric)
+                WHEN REPLACE(TRIM(COALESCE(n."Разходна норма"::text, '')), ',', '.') ~ '^[0-9]+(\.[0-9]+)?$'
+                THEN CAST(REPLACE(TRIM(n."Разходна норма"::text), ',', '.') AS numeric)
                 ELSE 1
             END AS req_qty,
             COALESCE(
@@ -466,6 +463,7 @@ BEGIN
 
     -- АКО Е СПАСЕН МАТЕРИАЛ: Връщаме го в Склад Материали (sklad) и НЕ го слагаме в inventory
     IF new_operator ILIKE '%СИСТЕМА (Спасен)%' AND is_material THEN
+        PERFORM pg_advisory_xact_lock(hashtext('inv|' || new_detail || '|saved_material'));
         PERFORM public._adjust_sklad_stock(new_detail, -new_qty);
 
         DELETE FROM public.inventory

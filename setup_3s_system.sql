@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Стар скрипт — не го изпълнявайте (рискува да отвори RLS дупки или да презапише fix_triggers_complete.sql)!';
+END $$;
+
 -- ==============================================================
 -- Скрипт за 3S Система (Sort, Sweep, Standardize)
 -- Тестова База Данни: zdythzcgcjxwbxufunuh

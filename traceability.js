@@ -1884,12 +1884,16 @@ window.openRevisionModal = async function(opName, cBalance, currentStock, isLast
                     created_at: now
                 };
                 try {
-                    await client.from('inventory_checks').insert([revRecord]);
+                    const { error: revInsErr } = await client.from('inventory_checks').insert([revRecord]);
+                    if (revInsErr) {
+                        console.warn('inventory_checks записът върна грешка:', revInsErr);
+                    } else {
+                        globalAllData.recentChecks = globalAllData.recentChecks || [];
+                        globalAllData.recentChecks.unshift(revRecord);
+                    }
                 } catch(e) {
                     console.warn('inventory_checks не е налична:', e);
                 }
-                globalAllData.recentChecks = globalAllData.recentChecks || [];
-                globalAllData.recentChecks.unshift(revRecord);
 
                 // 2. Актуализация на склада в inventory
                 if (updateInv) {

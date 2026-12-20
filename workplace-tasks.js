@@ -2647,7 +2647,8 @@ async function cancelSpotAudit(id) {
     if (!res.isConfirmed) return;
 
     try {
-        await client.from('spot_audits').update({ status: 'CANCELLED' }).eq('id', id);
+        const { error: cancelErr } = await client.from('spot_audits').update({ status: 'CANCELLED' }).eq('id', id);
+        if (cancelErr) throw cancelErr;
         loadSpotAuditHistory();
     } catch (err) {
         Swal.fire('Грешка', err.message, 'error');
@@ -2761,6 +2762,24 @@ function onSpotAuditAnswerReceived(audit) {
                 openSpotAuditModal();
                 switchSpotAuditTab('history');
             }
+        });
+    } else if (audit.status === 'TRANSIT_CONFIRMED') {
+        Swal.fire({
+            title: '🚚 Потвърден транзит!',
+            html: `
+                <div style="text-align:left; font-size:0.95em; line-height:1.5; background:#eff6ff; border:1px solid #bfdbfe; padding:14px; border-radius:10px;">
+                    <div>👷 <b>Работник:</b> <b>${escapeHtml(audit.worker_name || 'Оператор')}</b></div>
+                    <div>🏭 <b>Машина:</b> ${escapeHtml(audit.machine)}</div>
+                    <div>📦 <b>Детайл:</b> <b>${escapeHtml(audit.part_code)}</b> (${escapeHtml(audit.operation)})</div>
+                    <hr style="border:none; border-top:1px dashed #93c5fd; margin:10px 0;">
+                    <div style="font-size:1.05em; color:#1d4ed8; font-weight:800;">
+                        🚚 Предадени / транзитни: <b>${escapeHtml(audit.reported_qty)} бр.</b>
+                    </div>
+                </div>
+            `,
+            icon: 'info',
+            confirmButtonColor: '#2563eb',
+            confirmButtonText: 'Разбрах'
         });
     }
 
@@ -3267,7 +3286,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                     .order('sent_at', { ascending: false })
                     .limit(1);
                 if (latestExisting && latestExisting[0] && latestExisting[0].id) {
-                    const { data: updated } = await client
+                    const { data: updated, error: updRemErr } = await client
                         .from('task_reminders')
                         .update({
                             status: 'SENT',
@@ -3280,7 +3299,11 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                         .eq('id', latestExisting[0].id)
                         .select()
                         .single();
-                    createdReminder = updated;
+                    if (updRemErr) {
+                        console.warn('workplace-tasks reminder update error:', updRemErr.message);
+                    } else {
+                        createdReminder = updated;
+                    }
                 }
             }
 

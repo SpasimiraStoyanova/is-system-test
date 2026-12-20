@@ -195,7 +195,7 @@ async function openTerminalDossier(overrideEmail, initialTab = 'docs') {
     // Изискваме парола / ПИН всеки път при натискане на Досие
     const { value: enteredPassword } = await Swal.fire({
         title: '🔒 Защитен достъп до лично досие',
-        html: `<div style="font-size:0.9em; color:#64748b; margin-bottom:12px;">Оператор: <b>${dossierEsc(currentOperator || email)}</b></div>Въведете вашата индивидуална парола / ПИН:`,
+        html: `<div style="font-size:0.9em; color:#64748b; margin-bottom:12px;">Оператор: <b>${dossierEsc((overrideEmail && overrideEmail.trim()) ? email : (currentOperator || email))}</b></div>Въведете вашата индивидуална парола / ПИН:`,
         input: 'password',
         inputAttributes: {
             autocapitalize: 'off',

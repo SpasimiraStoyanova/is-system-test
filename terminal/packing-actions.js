@@ -305,10 +305,16 @@ async function executeBoxAssignment(btn) {
                         String(item.plan_id).split(',').map(s => s.trim()).filter(Boolean).forEach(pid => touchedPlanIds.add(pid));
                     }
 
+                    const toSafeMs = (raw) => {
+                        if (typeof window.parseSafeUtcDate === 'function') {
+                            const d = window.parseSafeUtcDate(raw);
+                            return d && !isNaN(d.getTime()) ? d.getTime() : 0;
+                        }
+                        const d = new Date(raw);
+                        return !isNaN(d.getTime()) ? d.getTime() : 0;
+                    };
                     let reports = [...item.reports].sort((r1, r2) => {
-                        let t1 = new Date(r1['Време Старт'] || r1['Дата']).getTime();
-                        let t2 = new Date(r2['Време Старт'] || r2['Дата']).getTime();
-                        return t1 - t2;
+                        return toSafeMs(r1['Време Старт'] || r1['Дата']) - toSafeMs(r2['Време Старт'] || r2['Дата']);
                     });
 
                     for (let r of reports) {

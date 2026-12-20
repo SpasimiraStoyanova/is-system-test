@@ -264,7 +264,7 @@ async function fetchLiveProbaTaskStockLimits(taskData) {
             if (cRoutes.length > 0) {
                 const lastCOp = normalizeStr(cRoutes[cRoutes.length - 1]['Име на операция'] || cRoutes[cRoutes.length - 1].op_name);
                 reports.forEach(rep => {
-                    if (normalizeStr(rep['ID Детайл']) === cNorm && normalizeStr(rep['Операция']) === lastCOp && (rep['Статус'] === 'Отчетено' || rep['Статус'] === 'Изпратено')) {
+                    if (normalizeStr(rep['ID Детайл']) === cNorm && normalizeStr(rep['Операция']) === lastCOp && (rep['Статус'] === 'Отчетено' || rep['Статус'] === 'Изпратено') && String(rep['Оператор'] || '').trim().toLowerCase() !== 'система (спасен)') {
                         probaChildDone += (parseFloat(rep['Количество']) || 0);
                     }
                 });
@@ -1448,7 +1448,7 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
         try {
             const escapedPrevOp = taskData.prevOperator ? _escapeActionIlike(taskData.prevOperator) : '';
             if (isPrevOp && escapedPrevOp) {
-                const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', `%${escapedPrevOp}%`).limit(1);
+                const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', escapedPrevOp).limit(1);
                 if (pData && pData.length > 0 && pData[0]['Имейл']) {
                     targetEmail = pData[0]['Имейл'].trim().toLowerCase();
                 }
@@ -1490,7 +1490,7 @@ async function sendDiscrepancyAlerts(taskData, val, prevStock, missingQty, preSn
                 let intermEmail = 'ALL';
                 const escapedPrevOp = taskData.prevOperator ? _escapeActionIlike(taskData.prevOperator) : '';
                 if (escapedPrevOp) {
-                    const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', `%${escapedPrevOp}%`).limit(1);
+                    const { data: pData } = await client.from('personal').select('Имейл').ilike('Име', escapedPrevOp).limit(1);
                     if (pData && pData.length > 0 && pData[0]['Имейл']) intermEmail = pData[0]['Имейл'].trim().toLowerCase();
                 }
                 const intermTitle = `ℹ️ Инфо: Транзитни бройки за ${taskData.name}`;
@@ -1818,16 +1818,18 @@ async function executeScrapLogic(taskData, val, allChildren, scrappedChildrenNam
 async function forceCancelTask(taskId, taskData, msg) {
     let startedAt = window['startTime_' + taskId] || new Date().toISOString();
     try {
-        await client.from('otcheti').insert([{
-            "ID План": taskData ? taskData.plan_id : null,
-            "ID Детайл": taskData.name,
-            "Оператор": currentOperator,
-            "Количество": 0,
-            "Операция": taskData.op,
-            "Статус": "Авто-приключена",
-            "Дата": new Date().toISOString(),
-            "Време Старт": startedAt
-        }]);
+        if (taskData && taskData.name) {
+            await client.from('otcheti').insert([{
+                "ID План": taskData.plan_id || null,
+                "ID Детайл": taskData.name,
+                "Оператор": currentOperator,
+                "Количество": 0,
+                "Операция": taskData.op || '',
+                "Статус": "Авто-приключена",
+                "Дата": new Date().toISOString(),
+                "Време Старт": startedAt
+            }]);
+        }
 
     } catch (e) { console.error(e); }
     try { localStorage.setItem('mes_last_task_idle_start', String(Date.now())); } catch (e) { }

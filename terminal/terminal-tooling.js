@@ -738,7 +738,7 @@ window.openTerminalSignProtocolModal = async function(protocolId) {
                         <label style="font-weight: 800; color: #1e293b; display: block; margin-bottom: 6px; font-size: 0.95em;">
                             🔒 Въведете вашия ПИН код (паролата за досие/заплата):
                         </label>
-                        <input type="password" id="swalProtoWorkerPin" class="swal2-input" placeholder="••••" maxlength="12" style="margin: 0 auto; width: 180px; text-align: center; font-size: 1.3em; letter-spacing: 5px; height: 42px;" autocomplete="off" autofocus>
+                        <input type="password" id="swalProtoWorkerPin" class="swal2-input" placeholder="••••" style="margin: 0 auto; width: 180px; text-align: center; font-size: 1.3em; letter-spacing: 5px; height: 42px;" autocomplete="off" autofocus>
                     </div>
                 </div>
             `,

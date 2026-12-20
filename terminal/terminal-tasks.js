@@ -1804,7 +1804,8 @@ async function loadTasks(isSilent = false, forceRefresh = false) {
                                                       if (String(rep['ID План'] || '').trim() === pKey &&
                                                           normalizeStr(rep['ID Детайл']) === cNorm &&
                                                           normalizeStr(rep['Операция']) === lastCOp &&
-                                                          (rep['Статус'] === 'Отчетено' || rep['Статус'] === 'Изпратено')) {
+                                                          (rep['Статус'] === 'Отчетено' || rep['Статус'] === 'Изпратено') &&
+                                                          String(rep['Оператор'] || '').trim().toLowerCase() !== 'система (спасен)') {
                                                           probaChildDone += (parseFloat(rep['Количество']) || 0);
                                                       }
                                                   });

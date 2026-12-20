@@ -578,10 +578,11 @@ window.completeTerminalMaintenance = async function(eventId) {
             throw logErr;
         }
 
-        // 3. Автоматично създаване на следващ период при периодични задачи
+        // 3. Автоматично създаване на следващ период при периодични задачи (спрямо датата на събитието, не днешната)
         let nextDateStr = null;
         if (ev.is_recurring) {
-            const nextDate = new Date();
+            const baseDate = ev.event_date ? new Date(String(ev.event_date).split('T')[0] + 'T12:00:00') : new Date();
+            const nextDate = !isNaN(baseDate.getTime()) ? baseDate : new Date();
             const val = ev.repeat_interval_value || 1;
             const unit = ev.repeat_interval_unit || 'months';
 
@@ -607,7 +608,14 @@ window.completeTerminalMaintenance = async function(eventId) {
                 notes: ev.notes,
                 allow_terminal_completion: true
             }]);
-            if (nextEvErr) throw nextEvErr;
+            if (nextEvErr) {
+                try {
+                    await client.from('factory_events').update({ status: 'pending' }).eq('id', ev.id);
+                } catch (rbErr) {
+                    console.error('Rollback factory_events error:', rbErr);
+                }
+                throw nextEvErr;
+            }
         }
 
         // Обновяване на състоянието на терминала веднага

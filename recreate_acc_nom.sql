@@ -1,3 +1,8 @@
+DO $$
+BEGIN
+    RAISE EXCEPTION 'DEPRECATED: Стар скрипт — не го изпълнявайте (рискува да отвори RLS дупки или да презапише fix_triggers_complete.sql)!';
+END $$;
+
 DROP TABLE IF EXISTS public.acc_nomenklatura;
 
 CREATE TABLE IF NOT EXISTS public.acc_nomenklatura (

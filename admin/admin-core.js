@@ -2360,7 +2360,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
         if (currentTab === 'sklad_inventory') {
             let encodedCode = encodeURIComponent(String(item['ID Детайл'] || '').trim()).replace(/'/g, '%27');
             extraActionBtns = `
-                    <button type="button" class="action-btn" onclick="window.open('traceability.html?search=${encodedCode}', '_blank')" title="🕵️ Детектив и пълен дневник на движенията в склада" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px;">🕵️</button>
+                    <button type="button" class="action-btn" onclick="window.open('traceability.html?search=${encodedCode}', '_blank', 'noopener,noreferrer')" title="🕵️ Детектив и пълен дневник на движенията в склада" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px;">🕵️</button>
                 `;
         }
         if (currentTab === 'sklad') {
@@ -3972,7 +3972,7 @@ window.openLogisticsModal = async function () {
                         <div style="color:#0284c7;">📦 От тях 100% опаковани: <b>${p.packed}</b> бр.</div>
                     </div>
                     <div style="display:flex; flex-direction:column; gap:8px;">
-                        <button type="button" class="btn-primary" data-month="${encMonth}" data-year="${encYear}" onclick="window.open('packing-list.html?month=' + this.dataset.month + '&year=' + this.dataset.year, '_blank')" style="background:#0ea5e9; min-width:200px;">📄 Печат Пакинг Лист</button>
+                        <button type="button" class="btn-primary" data-month="${encMonth}" data-year="${encYear}" onclick="window.open('packing-list.html?month=' + this.dataset.month + '&year=' + this.dataset.year, '_blank', 'noopener,noreferrer')" style="background:#0ea5e9; min-width:200px;">📄 Печат Пакинг Лист</button>
                         <button type="button" class="btn-primary ${typeof window.isViewerMode === 'function' && window.isViewerMode() ? 'viewer-hide' : ''}" ${shipDisabled ? 'disabled title="Всички завършени детайли трябва да са 100% опаковани!"' : ''} data-month="${encMonth}" data-year="${encYear}" onclick="window.massLogisticsAction(decodeURIComponent(this.dataset.month), decodeURIComponent(this.dataset.year))" style="background:#f59e0b; min-width:200px;${shipDisabled ? ' opacity:0.5; cursor:not-allowed;' : ''}${typeof window.isViewerMode === 'function' && window.isViewerMode() ? ' display:none;' : ''}">🚚 Изпрати План ${safeMonth}/${safeYear}</button>
                     </div>
                 </div>
@@ -5160,7 +5160,7 @@ window.openMaterialDossier = async function (materialCode) {
                 ${historySectionHtml}
 
                 <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:10px;">
-                    <button type="button" class="btn-primary" onclick="Swal.close(); window.open('traceability.html?search=${encodedClean}', '_blank');" style="background:#0f172a; font-size:0.85em; padding:6px 12px;">
+                    <button type="button" class="btn-primary" onclick="Swal.close(); window.open('traceability.html?search=${encodedClean}', '_blank', 'noopener,noreferrer');" style="background:#0f172a; font-size:0.85em; padding:6px 12px;">
                         🕵️ Инвентарен Детектив (Timeline) ➔
                     </button>
                     <button type="button" class="btn-primary" onclick="Swal.close(); if(typeof openSpotlightPartDossier==='function'){openSpotlightPartDossier(decodeURIComponent('${encodedClean}'));}" style="background:#4338ca; font-size:0.85em; padding:6px 12px;">
