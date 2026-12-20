@@ -589,7 +589,7 @@ EXCEPTION WHEN OTHERS THEN
 END $$;
 
 -- -------------------------------------------------------------------------
--- 9. Разрешава преход към '📦 Опакован' както от 'Активен', така и от 'Завършен'
+-- 9. Разрешава преход към '📦 Опакован' САМО от статус 'Завършен'
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.mark_plan_packed(
     p_plan_id bigint
@@ -618,8 +618,8 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'code', 'NOT_FOUND');
     END IF;
 
-    IF v_plan."Статус" NOT IN ('Активен', 'Завършен') THEN
-        RETURN jsonb_build_object('ok', false, 'code', 'NOT_ACTIVE', 'status', v_plan."Статус");
+    IF v_plan."Статус" <> 'Завършен' THEN
+        RETURN jsonb_build_object('ok', false, 'code', 'NOT_COMPLETED', 'status', v_plan."Статус");
     END IF;
 
     v_target_qty := COALESCE(v_plan."Целево количество", 0);
@@ -638,7 +638,7 @@ BEGIN
         UPDATE public.plan
         SET "Статус" = '📦 Опакован'
         WHERE id = p_plan_id
-          AND "Статус" IN ('Активен', 'Завършен');
+          AND "Статус" = 'Завършен';
         RETURN jsonb_build_object('ok', true, 'code', 'PACKED', 'packed_qty', v_packed_qty, 'target_qty', v_target_qty);
     END IF;
 

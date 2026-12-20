@@ -382,7 +382,7 @@ async function executeBoxAssignment(btn) {
                     if (!numPid) continue;
                     try {
                         const { data: pRow } = await client.from('plan').select('id, "Целево количество", "Статус"').eq('id', numPid).maybeSingle();
-                        if (!pRow || !['Активен', 'Завършен'].includes(pRow['Статус'])) continue;
+                        if (!pRow || pRow['Статус'] !== 'Завършен') continue;
                         const { data: pOtch } = await client
                             .from('otcheti')
                             .select('"ID План", "Операция", "Количество", "Статус"')
