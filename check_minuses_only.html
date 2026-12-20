@@ -51,7 +51,7 @@
                 let bom = bomData || [];
                 
                 log('Изтегляне на Маршрутни карти...');
-                let {data: routesData} = await client.from('маршрутни_карти').select('*');
+                let {data: routesData} = await client.from('marshruti').select('*');
                 
                 log('Изтегляне на Отчети...');
                 let allOtcheti = [];

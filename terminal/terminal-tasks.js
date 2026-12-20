@@ -3807,17 +3807,22 @@ window.promoteReadyParentBarriersFromPending = async function(pendingRows) {
     }
 };
 
-window.autoResolveAndonForTask = async function(taskData, val) {
+window.autoResolveAndonForTask = async function(taskData, val, claimedReqId = null) {
     if (!taskData || !taskData.name) return;
     try {
         const taskPartNorm = normalizeStr(taskData.name);
         const taskOpNum = parseInt(taskData.opNum) || 0;
-        const { data: pending } = await client
+        let pendingQuery = client
             .from('material_requests')
             .select('*')
-            .eq('status', 'Чакаща')
             .order('created_at', { ascending: false })
             .limit(200);
+        if (claimedReqId) {
+            pendingQuery = pendingQuery.or(`status.eq.Чакаща,id.eq.${Number(claimedReqId) || 0}`);
+        } else {
+            pendingQuery = pendingQuery.eq('status', 'Чакаща');
+        }
+        const { data: pending } = await pendingQuery;
 
         if (pending && pending.length > 0) {
             let anyResolved = false;
@@ -3874,6 +3879,7 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                             await client
                                 .from('material_requests')
                                 .update({
+                                    status: 'Чакаща',
                                     target_part: nextPart,
                                     target_machine: nextCascadeOp.machine,
                                     target_op_num: String(nextCascadeOp.opNum),
@@ -3896,6 +3902,7 @@ window.autoResolveAndonForTask = async function(taskData, val) {
                             await client
                                 .from('material_requests')
                                 .update({
+                                    status: 'Чакаща',
                                     reasons: `Частично доотчитане: отчетени ${resolvedQtyNum} от ${origMissingQty} бр. от ${currentOperator || 'Оператор'}. Остават още ${remainingAfterThis} бр. за доотчитане на ${tPart} (Оп. ${taskOpNum} ${taskData.op})!`,
                                     notes: JSON.stringify(partialNotes)
                                 })
@@ -4027,15 +4034,17 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
         Swal.fire({ title: 'Запис на доотчитането...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
         try {
-            const { data: stillPending, error: chkErr } = await client
+            // Атомарно заключване на заявката в PostgreSQL преди запис в otcheti (предотвратява дублирани отчети при едновременно натискане)
+            const { data: claimed, error: claimErr } = await client
                 .from('material_requests')
-                .select('id, status')
+                .update({ status: 'Обработва се' })
                 .eq('id', reqId)
                 .eq('status', 'Чакаща')
+                .select('id')
                 .maybeSingle();
-            if (chkErr) throw chkErr;
-            if (!stillPending) {
-                Swal.fire('Вече обработено', 'Докато въвеждахте, друг колега вече е приключил този сигнал.', 'info');
+            if (claimErr) throw claimErr;
+            if (!claimed) {
+                Swal.fire('Вече обработено', 'Докато въвеждахте, друг колега вече е приключил или обработва този сигнал.', 'info');
                 if (typeof checkTerminalAndonAlerts === 'function') checkTerminalAndonAlerts();
                 return;
             }
@@ -4053,13 +4062,17 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
             };
 
             const { error: insErr } = await client.from('otcheti').insert([otchetInsert]);
-            if (insErr) throw insErr;
+            if (insErr) {
+                // Връщаме статуса обратно на 'Чакаща', ако записът в otcheti не е успял
+                await client.from('material_requests').update({ status: 'Чакаща' }).eq('id', reqId).eq('status', 'Обработва се');
+                throw insErr;
+            }
 
             if (window._draftReconcileValues) {
                 delete window._draftReconcileValues[reqId];
             }
 
-            // Изпълняваме автоматичното прехвърляне или затваряне на заявката
+            // Изпълняваме автоматичното прехвърляне или затваряне на заявката (вкл. заключения reqId)
             const fakeTaskData = {
                 id: 'reconcile_' + reqId,
                 name: partName,
@@ -4069,8 +4082,10 @@ window.openDirectReconcileModal = async function(reqId, prefillQty = null) {
             };
 
             if (typeof window.autoResolveAndonForTask === 'function') {
-                await window.autoResolveAndonForTask(fakeTaskData, formValues.qty);
+                await window.autoResolveAndonForTask(fakeTaskData, formValues.qty, reqId);
             }
+            // Защита: ако по някаква причина редът е останал 'Обработва се', връщаме го на 'Чакаща'
+            await client.from('material_requests').update({ status: 'Чакаща' }).eq('id', reqId).eq('status', 'Обработва се');
 
             await Swal.fire({
                 icon: 'success',

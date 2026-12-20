@@ -1,30 +1,43 @@
 ﻿<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"></head>
+<head>
+    <meta charset="utf-8">
+    <title>Проверка на планове</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
 <body>
-    <div id="out" style="font-family: monospace; white-space: pre-wrap;"></div>
+    <button onclick="run()">Провери планове</button>
+    <pre id="out" style="font-family: monospace; white-space: pre-wrap;"></pre>
     <script>
-        const url = 'https://zdythzcgcjxwbxufunuh.supabase.co/rest/v1';
-        const key = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-        const headers = { 'apikey': key, 'Authorization': 'Bearer ' + key };
-        
+        const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
+        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
+        const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
+
         async function run() {
-            let res = await fetch(url + '/plan?select=*', {headers});
-            let plans = await res.json();
-            
-            let myPlans = plans.filter(p => String(p['Детайл']).trim().toLowerCase() === 'статорен пак. вар. 11' || String(p['Родител']).trim().toLowerCase() === 'статорен пак. вар. 11');
-            
-            let out = document.getElementById('out');
-            out.innerHTML = "Намерени планове за 'Статорен пак. вар. 11':\n\n";
-            myPlans.forEach(p => {
-                out.innerHTML += JSON.stringify(p, null, 2) + "\n";
-            });
-            
-            out.innerHTML += "\n--- ГОТОВО ---";
+            const out = document.getElementById('out');
+            out.textContent = 'Зареждане...\n';
+            try {
+                const { data: plans, error } = await client.from('plan').select('*');
+                if (error) throw error;
+
+                const myPlans = (plans || []).filter(p =>
+                    String(p['Вътрешно име'] || '').trim().toLowerCase() === 'статорен пак. вар. 11' ||
+                    String(p['ID Детайл'] || '').trim().toLowerCase() === 'статорен пак. вар. 11'
+                );
+
+                let text = "Намерени планове за 'Статорен пак. вар. 11':\n\n";
+                myPlans.forEach(p => {
+                    text += JSON.stringify(p, null, 2) + '\n';
+                });
+                text += '\n--- ГОТОВО ---';
+                out.textContent = text;
+            } catch (e) {
+                out.textContent = 'Грешка: ' + (e.message || e);
+            }
         }
-        run();
     </script>
+    <script src="admin/admin-subpage-auth.js"></script>
 </body>
 </html>
-
-

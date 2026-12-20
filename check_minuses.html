@@ -5,28 +5,35 @@
     <title>Check Minuses</title>
 </head>
 <body>
-    <h2>╨Я╤А╨╛╨▓╨╡╤А╨║╨░ ╨╖╨░ ╨╝╨╕╨╜╤Г╤Б╨╕ (╨б╨░╨╝╨╛ ╨╖╨░ ╤З╨╡╤В╨╡╨╜╨╡)</h2>
-    <p>╨в╨╛╨╖╨╕ ╨╕╨╜╤Б╤В╤А╤Г╨╝╨╡╨╜╤В ╤Б╨║╨░╨╜╨╕╤А╨░ ╨▓╤Б╨╕╤З╨║╨╕ ╨╝╨░╤А╤И╤А╤Г╤В╨╕ ╨╕ ╨╛╤В╤З╨╡╤В╨╕, ╨╖╨░ ╨┤╨░ ╨╜╨░╨╝╨╡╤А╨╕ ╨┤╨╡╤В╨░╨╣╨╗╨╕, ╨║╨╛╨╕╤В╨╛ ╨╕╨╝╨░╤В ╨▓╨╕╤А╤В╤Г╨░╨╗╨╜╨╕ "╨┤╤Г╨┐╨║╨╕" (╨╝╨╕╨╜╤Г╤Б╨╕) ╨┐╨╛ ╨▓╨╡╤А╨╕╨│╨░╤В╨░.</p>
-    <button id="btnStart" onclick="startFix()" style="padding: 10px 20px; font-size: 16px; background: blue; color: white;">╨б╤В╨░╤А╤В╨╕╤А╨░╨╣ ╨┐╤А╨╛╨▓╨╡╤А╨║╨░╤В╨░</button>
+    <h2>Проверка за минуси (Само за четене)</h2>
+    <p>Този инструмент сканира всички маршрути и отчети, за да намери детайли, които имат виртуални "дупки" (минуси) по веригата.</p>
+    <button id="btnStart" onclick="startFix()" style="padding: 10px 20px; font-size: 16px; background: blue; color: white;">Стартирай проверката</button>
     <div id="log" style="margin-top: 20px; font-family: monospace;"></div>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script>
+        const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
+        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
+        const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
+
+        function escHtml(v) {
+            return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
         const logEl = document.getElementById('log');
         function log(msg) {
-            logEl.innerHTML += `<div>[${new Date().toLocaleTimeString()}] ${msg}</div>`;
-            console.log(msg);
+            const div = document.createElement('div');
+            div.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            logEl.appendChild(div);
         }
 
         async function startFix() {
             const btn = document.getElementById('btnStart');
             btn.disabled = true;
-            btn.innerText = '╨Ч╨░╤А╨╡╨╢╨┤╨░╨╜╨╡...';
-            log('╨Ч╨░╨┐╨╛╤З╨▓╨░ ╨╕╨╖╨▓╨╗╨╕╤З╨░╨╜╨╡ ╨╜╨░ ╨┤╨░╨╜╨╜╨╕...');
-            
-            const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-            const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-            const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+            btn.innerText = 'Зареждане...';
+            log('Започва извличане на данни...');
 
             async function fetchAll(table) {
                 let all = []; let step = 1000; let from = 0;
@@ -46,13 +53,13 @@
                     fetchAll('otcheti'),
                     fetchAll('marshruti'),
                     fetchAll('bom'),
-                    fetchAll('╨Э╨╛╨╝╨╡╨╜╨║╨╗╨░╤В╤Г╤А╨░')
+                    fetchAll('Номенклатура')
                 ]);
-                log(`╨Ш╨╖╤В╨╡╨│╨╗╨╡╨╜╨╕: ${otcheti.length} ╨╛╤В╤З╨╡╤В╨░, ${marshruti.length} ╨╝╨░╤А╤И╤А╤Г╤В╨░.`);
+                log(`Изтеглени: ${otcheti.length} отчета, ${marshruti.length} маршрута.`);
 
                 let routesByDetail = {};
                 marshruti.forEach(r => {
-                    let code = String(r['╨Ъ╨╛╨┤ ╨╜╨░ ╨┤╨╡╤В╨░╨╣╨╗╨░']).trim().toLowerCase();
+                    let code = String(r['Код на детайла']).trim().toLowerCase();
                     if(!routesByDetail[code]) routesByDetail[code] = [];
                     routesByDetail[code].push(r);
                 });
@@ -60,23 +67,23 @@
                 let completedOps = {}; let scrappedOps = {}; let grossCompletedOps = {}; let manualOps = {};
                 
                 let sortedReports = otcheti.map(r => {
-                    r._ts = new Date(r['╨Т╤А╨╡╨╝╨╡ ╨б╤В╨░╤А╤В'] || r['╨Ф╨░╤В╨░']).getTime();
+                    r._ts = new Date(r['Време Старт'] || r['Дата']).getTime();
                     return r;
                 }).sort((a,b) => a._ts - b._ts);
                 
                 sortedReports.forEach(r => {
-                    let code = String(r['ID ╨Ф╨╡╤В╨░╨╣╨╗']).trim().toLowerCase();
-                    let op = String(r['╨Ю╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
+                    let code = String(r['ID Детайл']).trim().toLowerCase();
+                    let op = String(r['Операция']).trim().toLowerCase();
                     let key = code + '_' + op;
-                    let qty = parseFloat(r['╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛']) || 0;
+                    let qty = parseFloat(r['Количество']) || 0;
                     
-                    if (r['╨б╤В╨░╤В╤Г╤Б'] === '╨С╤А╨░╨║') { scrappedOps[key] = (scrappedOps[key]||0) + qty; } 
-                    else if (r['╨б╤В╨░╤В╤Г╤Б'] === '╨Ю╤В╤З╨╡╤В╨╡╨╜╨╛') {
+                    if (r['Статус'] === 'Брак') { scrappedOps[key] = (scrappedOps[key]||0) + qty; } 
+                    else if (r['Статус'] === 'Отчетено') {
                         completedOps[key] = (completedOps[key]||0) + qty;
-                        let isManual = (r['╨Ю╨┐╨╡╤А╨░╤В╨╛╤А'] === '╨б╨Ш╨б╨в╨Х╨Ь╨Р (╨а╤К╤З╨╜╨╛ ╨┤╨╛╨▒╨░╨▓╨╡╨╜)' || (r['╨Ю╨┐╨╡╤А╨░╤В╨╛╤А'] === '╨б╨Ш╨б╨в╨Х╨Ь╨Р (╨Ъ╨╛╤А╨╡╨║╤Ж╨╕╤П ╨╜╨░╨╗╨╕╤З╨╜╨╛╤Б╤В)' && qty > 0));
+                        let isManual = (r['Оператор'] === 'СИСТЕМА (Ръчно добавен)' || (r['Оператор'] === 'СИСТЕМА (Корекция наличност)' && qty > 0));
                         if (isManual) {
                             manualOps[key] = (manualOps[key]||0) + qty;
-                        } else if (r['╨Ю╨┐╨╡╤А╨░╤В╨╛╤А'] !== '╨б╨Ш╨б╨в╨Х╨Ь╨Р (╨Х╨║╤Б╨┐╨╡╨┤╨╕╤Ж╨╕╤П)' && !(r['╨Ю╨┐╨╡╤А╨░╤В╨╛╤А'] === '╨б╨Ш╨б╨в╨Х╨Ь╨Р (╨Ъ╨╛╤А╨╡╨║╤Ж╨╕╤П ╨╜╨░╨╗╨╕╤З╨╜╨╛╤Б╤В)' && qty < 0)) {
+                        } else if (r['Оператор'] !== 'СИСТЕМА (Експедиция)' && !(r['Оператор'] === 'СИСТЕМА (Корекция наличност)' && qty < 0)) {
                             grossCompletedOps[key] = (grossCompletedOps[key]||0) + qty;
                         }
                     }
@@ -86,12 +93,12 @@
                 
                 Object.keys(routesByDetail).forEach(code => {
                     let routes = routesByDetail[code];
-                    routes.sort((a, b) => (parseFloat(a['тДЦ ╨Ю╨┐╨╡╤А╨░╤Ж╨╕╤П']) || 0) - (parseFloat(b['тДЦ ╨Ю╨┐╨╡╤А╨░╤Ж╨╕╤П']) || 0));
+                    routes.sort((a, b) => (parseFloat(a['№ Операция']) || 0) - (parseFloat(b['№ Операция']) || 0));
                     if(routes.length === 0) return;
                     
                     for (let i = routes.length - 2; i >= 0; i--) {
-                        let opKey = code + '_' + String(routes[i]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
-                        let nextOpKey = code + '_' + String(routes[i+1]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
+                        let opKey = code + '_' + String(routes[i]['Име на операция']).trim().toLowerCase();
+                        let nextOpKey = code + '_' + String(routes[i+1]['Име на операция']).trim().toLowerCase();
                         let requiredFromMe = (grossCompletedOps[nextOpKey] || 0) + (scrappedOps[nextOpKey] || 0);
                         grossCompletedOps[opKey] = Math.max(grossCompletedOps[opKey] || 0, requiredFromMe);
                         let manualRequiredFromMe = manualOps[nextOpKey] || 0;
@@ -100,13 +107,13 @@
                         completedOps[opKey] = Math.max(completedOps[opKey] || 0, trueRequired);
                     }
                     
-                    let lastOpKey = code + '_' + String(routes[routes.length-1]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
+                    let lastOpKey = code + '_' + String(routes[routes.length-1]['Име на операция']).trim().toLowerCase();
                     trueDoneOps[lastOpKey] = completedOps[lastOpKey] || 0;
                     grossTrueDoneOps[lastOpKey] = grossCompletedOps[lastOpKey] || 0;
                     
                     for(let i = routes.length - 2; i >= 0; i--) {
-                        let opKey = code + '_' + String(routes[i]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
-                        let nextOpKey = code + '_' + String(routes[i+1]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
+                        let opKey = code + '_' + String(routes[i]['Име на операция']).trim().toLowerCase();
+                        let nextOpKey = code + '_' + String(routes[i+1]['Име на операция']).trim().toLowerCase();
                         let bucket = (grossCompletedOps[opKey] || 0) - (grossCompletedOps[nextOpKey] || 0) - (scrappedOps[nextOpKey] || 0);
                         if (bucket < 0) bucket = 0;
                         grossTrueDoneOps[opKey] = (grossTrueDoneOps[nextOpKey] || 0) + bucket;
@@ -115,7 +122,7 @@
                         trueDoneOps[opKey] = (trueDoneOps[nextOpKey] || 0) + trueBucket;
                     }
                     
-                    let firstOpKey = code + '_' + String(routes[0]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
+                    let firstOpKey = code + '_' + String(routes[0]['Име на операция']).trim().toLowerCase();
                     grossStartedOps[firstOpKey] = (grossCompletedOps[firstOpKey] || 0) + (scrappedOps[firstOpKey] || 0);
                     
                     shippedQty[code] = Math.max(0, (grossTrueDoneOps[lastOpKey] || 0) - (trueDoneOps[lastOpKey] || 0));
@@ -127,25 +134,25 @@
                     if(totalShippedCache[lc] !== undefined) return totalShippedCache[lc];
                     if(visited.has(lc)) return 0; visited.add(lc);
                     let direct = shippedQty[lc] || 0; let indirect = 0;
-                    let parents = bom.filter(b => String(b['ID ╨Ъ╨╛╨╝╨┐╨╛╨╜╨╡╨╜╤В']).trim().toLowerCase() === lc);
+                    let parents = bom.filter(b => String(b['ID Компонент']).trim().toLowerCase() === lc);
                     parents.forEach(p => {
-                        let parentCode = String(p['ID ╨а╨╛╨┤╨╕╤В╨╡╨╗']).trim().toLowerCase();
+                        let parentCode = String(p['ID Родител']).trim().toLowerCase();
                         if(parentCode !== lc) {
                             let parentRoutes = routesByDetail[parentCode];
                             let parentConsumed = 0;
                             if (parentRoutes && parentRoutes.length > 0) {
-                                let firstOpKey = parentCode + '_' + String(parentRoutes[0]['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim().toLowerCase();
+                                let firstOpKey = parentCode + '_' + String(parentRoutes[0]['Име на операция']).trim().toLowerCase();
                                 parentConsumed = grossStartedOps[firstOpKey] || 0;
                             } else {
                                 parentConsumed = getTotalShipped(parentCode, new Set(visited));
                             }
-                            indirect += parentConsumed * (parseFloat(p['╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛'])||1);
+                            indirect += parentConsumed * (parseFloat(p['Количество'])||1);
                         }
                     });
                     totalShippedCache[lc] = direct + indirect; return totalShippedCache[lc];
                 }
 
-                log('╨Ш╨╖╤З╨╕╤Б╨╗╤П╨▓╨░╨╜╨╡ ╨╜╨░ ╨┤╨╡╤Д╨╕╤Ж╨╕╤В╨╕╤В╨╡...');
+                log('Изчисляване на дефицитите...');
                 
                 let inserts = [];
                 Object.keys(routesByDetail).forEach(code => {
@@ -154,80 +161,83 @@
                     let consumedByShipped = getTotalShipped(code);
                     
                     let lastRoute = routes[routes.length - 1];
-                    let opName = String(lastRoute['╨Ш╨╝╨╡ ╨╜╨░ ╨╛╨┐╨╡╤А╨░╤Ж╨╕╤П']).trim();
+                    let opName = String(lastRoute['Име на операция']).trim();
                     let opKey = code + '_' + opName.toLowerCase();
                     let myGrossDone = (grossTrueDoneOps[opKey] || 0) + (manualOps[opKey] || 0);
                     
                     if (myGrossDone < consumedByShipped) {
                         let deficit = consumedByShipped - myGrossDone;
                         inserts.push({
-                            "ID ╨Ф╨╡╤В╨░╨╣╨╗": String(lastRoute['╨Ъ╨╛╨┤ ╨╜╨░ ╨┤╨╡╤В╨░╨╣╨╗╨░']).trim(),
-                            "╨Ю╨┐╨╡╤А╨░╤Ж╨╕╤П": opName,
-                            "╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛": deficit
+                            "ID Детайл": String(lastRoute['Код на детайла']).trim(),
+                            "Операция": opName,
+                            "Количество": deficit
                         });
-                        log(`╨Э╨░╨╝╨╡╤А╨╡╨╜ ╨┤╨╡╤Д╨╕╤Ж╨╕╤В ╨╖╨░ ${String(lastRoute['╨Ъ╨╛╨┤ ╨╜╨░ ╨┤╨╡╤В╨░╨╣╨╗╨░']).trim()}: ${deficit} ╨▒╤А.`);
+                        log(`Намерен дефицит за ${String(lastRoute['Код на детайла']).trim()}: ${deficit} бр.`);
                     }
                 });
 
                 if (inserts.length === 0) {
-                    log('тЬЕ ╨Т╤Б╨╕╤З╨║╨╛ ╨╡ ╤В╨╛╤З╨╜╨╛, ╨╜╤П╨╝╨░ ╨╗╨╕╨┐╤Б╨▓╨░╤Й╨╕ ╨┐╨╛╨╗╤Г╤Д╨░╨▒╤А╨╕╨║╨░╤В╨╕.');
+                    log('✅ Всичко е точно, няма липсващи полуфабрикати.');
                 } else {
-                    log('тЭМ ╨Э╨░╨╝╨╡╤А╨╡╨╜╨╕ ╤Б╨░ ╨╗╨╕╨┐╤Б╨▓╨░╤Й╨╕ ╨┐╨╛╨╗╤Г╤Д╨░╨▒╤А╨╕╨║╨░╤В╨╕ (╨╝╨╕╨╜╤Г╤Б╨╕), ╨║╨╛╨╕╤В╨╛ ╨в╨а╨п╨С╨Т╨Р ╨┤╨░ ╤Б╨╡ ╨╕╨╖╤З╨╕╤Б╤В╤П╤В:');
+                    log('❌ Намерени са липсващи полуфабрикати (минуси), които ТРЯБВА да се изчистят:');
                 }
                 
                 if (inserts.length > 0) {
+                    const existingFix = document.getElementById('btnFix');
+                    if (existingFix) existingFix.remove();
                     btn.insertAdjacentHTML('afterend', `
-                        <button id="btnFix" onclick="fixMinuses()" style="padding: 10px 20px; font-size: 16px; background: red; color: white; margin-left: 10px; border-radius: 5px; cursor: pointer; border: none; font-weight: bold;">тЪая╕П ╨Я╨Ю╨Я╨а╨Р╨Т╨Ш ╨Ш ╨Ш╨Ч╨з╨Ш╨б╨в╨Ш ╨Ь╨Ш╨Э╨г╨б╨Ш╨в╨Х ╨Т ╨С╨Р╨Ч╨Р╨в╨Р</button>
+                        <button id="btnFix" onclick="fixMinuses()" style="padding: 10px 20px; font-size: 16px; background: red; color: white; margin-left: 10px; border-radius: 5px; cursor: pointer; border: none; font-weight: bold;">⚠️ ПОПРАВИ И ИЗЧИСТИ МИНУСИТЕ В БАЗАТА</button>
                     `);
                     window.insertsToFix = inserts;
                 }
                 
-                btn.innerText = '╨Я╤А╨╛╨▓╨╡╤А╨╕ ╨╛╤В╨╜╨╛╨▓╨╛';
+                btn.innerText = 'Провери отново';
                 btn.disabled = false;
             } catch(err) {
-                log('╨У╤А╨╡╤И╨║╨░: ' + err.message);
-                btn.innerText = '╨Я╤А╨╛╨▓╨╡╤А╨╕ ╨╛╤В╨╜╨╛╨▓╨╛';
+                log('Грешка: ' + err.message);
+                btn.innerText = 'Провери отново';
                 btn.disabled = false;
             }
         }
 
         async function fixMinuses() {
+            if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+                window.showViewerReadOnlyAlert?.();
+                return;
+            }
             if (!window.insertsToFix || window.insertsToFix.length === 0) return;
+            if (!confirm(`Сигурни ли сте, че искате да запишете ${window.insertsToFix.length} корекции в otcheti?`)) return;
             const btnFix = document.getElementById('btnFix');
             btnFix.disabled = true;
-            btnFix.innerText = '╨Ч╨░╨┐╨╕╤Б╨▓╨░╨╜╨╡...';
+            btnFix.innerText = 'Записване...';
             
-            const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-            const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-            const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-            
-            log('╨Ч╨░╨┐╨╛╤З╨▓╨░ ╨╖╨░╨┐╨╕╤Б ╨╜╨░ ' + window.insertsToFix.length + ' ╨╗╨╕╨┐╤Б╨▓╨░╤Й╨╕ ╨▒╤А╨╛╨╣╨║╨╕...');
+            log('Започва запис на ' + window.insertsToFix.length + ' липсващи бройки...');
             let successCount = 0;
             for (let i = 0; i < window.insertsToFix.length; i++) {
                 let ins = window.insertsToFix[i];
                 let payload = {
-                    "╨Ш╨╝╨╡ ╨╜╨░ ╨┤╨╡╤В╨░╨╣╨╗": ins["ID ╨Ф╨╡╤В╨░╨╣╨╗"],
-                    "ID ╨Ф╨╡╤В╨░╨╣╨╗": ins["ID ╨Ф╨╡╤В╨░╨╣╨╗"],
-                    "╨Ю╨┐╨╡╤А╨░╤В╨╛╤А": "╨б╨Ш╨б╨в╨Х╨Ь╨Р (╨Ъ╨╛╤А╨╡╨║╤Ж╨╕╤П ╨╜╨░╨╗╨╕╤З╨╜╨╛╤Б╤В)",
-                    "╨Ю╨┐╨╡╤А╨░╤Ж╨╕╤П": ins["╨Ю╨┐╨╡╤А╨░╤Ж╨╕╤П"],
-                    "╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛": ins["╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛"],
-                    "╨б╤В╨░╤В╤Г╤Б": "╨Ю╤В╤З╨╡╤В╨╡╨╜╨╛",
-                    "╨Т╤А╨╡╨╝╨╡ ╨б╤В╨░╤А╤В": new Date().toISOString(),
-                    "╨Т╤А╨╡╨╝╨╡ ╨Ъ╤А╨░╨╣": new Date().toISOString(),
-                    "╨Ф╨░╤В╨░": new Date().toISOString().split('T')[0],
-                    "ID ╨Я╨╗╨░╨╜": "╨Ъ╨Ю╨а╨Х╨Ъ╨ж╨Ш╨п",
-                    "╨Ь╨░╤И╨╕╨╜╨░": "╨б╨Ш╨б╨в╨Х╨Ь╨Р",
-                    "╨Ш╨╝╨╡╨╣╨╗": "system"
+                    "Име на детайл": ins["ID Детайл"],
+                    "ID Детайл": ins["ID Детайл"],
+                    "Оператор": "СИСТЕМА (Корекция наличност)",
+                    "Операция": ins["Операция"],
+                    "Количество": ins["Количество"],
+                    "Статус": "Отчетено",
+                    "Време Старт": new Date().toISOString(),
+                    "Време Край": new Date().toISOString(),
+                    "Дата": new Date().toISOString().split('T')[0],
+                    "ID План": "КОРЕКЦИЯ",
+                    "Машина": "СИСТЕМА",
+                    "Имейл": "system"
                 };
                 let {error} = await client.from('otcheti').insert([payload]);
                 if (error) {
-                    log('╨У╤А╨╡╤И╨║╨░ ╨┐╤А╨╕ ╨╖╨░╨┐╨╕╤Б ╨╖╨░ ' + ins["ID ╨Ф╨╡╤В╨░╨╣╨╗"] + ': ' + error.message);
+                    log('Грешка при запис за ' + ins["ID Детайл"] + ': ' + error.message);
                 } else {
                     successCount++;
-                    log('╨г╤Б╨┐╨╡╤И╨╜╨╛ ╨╖╨░╨┐╨╕╤Б╨░╨╜╨╕ ' + ins["╨Ъ╨╛╨╗╨╕╤З╨╡╤Б╤В╨▓╨╛"] + ' ╨▒╤А. ╨╖╨░ ' + ins["ID ╨Ф╨╡╤В╨░╨╣╨╗"]);
+                    log('Успешно записани ' + ins["Количество"] + ' бр. за ' + ins["ID Детайл"]);
                 }
             }
-            log('╨У╨╛╤В╨╛╨▓╨╛! ╨Ч╨░╨┐╨╕╤Б╨░╨╜╨╕ ' + successCount + ' ╨╛╤В ' + window.insertsToFix.length);
+            log('Готово! Записани ' + successCount + ' от ' + window.insertsToFix.length);
             btnFix.style.display = 'none';
         }
     </script>
