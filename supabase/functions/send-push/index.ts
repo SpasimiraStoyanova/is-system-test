@@ -66,20 +66,23 @@ async function resolveAdminUser(
   if (error || !data?.user?.email) return null;
 
   const user = data.user;
-  let isViewer = String(user.app_metadata?.role ?? '').trim().toLowerCase() === 'viewer';
-  if (!isViewer) {
+  // Fail-closed: изискваме изрична роля 'admin' в admin_roles
+  let isViewer = true;
+  const appRole = String(user.app_metadata?.role ?? '').trim().toLowerCase();
+  if (appRole === 'viewer') {
+    isViewer = true;
+  } else {
     const cleanEmail = normalizeEmail(user.email);
     const { data: roleRows, error: roleErr } = await supabaseAdmin
       .from('admin_roles')
       .select('role')
       .ilike('email', cleanEmail)
       .limit(1);
-    if (roleErr) {
-      if (roleErr.code !== '42P01') {
-        isViewer = true;
+    if (!roleErr && roleRows && roleRows.length > 0) {
+      const dbRole = String(roleRows[0]?.role ?? '').trim().toLowerCase();
+      if (dbRole === 'admin') {
+        isViewer = false;
       }
-    } else if (roleRows && roleRows.length > 0 && String(roleRows[0]?.role ?? '').trim().toLowerCase() === 'viewer') {
-      isViewer = true;
     }
   }
 

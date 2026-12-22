@@ -242,6 +242,7 @@
         }
     </script>
     <script src="admin/admin-subpage-auth.js"></script>
+    <script>window.addEventListener('DOMContentLoaded', () => { if (window.ensureAdminSubpageAuth && typeof client !== 'undefined') window.ensureAdminSubpageAuth(client); });</script>
 </body>
 </html>
 

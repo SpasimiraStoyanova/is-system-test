@@ -14,18 +14,19 @@
 |---|---|---|---|
 | **5** | Хигиена на SQL и root (`archive/sql/`) | ✅ Готово (качено `0ea069c`) | 117 стари `.sql` преместени чрез `git mv` в `archive/sql/`; в root остават само 3 активни + `restore_sklad.sql` (непроследен) |
 | **1** | Общ `shared/` слой (`supabase.js`, `html.js`, `dates.js`) | ✅ Готово (качено `a678b60`) | Създаден `shared/` и вързан към `admin.html`, `terminal.html`, `packing-terminal.html` (обратно съвместимо) |
-| **2** | 4 транзакционни Postgres RPC (склад, трансформация, поръчки, експедиция) | ✅ Готово (чака push + SQL) | `setup_atomic_warehouse_rpcs_v4.sql` + вързани `admin-core.js`, `admin-transform.js`, `admin-bulk.js` |
-| **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ⏳ Следващ | Чака потвърждение за старт (Етап 4) |
-| **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ⏸️ Предстои | Премахва дублирането между Админ, Терминал и Монитори |
+| **2** | 4 транзакционни Postgres RPC (склад, трансформация, поръчки, експедиция) | ✅ Готово (качено `9099c83`) | `setup_atomic_warehouse_rpcs_v4.sql` + вързани `admin-core.js`, `admin-transform.js`, `admin-bulk.js` |
+| **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ✅ Готово (чака push + SQL) | `setup_auth_boundary_v5.sql`, fail-closed `admin-core.js`, `admin-subpage-auth.js`, `send-push`, + 8-те помощни HTML страници |
+| **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ⏳ Следващ | Чака потвърждение за старт (Етап 5) |
 | **4** | Разделяне на `admin-core.js` и `terminal-tasks.js` | ⏸️ Предстои | На малки, четими модули (< 600–800 реда) |
 
 ---
 
 ## Действия, които изискват намеса от теб (Supabase / GitHub)
 
-- [ ] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
-- [ ] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
-- [ ] Деплойни Edge Function `dossier-files` (`supabase functions deploy dossier-files`)
+- [x] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
+- [x] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
+- [ ] Изпълни `setup_auth_boundary_v5.sql` в *Supabase Dashboard → SQL Editor*
+- [ ] Деплойни Edge Functions: `supabase functions deploy dossier-files` и `supabase functions deploy send-push`
 - [ ] Смени паролата на базата данни в Supabase Dashboard и я обнови в `.env`
 - [ ] Прецени дали да изтриеш непроследения `restore_sklad.sql` (не е качван в GitHub)
 
@@ -65,4 +66,11 @@
   - `ship_plans_atomic(...)` — масова експедиция на завършени/опаковани планове + `otcheti` + маркиране на `Опаковане` като `'Изпратено'`.
   - Вързани в `admin/admin-core.js` (`?v=90`), `admin/admin-transform.js` (`?v=7`), `admin/admin-bulk.js` (`?v=5`) — изтрити ~376 реда ръчен JS rollback код.
   - **Бонус поправка:** премахнати 2 дублирани `if (routeRes.error)` блока в `admin-core.js` (в `sklad` таба и `massLogisticsAction`), които биха хвърлили `ReferenceError`.
+  - Актуализиран `manual.html`.
+  - Качено в GitHub `main`: комит `9099c83` (v3 и v4 изпълнени в Supabase от потребителя).
+- **[Готово — Етап 4 / Кандидат 3]** Единна fail-closed граница за права:
+  - Създаден **`setup_auth_boundary_v5.sql`**: `has_worker_pin()` само за `is_admin()`, `get_worker_pin_lock_statuses()` само за `is_admin() OR is_admin_viewer()`, разширено маскиране в `_sanitize_audit_row()` (`iban`, `телефон`/`phone`, `адрес`/`address`, `salary_monthly_logs.details_json`/`manual_notes`), изчистени остарелите `audit_logs` политики и строг INSERT allowlist.
+  - Fail-closed `resolveAdminUser()` в `supabase/functions/send-push/index.ts`.
+  - Fail-closed `detectAdminViewerRole()` (`admin/admin-core.js`, `?v=91`) и `detectViewerRole()` (`admin/admin-subpage-auth.js`).
+  - Включено извикване на `ensureAdminSubpageAuth(client)` и на 8-те помощни HTML страници (`zero_warehouse.html`, `import_data.html`, `import_desc.html`, `check_minuses.html`, `check_minuses_only.html`, `analyze.html`, `analyze_bug.html`, `analyze_node.html`).
   - Актуализиран `manual.html`.

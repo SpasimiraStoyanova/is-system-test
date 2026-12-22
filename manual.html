@@ -954,12 +954,16 @@
         <ul>
           <li><strong>Сесия и роли (<code>#navAuthArea</code>):</strong> Показва името на влезлия администратор
             (<code>Активна защитена сесия</code>). Поддържа се и роля <strong><code>viewer</code> (👁️ Само
-              преглед)</strong> чрез таблица <code>admin_roles</code> (скрипт <code>setup_admin_viewer_role.sql</code>):
-            потребител с роля <code>viewer</code> вижда всички табове, досиета, справки, заплати, монитори, одит лога
-            и петте специализирани админ екрана (<code>workplace-tasks.html</code>, <code>planner-bobini.html</code>,
-            <code>traceability.html</code>, <code>accounting.html</code>, <code>statistics.html</code>),
-            но бутоните за добавяне, редакция, триене, качване на документи, одобряване и изпращане на команди са скрити
-            и блокирани както в интерфейса, така и на ниво Supabase RLS (<code>INSERT/UPDATE/DELETE</code>).</li>
+              преглед)</strong> чрез таблица <code>admin_roles</code> (скрипт <code>setup_admin_viewer_role.sql</code> +
+            <code>setup_auth_boundary_v5.sql</code>). Проверката е <strong>fail-closed</strong>: ако влезлият акаунт няма
+            изричен запис <code>role = 'admin'</code> в <code>admin_roles</code>, автоматично се отваря в режим
+            <code>viewer</code> (само преглед). Потребител с роля <code>viewer</code> вижда всички табове, досиета,
+            справки, заплати (с вярна финансова парола), монитори, одит лога и специализираните админ екрани
+            (<code>workplace-tasks.html</code>, <code>planner-bobini.html</code>, <code>traceability.html</code>,
+            <code>accounting.html</code>, <code>statistics.html</code>), а 8-те помощни/диагностични страници вече също
+            изискват вход чрез <code>admin-subpage-auth.js</code>. Всички бутони за добавяне, редакция, триене, качване
+            на документи, одобряване и изпращане на команди са скрити и блокирани както в интерфейса, така и на ниво
+            Supabase RLS/RPC.</li>
           <li><span class="ui-btn">🔑 Смени парола</span> — отваря прозорец за промяна на паролата на администратора
             директно в Supabase Auth.</li>
           <li><span class="ui-btn">🚪 Изход</span> — след потвърждение излиза от сесията, изчиства

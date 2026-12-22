@@ -481,7 +481,8 @@ function installViewerSupabaseGuard() {
 }
 
 async function detectAdminViewerRole(user) {
-    let isViewer = false;
+    // Fail-closed: по подразбиране режим само за преглед, освен при изрична роля 'admin' в admin_roles
+    let isViewer = true;
     try {
         const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
         if (appRole === 'viewer') {
@@ -497,7 +498,11 @@ async function detectAdminViewerRole(user) {
             if (error) {
                 console.warn('detectAdminViewerRole failed closed due to query error:', error);
                 isViewer = true;
-            } else if (data && data.length > 0 && String(data[0].role || '').trim().toLowerCase() === 'viewer') {
+            } else if (data && data.length > 0) {
+                const dbRole = String(data[0].role || '').trim().toLowerCase();
+                isViewer = (dbRole !== 'admin');
+            } else {
+                console.warn('detectAdminViewerRole: user has no row in admin_roles — defaulting to read-only Viewer.');
                 isViewer = true;
             }
         }
