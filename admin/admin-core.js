@@ -1880,10 +1880,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
         if (currentTab === 'sklad') {
             const nomRes = await window.fetchAllAdminRows('Номенклатура', '*');
             if (!nomRes.error && nomRes.data) {
-                if (routeRes.error) throw routeRes.error;
-            if (otchetiRes.error) throw otchetiRes.error;
-            if (invRes.error) throw invRes.error;
-            const nomMap = {};
+                const nomMap = {};
                 nomRes.data.forEach(n => { nomMap[String(n['ID Детайл']).trim().toLowerCase()] = n['Мерна единица'] || n['Единици']; });
                 rows.forEach(r => {
                     let code = String(r['ID Детайл']).trim().toLowerCase();
@@ -3362,77 +3359,24 @@ async function saveForm(e) {
                     let cleanDet = det.trim();
 
                     const escEditIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
-                    let query = client.from(tName).select('*').ilike('ID Детайл', escEditIlike(cleanDet)).ilike('Операция', escEditIlike(opName));
-                    let { data: currData, error: currFetchErr } = await query;
-                    if (currFetchErr) {
-                        Swal.close();
-                        throw currFetchErr;
-                    }
-
-                    let currentStock = 0;
-                    let exactDet = cleanDet;
-                    let exactOp = opName;
-                    if (currData && currData.length > 0) {
-                        currentStock = parseFloat(currData[0]['Количество']) || 0;
-                        exactDet = currData[0]['ID Детайл'];
-                        exactOp = currData[0]['Операция'];
-                    }
-                    let newTotal = currentStock + diff;
-
-                    if (newTotal < 0) {
-                        Swal.close();
-                        throw new Error(`Недостатъчна наличност! Опитвате се да извадите повече бройки, отколкото има в склада (Налични: ${currentStock}).`);
-                    }
-
-                    let didUpdateExisting = false;
-                    let insertedNewInv = false;
-                    if (currData && currData.length > 0) {
-                        const { data: updatedInvRows, error: updInvErr } = await client
-                            .from(tName)
-                            .update({ "Количество": newTotal })
-                            .eq('ID Детайл', exactDet)
-                            .eq('Операция', exactOp)
-                            .eq('Количество', currentStock)
-                            .select();
-                        if (updInvErr) throw updInvErr;
-                        if (!updatedInvRows || updatedInvRows.length === 0) {
-                            throw new Error('Наличността беше променена междувременно от друг потребител или терминал. Моля, опреснете и опитайте отново.');
+                    const { data: rpcRes, error: rpcErr } = await client.rpc('adjust_inventory_atomic', {
+                        p_det: det.trim(),
+                        p_op: op.trim(),
+                        p_delta: diff,
+                        p_expected_qty: oldQty,
+                        p_mode: 'adjust',
+                        p_admin_name: getAdminDisplayName()
+                    });
+                    if (rpcErr) {
+                        const em = String(rpcErr.message || '');
+                        if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('adjust_inventory_atomic')) {
+                            throw new Error('Първо изпълнете SQL скрипта setup_atomic_warehouse_rpcs_v4.sql в Supabase.');
                         }
-                        didUpdateExisting = true;
-                    } else {
-                        let payload = { "ID Детайл": exactDet, "Операция": exactOp, "Количество": newTotal };
-                        let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
-                        if (upsertErr) throw upsertErr;
-                        insertedNewInv = true;
+                        throw rpcErr;
                     }
-
-                    let otchetiPayload = {
-                        "ID План": null,
-                        "ID Детайл": exactDet,
-                        "Операция": exactOp,
-                        "Количество": diff,
-                        "Статус": "Отчетено",
-                        "Оператор": `СИСТЕМА (Корекция наличност) — ${getAdminDisplayName()}`,
-                        "Дата": new Date().toISOString()
-                    };
-                    const { error: otchEditErr } = await client.from('otcheti').insert([otchetiPayload]);
-                    if (otchEditErr) {
-                        if (didUpdateExisting) {
-                            await client.from(tName)
-                                .update({ "Количество": currentStock })
-                                .eq('ID Детайл', exactDet)
-                                .eq('Операция', exactOp);
-                        } else if (insertedNewInv) {
-                            await client.from(tName)
-                                .delete()
-                                .eq('ID Детайл', exactDet)
-                                .eq('Операция', exactOp);
-                        }
-                        throw otchEditErr;
+                    if (!rpcRes || rpcRes.ok !== true) {
+                        throw new Error((rpcRes && rpcRes.error) || 'Неуспешна атомарна корекция на наличността.');
                     }
-
-                    let auditNewData = { "ID Детайл": exactDet, "Операция": exactOp, "Разлика": diff, "Ново Количество": newTotal };
-                    await insertAdminAuditLog({ table_name: tName, action_type: 'UPDATE', old_data: { "Количество": oldQty }, new_data: auditNewData });
                 }
 
 
@@ -3813,42 +3757,24 @@ async function deleteItem(index) {
                 const cleanDet = rawDet.toLowerCase();
                 const oldQty = parseFloat(row['Общо']) || 0;
 
-                const escDelIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
-                const { data: deletedRows, error } = await client
-                    .from(tName)
-                    .delete()
-                    .ilike('ID Детайл', escDelIlike(cleanDet))
-                    .ilike('Операция', escDelIlike(opName))
-                    .eq('Количество', oldQty)
-                    .select();
-
-                if (error) throw error;
-                if (!deletedRows || deletedRows.length === 0) {
-                    throw new Error('Наличността беше променена или изтрита междувременно. Моля, опреснете таблицата и опитайте отново.');
-                }
-
-                if (oldQty !== 0) {
-                    const { error: otchErr } = await client.from('otcheti').insert([{
-                        "ID План": null,
-                        "ID Детайл": rawDet,
-                        "Операция": rawOp || opName,
-                        "Количество": -oldQty,
-                        "Статус": "Отчетено",
-                        "Оператор": `СИСТЕМА (Корекция наличност - Нулиране) — ${getAdminDisplayName()}`,
-                        "Дата": new Date().toISOString()
-                    }]);
-                    if (otchErr) {
-                        await client.from(tName).insert(deletedRows.map(r => {
-                            const copy = { ...r };
-                            delete copy.id;
-                            return copy;
-                        }));
-                        throw otchErr;
+                const { data: rpcDelRes, error: rpcDelErr } = await client.rpc('adjust_inventory_atomic', {
+                    p_det: rawDet,
+                    p_op: rawOp,
+                    p_delta: -oldQty,
+                    p_expected_qty: oldQty,
+                    p_mode: 'delete',
+                    p_admin_name: getAdminDisplayName()
+                });
+                if (rpcDelErr) {
+                    const em = String(rpcDelErr.message || '');
+                    if (rpcDelErr.code === 'PGRST202' || rpcDelErr.code === '42883' || em.includes('adjust_inventory_atomic')) {
+                        throw new Error('Първо изпълнете SQL скрипта setup_atomic_warehouse_rpcs_v4.sql в Supabase.');
                     }
+                    throw rpcDelErr;
                 }
-
-                const auditNewData = { "ID Детайл": rawDet || cleanDet, "Операция": rawOp || opName, "Разлика": -oldQty, "Ново Количество": 0 };
-                await insertAdminAuditLog({ table_name: tName, action_type: 'DELETE', old_data: { "Количество": oldQty, "Операция": rawOp || opName }, new_data: auditNewData });
+                if (!rpcDelRes || rpcDelRes.ok !== true) {
+                    throw new Error((rpcDelRes && rpcDelRes.error) || 'Неуспешно атомарно нулиране на наличността.');
+                }
 
                 if (window.invalidateAdminCache) window.invalidateAdminCache();
                 Swal.fire({ icon: 'success', title: 'Изтрито!', timer: 1000, showConfirmButton: false });
@@ -4055,83 +3981,27 @@ window.massLogisticsAction = async function (month, year) {
     try {
         Swal.fire({ title: 'Изпращане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-        // 1. Взимаме детайлите, които ще бъдат изпратени
-        const { data: detailsToShip, error: fetchErr } = await client.from('plan')
-            .select('id, "Вътрешно име", "Целево количество", "Статус"')
-            .eq('Месец', month).eq('Година', year).in('Статус', ['Завършен', '📦 Опакован']);
-
-        if (fetchErr) throw fetchErr;
-
-        let shippedCount = 0;
-        if (detailsToShip && detailsToShip.length > 0) {
-            const origStatusById = {};
-            detailsToShip.forEach(d => { origStatusById[d.id] = d['Статус']; });
-            const rawPlanIds = detailsToShip.map(d => d.id);
-
-            // Атомарно маркираме само плановете, които все още не са изпратени (защита от двойна експедиция)
-            const { data: claimedPlans, error: claimErr } = await client.from('plan')
-                .update({ 'Статус': '🚚 Изпратен' })
-                .in('id', rawPlanIds)
-                .in('Статус', ['Завършен', '📦 Опакован'])
-                .select('id, "Вътрешно име", "Целево количество"');
-
-            if (claimErr) throw claimErr;
-            if (!claimedPlans || claimedPlans.length === 0) {
-                Swal.fire('Информация', 'Плановете за този период вече са експедирани.', 'info');
-                return;
+        // 1. Атомарна експедиция на завършените/опаковани планове чрез Postgres RPC (1 транзакция)
+        const { data: shipRpcRes, error: shipRpcErr } = await client.rpc('ship_plans_atomic', {
+            p_month: String(month),
+            p_year: parseInt(year, 10),
+            p_admin_name: getAdminDisplayName()
+        });
+        if (shipRpcErr) {
+            const em = String(shipRpcErr.message || '');
+            if (shipRpcErr.code === 'PGRST202' || shipRpcErr.code === '42883' || em.includes('ship_plans_atomic')) {
+                throw new Error('Първо изпълнете SQL скрипта setup_atomic_warehouse_rpcs_v4.sql в Supabase.');
             }
+            throw shipRpcErr;
+        }
+        if (!shipRpcRes || shipRpcRes.ok !== true) {
+            throw new Error((shipRpcRes && shipRpcRes.error) || 'Неуспешна експедиция на плановете.');
+        }
 
-            const nomRes = await window.fetchAllAdminRows('Номенклатура', '*');
-            if (routeRes.error) throw routeRes.error;
-            if (otchetiRes.error) throw otchetiRes.error;
-            if (invRes.error) throw invRes.error;
-            const nomMap = {};
-            if (!nomRes.error && nomRes.data) {
-                nomRes.data.forEach(n => {
-                    if (n['Вътрешно име']) nomMap[n['Вътрешно име']] = n['ID Детайл'];
-                    if (n['ID Детайл']) nomMap[n['ID Детайл']] = n['ID Детайл'];
-                });
-            }
-
-            // 2. Подготвяме отчетите за Експедиция само за реално заключените планове
-            const adminActor = getAdminDisplayName();
-            let otchetiInserts = claimedPlans.map(d => {
-                let idDetail = nomMap[d["Вътрешно име"]] || d["Вътрешно име"];
-                return {
-                    "ID План": String(d.id),
-                    "ID Детайл": String(idDetail).trim(),
-                    "Операция": "Експедиция",
-                    "Количество": parseFloat(d["Целево количество"]) || 0,
-                    "Статус": "Изпратено",
-                    "Оператор": `Система (Логистика) — ${adminActor}`,
-                    "Дата": new Date().toISOString()
-                };
-            });
-
-            // 3. Инсъртваме отчетите (с откат на plan при грешка)
-            const { error: insErr } = await client.from('otcheti').insert(otchetiInserts);
-            if (insErr) {
-                for (const cp of claimedPlans) {
-                    await client.from('plan').update({ 'Статус': origStatusById[cp.id] || 'Завършен' }).eq('id', cp.id);
-                }
-                throw insErr;
-            }
-
-            // 3.5. Обновяваме статуса на всички записи за 'Опаковане' свързани с тези планове на 'Изпратено',
-            // за да изчезнат от колоната 'Запазени'
-            const planIds = claimedPlans.map(d => String(d.id));
-            if (planIds.length > 0) {
-                const { error: updPackErr } = await client.from('otcheti')
-                    .update({ 'Статус': 'Изпратено' })
-                    .in('ID План', planIds)
-                    .ilike('Операция', '%Опаковане%')
-                    .eq('Статус', 'Отчетено');
-                if (updPackErr) {
-                    console.error("Грешка при изпращане на кашоните:", updPackErr);
-                    Swal.fire('⚠️ Частична грешка', 'Плановете са експедирани, но кашоните от „Опаковане“ не бяха маркирани като „Изпратено“: ' + updPackErr.message, 'warning');
-                }
-            }
-            shippedCount = claimedPlans.length;
+        const shippedCount = Number(shipRpcRes.shipped_count || 0);
+        if (shippedCount === 0) {
+            Swal.fire('Информация', 'Плановете за този период вече са експедирани или няма завършени позиции.', 'info');
+            return;
         }
 
         Swal.fire({ icon: 'success', title: 'Успешно!', text: `Изпратени са ${shippedCount} записа.`, timer: 2000, showConfirmButton: false });

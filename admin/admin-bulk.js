@@ -117,66 +117,22 @@
             let skippedCount = 0;
 
             for (const order of toAccept) {
-                const orderId = order.id;
-                const itemCode = String(order['Материал'] || '').trim();
-                const qty = parseFloat(order['Количество']) || 0;
-                const origStatus = order['Статус'] ?? 'Поръчано';
-                const origAcceptDate = order['Дата на приемане'] ?? null;
-
-                // 1. Атомарно маркираме поръчката като Прието само ако все още не е Прието
-                let updOrderQuery = client.from('porachki_materiali')
-                    .update({ 'Статус': 'Прието', 'Дата на приемане': todayStr })
-                    .eq('id', orderId);
-                if (order['Статус'] === null || order['Статус'] === undefined) {
-                    updOrderQuery = updOrderQuery.is('Статус', null);
-                } else {
-                    updOrderQuery = updOrderQuery.neq('Статус', 'Прието');
-                }
-                const { data: updOrderRows, error: updOrderErr } = await updOrderQuery.select();
-                if (updOrderErr) throw updOrderErr;
-                if (!updOrderRows || updOrderRows.length === 0) {
-                    skippedCount++;
-                    continue;
-                }
-
-                // 2. Обновяваме наличността в склад материали (с rollback при грешка)
-                if (itemCode && qty > 0) {
-                    try {
-                        const { data: skData, error: skErr } = await client.from('sklad')
-                            .select('*')
-                            .ilike('ID Детайл', escapeLikePattern(itemCode));
-                        if (skErr) throw skErr;
-
-                        if (skData && skData.length > 0) {
-                            const matchedRow = skData.find(s => String(s['ID Детайл'] || '').trim() === itemCode) || skData[0];
-                            const matchedKey = matchedRow['ID Детайл'];
-                            const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
-                            const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
-                            let updSkQuery = client.from('sklad').update({
-                                'Доставено': currentDostaveno + qty,
-                                'Остатък': currentOstatuk + qty
-                            }).eq('ID Детайл', matchedKey);
-                            if (matchedRow['Доставено'] === null || matchedRow['Доставено'] === undefined) updSkQuery = updSkQuery.is('Доставено', null);
-                            else updSkQuery = updSkQuery.eq('Доставено', matchedRow['Доставено']);
-                            if (matchedRow['Остатък'] === null || matchedRow['Остатък'] === undefined) updSkQuery = updSkQuery.is('Остатък', null);
-                            else updSkQuery = updSkQuery.eq('Остатък', matchedRow['Остатък']);
-                            const { data: updSkRows, error: updSkErr } = await updSkQuery.select();
-                            if (updSkErr) throw updSkErr;
-                            if (!updSkRows || updSkRows.length === 0) {
-                                throw new Error(`Наличността на "${itemCode}" беше променена едновременно от друг потребител.`);
-                            }
-                        } else {
-                            throw new Error(`Материалът "${itemCode}" не е намерен в Склад Материали.`);
-                        }
-                    } catch (skladUpdateErr) {
-                        await client.from('porachki_materiali')
-                            .update({ 'Статус': origStatus, 'Дата на приемане': origAcceptDate })
-                            .eq('id', orderId);
-                        throw skladUpdateErr;
+                const { data: rpcRes, error: rpcErr } = await client.rpc('accept_material_order_atomic', {
+                    p_order_id: order.id,
+                    p_accept_date: todayStr
+                });
+                if (rpcErr) {
+                    const em = String(rpcErr.message || '');
+                    if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('accept_material_order_atomic')) {
+                        throw new Error('Първо изпълнете SQL скрипта setup_atomic_warehouse_rpcs_v4.sql в Supabase.');
                     }
+                    throw rpcErr;
                 }
-
-                acceptedCount++;
+                if (!rpcRes || rpcRes.ok !== true) {
+                    throw new Error((rpcRes && rpcRes.error) || 'Неуспешно приемане на поръчка.');
+                }
+                if (rpcRes.skipped) skippedCount++;
+                else acceptedCount++;
             }
 
             if (window.invalidateAdminCache) window.invalidateAdminCache();

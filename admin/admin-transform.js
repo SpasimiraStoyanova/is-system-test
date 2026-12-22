@@ -222,136 +222,26 @@ async function executeTransformation(btnEl) {
         if (!currentSourceResolver || currentSourceResolver.id === undefined || currentSourceResolver.id === null) {
             throw new Error('Не е избран валиден изходен детайл за трансформация.');
         }
-        const escapeLike = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
 
-        // Re-fetch source inventory row to prevent stale balance deduction
-        const { data: freshSrc, error: freshSrcErr } = await client.from('inventory')
-            .select('id, "Количество"')
-            .eq('id', currentSourceResolver.id)
-            .single();
-        if (freshSrcErr) throw freshSrcErr;
-
-        const origSourceQty = parseFloat(freshSrc['Количество'] || 0);
-        if (origSourceQty < qty) {
-            throw new Error(`Наличността на източника беше променена междувременно (Налични: ${origSourceQty} бр.)!`);
-        }
-
-        // 1. Deduct from Source with optimistic concurrency guard
-        const newSourceQty = origSourceQty - qty;
-        const { data: srcUpdRows, error: err1 } = await client.from('inventory')
-            .update({ 'Количество': newSourceQty })
-            .eq('id', currentSourceResolver.id)
-            .eq('Количество', freshSrc['Количество'])
-            .select();
-        if (err1) throw err1;
-        if (!srcUpdRows || srcUpdRows.length === 0) {
-            throw new Error('Наличността на източника беше променена едновременно от друг потребител. Моля, опреснете и опитайте отново.');
-        }
-
-        let targetRollbackInfo = null;
-        try {
-            // 2. Add to Target (case-insensitive escaped lookup, preferring exact match)
-            const cleanTarget = targetId.trim();
-            const cleanOp = op.trim();
-            const { data: targetExists, error: targetFetchErr } = await client.from('inventory')
-                .select('*')
-                .ilike('ID Детайл', escapeLike(cleanTarget))
-                .ilike('Операция', escapeLike(cleanOp));
-            if (targetFetchErr) throw targetFetchErr;
-
-            if (targetExists && targetExists.length > 0) {
-                const exactTarget = targetExists.find(r =>
-                    String(r['ID Детайл'] || '').trim() === cleanTarget &&
-                    String(r['Операция'] || '').trim() === cleanOp
-                );
-                if (!exactTarget && targetExists.length > 1) {
-                    throw new Error(`Намерени са няколко двусмислени записа за "${cleanTarget}" / "${cleanOp}" в склада.`);
-                }
-                const targetRec = exactTarget || targetExists[0];
-                const origTargetQty = parseFloat(targetRec['Количество'] || 0);
-                const { error: err2 } = await client.from('inventory')
-                    .update({ 'Количество': origTargetQty + qty })
-                    .eq('id', targetRec.id);
-                if (err2) throw err2;
-                targetRollbackInfo = { type: 'update', id: targetRec.id, origQty: origTargetQty };
-            } else {
-                const insertPayload = {
-                    'ID Детайл': cleanTarget,
-                    'Операция': cleanOp,
-                    'Количество': qty
-                };
-                const { data: insertedRows, error: err3 } = await client.from('inventory')
-                    .insert([insertPayload])
-                    .select('id');
-                if (err3) throw err3;
-                if (insertedRows && insertedRows[0] && insertedRows[0].id !== undefined) {
-                    targetRollbackInfo = { type: 'insert', id: insertedRows[0].id };
-                }
-            }
-        } catch (targetErr) {
-            const { error: rbSrcErr } = await client.from('inventory')
-                .update({ 'Количество': origSourceQty })
-                .eq('id', currentSourceResolver.id);
-            if (rbSrcErr) {
-                throw new Error(`${targetErr.message} (Неуспешно възстановяване на източника: ${rbSrcErr.message})`);
-            }
-            throw targetErr;
-        }
-
-        // 3. Log to Otcheti for traceability. 
-        // We MUST use 'СИСТЕМА (Корекция...' prefix to bypass the DB trigger which would otherwise deduct BOM again and double-add inventory!
         const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор';
-        const transformOperator = `СИСТЕМА (Корекция - Трансформация) — ${adminActor}`;
-        let insertedOtch1Id = null;
-        try {
-            const { data: ot1Rows, error: otErr1 } = await client.from('otcheti').insert([{
-                'ID Детайл': targetId,
-                'Операция': op,
-                'Количество': qty,
-                'Статус': 'Отчетено',
-                'Оператор': transformOperator,
-                'ID План': `TRANSFORM FROM ${sourceId}`,
-                'Дата': new Date().toISOString()
-            }]).select('id');
-            if (otErr1) throw otErr1;
-            if (ot1Rows && ot1Rows[0] && ot1Rows[0].id !== undefined) insertedOtch1Id = ot1Rows[0].id;
-
-            // Log the negative from source just in case we need history
-            const { error: otErr2 } = await client.from('otcheti').insert([{
-                'ID Детайл': sourceId,
-                'Операция': op,
-                'Количество': -qty,
-                'Статус': 'Отчетено',
-                'Оператор': transformOperator,
-                'ID План': `TRANSFORM TO ${targetId}`,
-                'Дата': new Date().toISOString()
-            }]);
-            if (otErr2) throw otErr2;
-        } catch (otLogErr) {
-            // Rollback first otcheti row + target and source inventory on log failure
-            if (insertedOtch1Id !== null) {
-                await client.from('otcheti').delete().eq('id', insertedOtch1Id);
+        const { data: rpcRes, error: rpcErr } = await client.rpc('transform_inventory_atomic', {
+            p_source_id: currentSourceResolver.id,
+            p_target_det: targetId.trim(),
+            p_op: op.trim(),
+            p_qty: qty,
+            p_admin_name: adminActor
+        });
+        if (rpcErr) {
+            const em = String(rpcErr.message || '');
+            if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('transform_inventory_atomic')) {
+                throw new Error('Първо изпълнете SQL скрипта setup_atomic_warehouse_rpcs_v4.sql в Supabase.');
             }
-            if (targetRollbackInfo) {
-                if (targetRollbackInfo.type === 'update') {
-                    await client.from('inventory').update({ 'Количество': targetRollbackInfo.origQty }).eq('id', targetRollbackInfo.id);
-                } else if (targetRollbackInfo.type === 'insert') {
-                    await client.from('inventory').delete().eq('id', targetRollbackInfo.id);
-                }
-            }
-            await client.from('inventory').update({ 'Количество': origSourceQty }).eq('id', currentSourceResolver.id);
-            throw otLogErr;
+            throw rpcErr;
+        }
+        if (!rpcRes || rpcRes.ok !== true) {
+            throw new Error((rpcRes && rpcRes.error) || 'Неуспешна атомарна трансформация.');
         }
 
-        if (typeof insertAdminAuditLog === 'function') {
-            await insertAdminAuditLog({
-                table_name: 'inventory',
-                action_type: 'MANUAL_ADJUSTMENT',
-                old_data: { 'ID Детайл': sourceId, 'Операция': op, 'Количество': qty },
-                new_data: { 'ID Детайл': targetId, 'Операция': op, 'Количество': qty, 'Бележка': `Трансформация: ${sourceId} ➔ ${targetId}` }
-            });
-        }
-        
         Swal.fire('Успех!', 'Трансформацията е завършена.', 'success');
         document.getElementById('transformModalBackdrop').style.display = 'none';
         

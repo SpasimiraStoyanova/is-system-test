@@ -13,9 +13,9 @@
 | # | Кандидат | Статус | Забележки |
 |---|---|---|---|
 | **5** | Хигиена на SQL и root (`archive/sql/`) | ✅ Готово (качено `0ea069c`) | 117 стари `.sql` преместени чрез `git mv` в `archive/sql/`; в root остават само 3 активни + `restore_sklad.sql` (непроследен) |
-| **1** | Общ `shared/` слой (`supabase.js`, `html.js`, `dates.js`) | ✅ Готово (чака push) | Създаден `shared/` и вързан към `admin.html`, `terminal.html`, `packing-terminal.html` (обратно съвместимо) |
-| **2** | 4 транзакционни Postgres RPC (склад, трансформация, поръчки, експедиция) | ⏳ Следващ | Чака потвърждение за старт (Етап 3) |
-| **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ⏸️ Предстои | Изисква внимателен тест на терминали и монитори |
+| **1** | Общ `shared/` слой (`supabase.js`, `html.js`, `dates.js`) | ✅ Готово (качено `a678b60`) | Създаден `shared/` и вързан към `admin.html`, `terminal.html`, `packing-terminal.html` (обратно съвместимо) |
+| **2** | 4 транзакционни Postgres RPC (склад, трансформация, поръчки, експедиция) | ✅ Готово (чака push + SQL) | `setup_atomic_warehouse_rpcs_v4.sql` + вързани `admin-core.js`, `admin-transform.js`, `admin-bulk.js` |
+| **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ⏳ Следващ | Чака потвърждение за старт (Етап 4) |
 | **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ⏸️ Предстои | Премахва дублирането между Админ, Терминал и Монитори |
 | **4** | Разделяне на `admin-core.js` и `terminal-tasks.js` | ⏸️ Предстои | На малки, четими модули (< 600–800 реда) |
 
@@ -24,6 +24,7 @@
 ## Действия, които изискват намеса от теб (Supabase / GitHub)
 
 - [ ] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
+- [ ] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
 - [ ] Деплойни Edge Function `dossier-files` (`supabase functions deploy dossier-files`)
 - [ ] Смени паролата на базата данни в Supabase Dashboard и я обнови в `.env`
 - [ ] Прецени дали да изтриеш непроследения `restore_sklad.sql` (не е качван в GitHub)
@@ -56,3 +57,12 @@
     - `terminal/terminal-idle-reminder.js` (защитен локален fallback за `escapeHtml` — премахнат рискът от `ReferenceError` при промяна на реда на зареждане).
   - *Бизнес логиката и UI не са променяни (няма нужда от редакция в `manual.html`).*
   - *Забележка:* standalone страниците (`app.js`, `accounting.js`, `statistics.js`, `traceability.js`, `planner-bobini.js`, `workplace-tasks.js`, `monitor-*.js`, `my-dossier.html` и др.) могат да се мигрират към `shared/` постепенно в последваща стъпка.
+  - Качено в GitHub `main`: комит `a678b60`.
+- **[Готово — Етап 3 / Кандидат 2]** Създаден **`setup_atomic_warehouse_rpcs_v4.sql`** с 4 атомарни транзакционни Postgres RPC (`SECURITY DEFINER`, `is_admin() AND NOT is_admin_viewer()`, `FOR UPDATE` + `pg_advisory_xact_lock`):
+  - `adjust_inventory_atomic(...)` — редакция / нулиране на `inventory` + `otcheti` + `audit_logs` в 1 транзакция.
+  - `transform_inventory_atomic(...)` — трансформация + 2 записа `otcheti` + `audit_logs` в 1 транзакция.
+  - `accept_material_order_atomic(...)` — приемане на `porachki_materiali` + заприходяване в `sklad` (с коректно парсване на текстовата колона `"Доставено"`).
+  - `ship_plans_atomic(...)` — масова експедиция на завършени/опаковани планове + `otcheti` + маркиране на `Опаковане` като `'Изпратено'`.
+  - Вързани в `admin/admin-core.js` (`?v=90`), `admin/admin-transform.js` (`?v=7`), `admin/admin-bulk.js` (`?v=5`) — изтрити ~376 реда ръчен JS rollback код.
+  - **Бонус поправка:** премахнати 2 дублирани `if (routeRes.error)` блока в `admin-core.js` (в `sklad` таба и `massLogisticsAction`), които биха хвърлили `ReferenceError`.
+  - Актуализиран `manual.html`.
