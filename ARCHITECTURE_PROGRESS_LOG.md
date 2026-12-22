@@ -15,9 +15,9 @@
 | **5** | Хигиена на SQL и root (`archive/sql/`) | ✅ Готово (качено `0ea069c`) | 117 стари `.sql` преместени чрез `git mv` в `archive/sql/`; в root остават само 3 активни + `restore_sklad.sql` (непроследен) |
 | **1** | Общ `shared/` слой (`supabase.js`, `html.js`, `dates.js`) | ✅ Готово (качено `a678b60`) | Създаден `shared/` и вързан към `admin.html`, `terminal.html`, `packing-terminal.html` (обратно съвместимо) |
 | **2** | 4 транзакционни Postgres RPC (склад, трансформация, поръчки, експедиция) | ✅ Готово (качено `9099c83`) | `setup_atomic_warehouse_rpcs_v4.sql` + вързани `admin-core.js`, `admin-transform.js`, `admin-bulk.js` |
-| **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ✅ Готово (чака push + SQL) | `setup_auth_boundary_v5.sql`, fail-closed `admin-core.js`, `admin-subpage-auth.js`, `send-push`, + 8-те помощни HTML страници |
-| **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ⏳ Следващ | Чака потвърждение за старт (Етап 5) |
-| **4** | Разделяне на `admin-core.js` и `terminal-tasks.js` | ⏸️ Предстои | На малки, четими модули (< 600–800 реда) |
+| **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ✅ Готово (качено `7c96db3`) | `setup_auth_boundary_v5.sql`, fail-closed `admin-core.js`, `admin-subpage-auth.js`, `send-push`, + 8-те помощни HTML страници |
+| **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ✅ Готово (чака push) | Единствен източник на истина за бонус формулата + цикъл-защитен BOM обход |
+| **4** | Разделяне на `admin-core.js` и `terminal-tasks.js` | ⏳ Следващ | Чака потвърждение за старт (Етап 6 — финален) |
 
 ---
 
@@ -74,3 +74,10 @@
   - Fail-closed `detectAdminViewerRole()` (`admin/admin-core.js`, `?v=91`) и `detectViewerRole()` (`admin/admin-subpage-auth.js`).
   - Включено извикване на `ensureAdminSubpageAuth(client)` и на 8-те помощни HTML страници (`zero_warehouse.html`, `import_data.html`, `import_desc.html`, `check_minuses.html`, `check_minuses_only.html`, `analyze.html`, `analyze_bug.html`, `analyze_node.html`).
   - Актуализиран `manual.html`.
+  - Качено в GitHub `main`: комит `7c96db3`.
+- **[Готово — Етап 5 / Кандидат 6]** Чисти бизнес формули без DOM/DB:
+  - Създаден `shared/salary-formula.js` (`window.MesSalaryFormula`: `BONUS_CONSTANTS`, `calc3sPoints`, `calcDisciplinePoints`, `calcAttendanceCoeff`, `calcQualityScorePct`).
+  - Създаден `shared/bom-graph.js` (`window.MesBomGraph`: `hasDescendantMatching`, `collectDescendants` със защита от цикли).
+  - Свързани в `admin.html` + `admin/admin-salaries.js` (`?v=24`), `terminal.html` + `terminal/terminal-dossier.js` (`?v=28`), `monitor-montaj.html` + `monitor-montaj.js` (`?v=22`).
+  - Поправен рискът от stack overflow при циклични BOM връзки в `monitor-montaj.js`.
+  - *Бизнес правилата и UI не са променяни (няма нужда от редакция в `manual.html`).*

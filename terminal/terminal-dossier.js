@@ -965,14 +965,21 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const locRuleThreshold = locRuleRow ? (parseInt(locRuleRow.threshold, 10) || 0) : 0;
     const locRulePenalty = locRuleRow ? (parseFloat(locRuleRow.penalty_amount) || 0) : 15;
 
-    const lateDed = Math.max(0, unexcusedLatesCount - 3) * 10;
-    const locDed = locRuleActive ? Math.max(0, unexcusedLocViolations.length - locRuleThreshold) * locRulePenalty : 0;
-    const missDed = Math.max(0, unexcusedMissingCount - 2) * 8;
-    const wrongDed = wrongReports.length * 5;
-    const scrapDed = totalScrapFaultCount * 15;
+    const sf = window.MesSalaryFormula;
+    const discCalc = sf.calcDisciplinePoints({
+        lates: unexcusedLatesCount,
+        locViolations: unexcusedLocViolations.length,
+        locRuleActive,
+        locRuleThreshold,
+        locRulePenalty,
+        missingReports: unexcusedMissingCount,
+        wrongReports: wrongReports.length,
+        scrapFaults: totalScrapFaultCount,
+        adminViolations: adminViolations.length + audit3sViolations.length
+    });
+    const { lateDed, locDed, missDed, wrongDed, scrapDed, adminDed } = discCalc;
     const totalAdminViolationCount = adminViolations.length + audit3sViolations.length;
-    const adminDed = totalAdminViolationCount * 15;
-    const disciplinePts = Math.max(0, 100 - (lateDed + locDed + missDed + wrongDed + scrapDed + adminDed));
+    const disciplinePts = discCalc.points;
 
     const mySectors = [];
     const addSector = (s) => {
@@ -990,28 +997,27 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const activeInd = myIndAudits.filter(a => !a.isExcused);
     const hasIndAuditData = myIndAudits.length > 0 || (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null);
     const hasAreaAuditData = myAreaAudits.length > 0 || (draftDetails.manual3sArea !== undefined && draftDetails.manual3sArea !== null);
-        const indPts = (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null)
+    const maxInd = sf.BONUS_CONSTANTS.MAX_3S_INDIVIDUAL;
+    const maxArea = sf.BONUS_CONSTANTS.MAX_3S_AREA;
+    const maxTotal3s = sf.BONUS_CONSTANTS.MAX_3S_TOTAL;
+    const indPts = (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null)
         ? Number(draftDetails.manual3sInd)
-        : (activeInd.length > 0
-            ? Math.round((activeInd.reduce((s, a) => s + ((parseFloat(a.percentage) || 0) / 100) * 60, 0) / activeInd.length) * 10) / 10
-            : 0);
+        : sf.calc3sPoints(activeInd, maxInd, 1);
     const areaPts = (draftDetails.manual3sArea !== undefined && draftDetails.manual3sArea !== null)
         ? Number(draftDetails.manual3sArea)
-        : (myAreaAudits.length > 0
-            ? Math.round((myAreaAudits.reduce((s, a) => s + ((parseFloat(a.percentage) || 0) / 100) * 12, 0) / myAreaAudits.length) * 10) / 10
-            : 0);
-    const total3sPts = Math.min(72, Math.round((indPts + areaPts) * 10) / 10);
+        : sf.calc3sPoints(myAreaAudits, maxArea, 1);
+    const total3sPts = Math.min(maxTotal3s, Math.round((indPts + areaPts) * 10) / 10);
     const no3sAuditAtAll = !hasIndAuditData && !hasAreaAuditData;
 
     const workedDays = (draftDetails.manualWorkedDays !== undefined && draftDetails.manualWorkedDays !== null) ? Number(draftDetails.manualWorkedDays) : presentDates.size;
-    const attCoeff = Math.min(1.0, Math.round((workedDays / Math.max(1, effectiveBaseDays)) * 100) / 100);
+    const attCoeff = sf.calcAttendanceCoeff(workedDays, effectiveBaseDays);
     const attPct = Math.round(attCoeff * 100);
     const mgrPct = (draftDetails.managerScorePct !== undefined && draftDetails.managerScorePct !== null) ? Number(draftDetails.managerScorePct) : 100;
     const rewards = Array.isArray(draftDetails.rewards) ? draftDetails.rewards : [];
 
     const positionLabel = String(workerRow['Длъжност'] || draftDetails.position || '').trim();
-    const s3sQualityPct = Math.round((total3sPts / 72) * 1000) / 10;
-    const qualityScorePct = Math.round((0.30 * (total3sPts / 72) + 0.60 * (disciplinePts / 100) + 0.10 * (mgrPct / 100)) * 1000) / 10;
+    const s3sQualityPct = Math.round((total3sPts / maxTotal3s) * 1000) / 10;
+    const qualityScorePct = sf.calcQualityScorePct(total3sPts, disciplinePts, mgrPct);
 
     const rewardLabels = [];
     if (draftDetails.perfectMonthActive) rewardLabels.push('⭐ Перфектен месец');

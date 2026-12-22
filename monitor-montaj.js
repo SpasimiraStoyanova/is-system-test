@@ -1040,24 +1040,22 @@ function drawDashboard(jsonString) {
             rootNodes = familyRoots;
         }
     } else if (variant) {
+        const matchVariant = (child) => !!(child && child.displayName && (child.displayName.includes('\u0412\u0430\u0440. ' + variant) || child.displayName.includes('\u0412\u0430\u0440.' + variant)));
         rootNodes = rootNodes.filter(root => {
-            let hasVariant = false;
             if (root.displayName && (root.displayName.includes('\u0412\u0430\u0440. ' + variant) || root.displayName.includes('\u0412\u0430\u0440.' + variant) || root.code.includes(variant))) return true;
-
-            function checkDescendants(nodeId) {
-                if (hasVariant) return;
-                let children = childMap[nodeId] || [];
-                for (let cId of children) {
-                    let child = allNodesMap[cId];
-                    if (child && child.displayName && (child.displayName.includes('\u0412\u0430\u0440. ' + variant) || child.displayName.includes('\u0412\u0430\u0440.' + variant))) {
-                        hasVariant = true;
-                        return;
-                    }
-                    checkDescendants(cId);
-                }
+            if (window.MesBomGraph && typeof window.MesBomGraph.hasDescendantMatching === 'function') {
+                return window.MesBomGraph.hasDescendantMatching(root.id, childMap, allNodesMap, matchVariant);
             }
-            checkDescendants(root.id);
-            return hasVariant;
+            const visited = new Set([String(root.id)]);
+            const stack = [...(childMap[root.id] || [])];
+            while (stack.length > 0) {
+                const cId = stack.pop();
+                if (visited.has(String(cId))) continue;
+                visited.add(String(cId));
+                if (matchVariant(allNodesMap[cId])) return true;
+                (childMap[cId] || []).forEach(nc => { if (!visited.has(String(nc))) stack.push(nc); });
+            }
+            return false;
         });
     }
 

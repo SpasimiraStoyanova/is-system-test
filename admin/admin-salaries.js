@@ -11,30 +11,32 @@ const MONTH_NAMES_BG = [
     'Юли', 'Август', 'Септември', 'Октомври', 'Ноември', 'Декември'
 ];
 
-const BONUS_CONSTANTS = {
-    SHIFT_START_HOUR: 8,
-    DEFAULT_GRACE_MINUTES: 0,      // След 08:00 ч.
-    DEFAULT_NOMINAL_DAYS: 20,      // 20 работни дни × 8 часа
-    HOURS_PER_DAY: 8,
-    MAX_3S_INDIVIDUAL: 60,         // 25% тежест
-    MAX_3S_AREA: 12,               // 5% тежест
-    MAX_3S_TOTAL: 72,              // 30% общо
-    WEIGHT_3S: 0.30,
-    WEIGHT_DISCIPLINE: 0.60,
-    WEIGHT_MANAGER: 0.10,
-    START_DISCIPLINE_POINTS: 100,
-    LATE_TOLERANCE: 3,             // До 3 закъснения без санкция
-    LATE_DEDUCTION: 10,            // -10 т. от 4-тото
-    MISSING_REPORT_TOLERANCE: 2,   // До 2 пропуска без санкция
-    MISSING_REPORT_DEDUCTION: 8,   // -8 т. от 3-тия
-    WRONG_REPORT_DEDUCTION: 5,     // -5 т. (няма толеранс)
-    SCRAP_DEDUCTION: 15,           // -15 т. (няма толеранс, по отметка)
-    ADMIN_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
-    LOCATION_VIOLATION_TOLERANCE: 0, // 0 толеранс за чекиране извън обекта / без GPS
-    LOCATION_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
-    PERFECT_MONTH_BONUS_EUR: 20,   // +20 EUR
-    PERFECT_MONTH_MIN_ATTENDANCE_RATIO: 1.00 // 100% присъствие спрямо активните дни на цеха (изключенията с отметка)
-};
+const BONUS_CONSTANTS = (window.MesSalaryFormula && window.MesSalaryFormula.BONUS_CONSTANTS)
+    ? window.MesSalaryFormula.BONUS_CONSTANTS
+    : {
+        SHIFT_START_HOUR: 8,
+        DEFAULT_GRACE_MINUTES: 0,      // След 08:00 ч.
+        DEFAULT_NOMINAL_DAYS: 20,      // 20 работни дни × 8 часа
+        HOURS_PER_DAY: 8,
+        MAX_3S_INDIVIDUAL: 60,         // 25% тежест
+        MAX_3S_AREA: 12,               // 5% тежест
+        MAX_3S_TOTAL: 72,              // 30% общо
+        WEIGHT_3S: 0.30,
+        WEIGHT_DISCIPLINE: 0.60,
+        WEIGHT_MANAGER: 0.10,
+        START_DISCIPLINE_POINTS: 100,
+        LATE_TOLERANCE: 3,             // До 3 закъснения без санкция
+        LATE_DEDUCTION: 10,            // -10 т. от 4-тото
+        MISSING_REPORT_TOLERANCE: 2,   // До 2 пропуска без санкция
+        MISSING_REPORT_DEDUCTION: 8,   // -8 т. от 3-тия
+        WRONG_REPORT_DEDUCTION: 5,     // -5 т. (няма толеранс)
+        SCRAP_DEDUCTION: 15,           // -15 т. (няма толеранс, по отметка)
+        ADMIN_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
+        LOCATION_VIOLATION_TOLERANCE: 0, // 0 толеранс за чекиране извън обекта / без GPS
+        LOCATION_VIOLATION_DEDUCTION: 15, // -15 т. (няма толеранс)
+        PERFECT_MONTH_BONUS_EUR: 20,   // +20 EUR
+        PERFECT_MONTH_MIN_ATTENDANCE_RATIO: 1.00 // 100% присъствие спрямо активните дни на цеха (изключенията с отметка)
+    };
 
 let currentSalaryMonthIndex = new Date().getMonth();
 let currentSalaryYear = new Date().getFullYear();
