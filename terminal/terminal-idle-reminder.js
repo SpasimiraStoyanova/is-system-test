@@ -404,9 +404,10 @@ function showBlockingIdleTaskReminder(reminder) {
     const availCount = reminder.available_blue_tasks || 'няколко';
     const isMorning = reminder.notes && reminder.notes.includes('08:35');
 
+    const _escIdle = (window.MesHtml && window.MesHtml.escapeHtml) ? window.MesHtml.escapeHtml : (s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'));
     let alertHeaderHtml = isMorning
-        ? `⏰ Вече е след <b>08:35 ч.</b>, а на вашето работно място (<b>${escapeHtml(machineName)}</b>) все още нямате стартирана задача за днешната смяна!`
-        : `⏰ Изминаха повече от <b>10 минути</b> без поета задача, а на вашето работно място (<b>${escapeHtml(machineName)}</b>) има свободни задачи!`;
+        ? `⏰ Вече е след <b>08:35 ч.</b>, а на вашето работно място (<b>${_escIdle(machineName)}</b>) все още нямате стартирана задача за днешната смяна!`
+        : `⏰ Изминаха повече от <b>10 минути</b> без поета задача, а на вашето работно място (<b>${_escIdle(machineName)}</b>) има свободни задачи!`;
 
     Swal.fire({
         title: '⚠️ НАПОМНЯНЕ: НЕПОЕТА ЗАДАЧА!',

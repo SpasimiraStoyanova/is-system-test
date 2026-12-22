@@ -1,38 +1,19 @@
-const client = supabase.createClient(
-    'https://zdythzcgcjxwbxufunuh.supabase.co', 
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE'
-);
+const client = window.MesSupabase.createClient();
 
 let currentOperator = ""; let currentEmail = ""; let currentMachine = "";
 let globalTasks = []; let localHistoryData = []; let globalBomData = []; let globalRoutesByDetail = {};
 let currentTaskFilter = 'ready'; let activeTaskId = null; let isUserCheckedIn = false;
 let _isCheckingIn = false;
 let _terminalInitialized = false;
-const WORKSHOP_LAT = 41.893865; const WORKSHOP_LNG = 23.487354; const WORKSHOP_RADIUS = 200;
+const WORKSHOP_LAT = window.MesDates.WORKSHOP_GEO.lat;
+const WORKSHOP_LNG = window.MesDates.WORKSHOP_GEO.lng;
+const WORKSHOP_RADIUS = window.MesDates.WORKSHOP_GEO.radiusMeters;
 
-window.escapeTermHtml = function(str) {
-    if (str === undefined || str === null) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-};
-
-function escapeTermIlike(val) {
-    return String(val || '').trim().replace(/[\\%_]/g, '\\$&');
-}
+window.escapeTermHtml = window.MesHtml.escapeHtml;
+function escapeTermIlike(val) { return window.MesHtml.escapeIlike(val); }
 
 // Коректно парсване на UTC дати от Postgres без 'Z' (напр. otcheti['Дата']), за да се показват в локално време
-window.parseSafeUtcDate = function(dStr) {
-    if (!dStr) return new Date();
-    let s = String(dStr).trim();
-    if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
-        s += 'Z';
-    }
-    return new Date(s);
-};
+window.parseSafeUtcDate = function (dStr) { return window.MesDates.parseUtcDate(dStr, true); };
 
 async function verifyUserAccess(email) {
     try {

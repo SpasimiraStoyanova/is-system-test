@@ -1,16 +1,13 @@
 // terminal-dossier.js - Достъп до лично досие, документи, отчетена работа и чекирания през терминала
 // Защитено с индивидуален ПИН/парола за всеки оператор
 
-const DOSIETA_STORAGE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-const DOSIETA_STORAGE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-
-const termDosietaClient = (typeof supabase !== 'undefined' && supabase.createClient)
-    ? supabase.createClient(DOSIETA_STORAGE_URL, DOSIETA_STORAGE_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
+const termDosietaClient = (window.MesSupabase && typeof window.MesSupabase.createClient === 'function')
+    ? window.MesSupabase.createClient({ auth: { persistSession: false, autoRefreshToken: false } })
     : client;
 
 // Координати на цеха (за проверка на разстоянието при чекиране)
-const DOSSIER_WORKSHOP_LAT = 41.893865;
-const DOSSIER_WORKSHOP_LNG = 23.487354;
+const DOSSIER_WORKSHOP_LAT = (window.MesDates && window.MesDates.WORKSHOP_GEO) ? window.MesDates.WORKSHOP_GEO.lat : 41.893865;
+const DOSSIER_WORKSHOP_LNG = (window.MesDates && window.MesDates.WORKSHOP_GEO) ? window.MesDates.WORKSHOP_GEO.lng : 23.487354;
 
 const TERM_DOC_CATEGORIES = {
     'salary': {

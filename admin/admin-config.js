@@ -1,74 +1,14 @@
-// Supabase Client Initialization with persistent session & auto refresh
-const client = supabase.createClient(
-  'https://zdythzcgcjxwbxufunuh.supabase.co', 
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE',
-  {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true
-    }
+// Supabase Client Initialization with persistent session & auto refresh (via shared/supabase.js)
+const client = window.MesSupabase.createClient({
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true
   }
-);
+});
 
-const ADMIN_TABLES_WITHOUT_ID = new Set(['sklad', 'sklad_bufferi']);
-const ADMIN_DEFAULT_ORDER_BY_TABLE = {
-  sklad: { column: 'ID Детайл', ascending: true }
-};
-
-window.fetchAllAdminRows = async function (table, select = '*', extraFilter = null, orderBy = null) {
-  const PAGE_SIZE = 1000;
-  let useDefaultIdOrder = !orderBy && !ADMIN_TABLES_WITHOUT_ID.has(table) && !ADMIN_DEFAULT_ORDER_BY_TABLE[table];
-  const fallbackOrder = !orderBy ? (ADMIN_DEFAULT_ORDER_BY_TABLE[table] || null) : null;
-
-  while (true) {
-    let allRows = [];
-    let start = 0;
-    let retryWithoutIdOrder = false;
-
-    while (true) {
-      let query = client.from(table).select(select);
-      if (typeof extraFilter === 'function') {
-        query = extraFilter(query) || query;
-      }
-      const effectiveOrder = orderBy || (useDefaultIdOrder ? { column: 'id', ascending: true } : fallbackOrder);
-      if (effectiveOrder) {
-        if (typeof effectiveOrder === 'string') {
-          query = query.order(effectiveOrder, { ascending: true });
-        } else if (Array.isArray(effectiveOrder)) {
-          effectiveOrder.forEach(o => {
-            if (o && o.column) {
-              query = query.order(o.column, { ascending: o.ascending !== false });
-            }
-          });
-        } else if (typeof effectiveOrder === 'object' && effectiveOrder.column) {
-          query = query.order(effectiveOrder.column, { ascending: effectiveOrder.ascending !== false });
-        }
-      }
-      query = query.range(start, start + PAGE_SIZE - 1);
-
-      const { data, error } = await query;
-      if (error) {
-        const errMsg = String(error.message || '');
-        if (useDefaultIdOrder && start === 0 && (error.code === '42703' || /column.*id.*does not exist|Could not find.*'id'/i.test(errMsg))) {
-          ADMIN_TABLES_WITHOUT_ID.add(table);
-          useDefaultIdOrder = false;
-          retryWithoutIdOrder = true;
-          break;
-        }
-        return { data: allRows, error };
-      }
-      if (!data || data.length === 0) break;
-
-      allRows = allRows.concat(data);
-      if (data.length < PAGE_SIZE) break;
-      start += PAGE_SIZE;
-    }
-
-    if (!retryWithoutIdOrder) {
-      return { data: allRows, error: null };
-    }
-  }
+window.fetchAllAdminRows = function (table, select = '*', extraFilter = null, orderBy = null) {
+  return window.MesSupabase.fetchAllRows(client, table, select, extraFilter, orderBy);
 };
 
 const tableConfigs = {
