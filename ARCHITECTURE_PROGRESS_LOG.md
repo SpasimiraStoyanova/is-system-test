@@ -16,8 +16,8 @@
 | **1** | Общ `shared/` слой (`supabase.js`, `html.js`, `dates.js`) | ✅ Готово (качено `a678b60`) | Създаден `shared/` и вързан към `admin.html`, `terminal.html`, `packing-terminal.html` (обратно съвместимо) |
 | **2** | 4 транзакционни Postgres RPC (склад, трансформация, поръчки, експедиция) | ✅ Готово (качено `9099c83`) | `setup_atomic_warehouse_rpcs_v4.sql` + вързани `admin-core.js`, `admin-transform.js`, `admin-bulk.js` |
 | **3** | Единна сървърна граница за права (`is_admin()`, `send-push`, `anon`) | ✅ Готово (качено `7c96db3`) | `setup_auth_boundary_v5.sql`, fail-closed `admin-core.js`, `admin-subpage-auth.js`, `send-push`, + 8-те помощни HTML страници |
-| **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ✅ Готово (чака push) | Единствен източник на истина за бонус формулата + цикъл-защитен BOM обход |
-| **4** | Разделяне на `admin-core.js` и `terminal-tasks.js` | ⏳ Следващ | Чака потвърждение за старт (Етап 6 — финален) |
+| **6** | Чисти формули без DOM (`shared/salary-formula.js`, `shared/bom-graph.js`) | ✅ Готово (качено `a794ba4`) | Единствен източник на истина за бонус формулата + цикъл-защитен BOM обход |
+| **4** | Разделяне на `admin-core.js` и `terminal-tasks.js` | ✅ Готово (чака push) | Извлечени 4 фокусирани модула verbatim (`-2,679` реда от 2-та монолита) |
 
 ---
 
@@ -25,7 +25,7 @@
 
 - [x] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
 - [x] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
-- [ ] Изпълни `setup_auth_boundary_v5.sql` в *Supabase Dashboard → SQL Editor*
+- [x] Изпълни `setup_auth_boundary_v5.sql` в *Supabase Dashboard → SQL Editor*
 - [ ] Деплойни Edge Functions: `supabase functions deploy dossier-files` и `supabase functions deploy send-push`
 - [ ] Смени паролата на базата данни в Supabase Dashboard и я обнови в `.env`
 - [ ] Прецени дали да изтриеш непроследения `restore_sklad.sql` (не е качван в GitHub)
@@ -81,3 +81,13 @@
   - Свързани в `admin.html` + `admin/admin-salaries.js` (`?v=24`), `terminal.html` + `terminal/terminal-dossier.js` (`?v=28`), `monitor-montaj.html` + `monitor-montaj.js` (`?v=22`).
   - Поправен рискът от stack overflow при циклични BOM връзки в `monitor-montaj.js`.
   - *Бизнес правилата и UI не са променяни (няма нужда от редакция в `manual.html`).*
+  - Качено в GitHub `main`: комит `a794ba4` (`v5` изпълнен в Supabase от потребителя).
+- **[Готово — Етап 6 / Кандидат 4]** Безопасно verbatim разделяне на монолитите (без промяна на логиката, exact line count conservation + проверен баланс на `{}`):
+  - `admin/admin-core.js`: 5,621 → **4,037 реда** (-1,584 реда / -28%). Извлечени:
+    - `admin/admin-mrp-audit.js` — 1,093 реда (MRP дефицит анализ, Одит лог, Картон на материал, Reload терминали)
+    - `admin/admin-location-ping.js` — 491 реда (Дискретна проверка на локация + история)
+  - `terminal/terminal-tasks.js`: 4,708 → **3,613 реда** (-1,095 реда / -23%). Извлечени:
+    - `terminal/terminal-andon.js` — 692 реда (Andon сигнали, бариери, директно изравняване)
+    - `terminal/terminal-unblock-alerts.js` — 403 реда (Известия при отпушване на блокирана задача + realtime watcher)
+  - Вързани в `admin.html` (`admin-core.js?v=92`, `admin-mrp-audit.js?v=1`, `admin-location-ping.js?v=1`) и `terminal.html` (`terminal-tasks.js?v=4.96`, `terminal-andon.js?v=1`, `terminal-unblock-alerts.js?v=1`).
+  - *Функционалността и UI не са променяни (няма нужда от редакция в `manual.html`).*
