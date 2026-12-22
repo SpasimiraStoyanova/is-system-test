@@ -152,11 +152,19 @@
                             const matchedKey = matchedRow['ID Детайл'];
                             const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
                             const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
-                            const { error: updSkErr } = await client.from('sklad').update({
+                            let updSkQuery = client.from('sklad').update({
                                 'Доставено': currentDostaveno + qty,
                                 'Остатък': currentOstatuk + qty
                             }).eq('ID Детайл', matchedKey);
+                            if (matchedRow['Доставено'] === null || matchedRow['Доставено'] === undefined) updSkQuery = updSkQuery.is('Доставено', null);
+                            else updSkQuery = updSkQuery.eq('Доставено', matchedRow['Доставено']);
+                            if (matchedRow['Остатък'] === null || matchedRow['Остатък'] === undefined) updSkQuery = updSkQuery.is('Остатък', null);
+                            else updSkQuery = updSkQuery.eq('Остатък', matchedRow['Остатък']);
+                            const { data: updSkRows, error: updSkErr } = await updSkQuery.select();
                             if (updSkErr) throw updSkErr;
+                            if (!updSkRows || updSkRows.length === 0) {
+                                throw new Error(`Наличността на "${itemCode}" беше променена едновременно от друг потребител.`);
+                            }
                         } else {
                             throw new Error(`Материалът "${itemCode}" не е намерен в Склад Материали.`);
                         }

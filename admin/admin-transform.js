@@ -219,6 +219,9 @@ async function executeTransformation(btnEl) {
     }
     
     try {
+        if (!currentSourceResolver || currentSourceResolver.id === undefined || currentSourceResolver.id === null) {
+            throw new Error('Не е избран валиден изходен детайл за трансформация.');
+        }
         const escapeLike = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
 
         // Re-fetch source inventory row to prevent stale balance deduction
@@ -233,12 +236,17 @@ async function executeTransformation(btnEl) {
             throw new Error(`Наличността на източника беше променена междувременно (Налични: ${origSourceQty} бр.)!`);
         }
 
-        // 1. Deduct from Source
+        // 1. Deduct from Source with optimistic concurrency guard
         const newSourceQty = origSourceQty - qty;
-        const { error: err1 } = await client.from('inventory')
+        const { data: srcUpdRows, error: err1 } = await client.from('inventory')
             .update({ 'Количество': newSourceQty })
-            .eq('id', currentSourceResolver.id);
+            .eq('id', currentSourceResolver.id)
+            .eq('Количество', freshSrc['Количество'])
+            .select();
         if (err1) throw err1;
+        if (!srcUpdRows || srcUpdRows.length === 0) {
+            throw new Error('Наличността на източника беше променена едновременно от друг потребител. Моля, опреснете и опитайте отново.');
+        }
 
         let targetRollbackInfo = null;
         try {
@@ -294,8 +302,9 @@ async function executeTransformation(btnEl) {
         // We MUST use 'СИСТЕМА (Корекция...' prefix to bypass the DB trigger which would otherwise deduct BOM again and double-add inventory!
         const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор';
         const transformOperator = `СИСТЕМА (Корекция - Трансформация) — ${adminActor}`;
+        let insertedOtch1Id = null;
         try {
-            const { error: otErr1 } = await client.from('otcheti').insert([{
+            const { data: ot1Rows, error: otErr1 } = await client.from('otcheti').insert([{
                 'ID Детайл': targetId,
                 'Операция': op,
                 'Количество': qty,
@@ -303,8 +312,9 @@ async function executeTransformation(btnEl) {
                 'Оператор': transformOperator,
                 'ID План': `TRANSFORM FROM ${sourceId}`,
                 'Дата': new Date().toISOString()
-            }]);
+            }]).select('id');
             if (otErr1) throw otErr1;
+            if (ot1Rows && ot1Rows[0] && ot1Rows[0].id !== undefined) insertedOtch1Id = ot1Rows[0].id;
 
             // Log the negative from source just in case we need history
             const { error: otErr2 } = await client.from('otcheti').insert([{
@@ -318,7 +328,10 @@ async function executeTransformation(btnEl) {
             }]);
             if (otErr2) throw otErr2;
         } catch (otLogErr) {
-            // Rollback target and source inventory on audit/log failure before reporting error
+            // Rollback first otcheti row + target and source inventory on log failure
+            if (insertedOtch1Id !== null) {
+                await client.from('otcheti').delete().eq('id', insertedOtch1Id);
+            }
             if (targetRollbackInfo) {
                 if (targetRollbackInfo.type === 'update') {
                     await client.from('inventory').update({ 'Количество': targetRollbackInfo.origQty }).eq('id', targetRollbackInfo.id);

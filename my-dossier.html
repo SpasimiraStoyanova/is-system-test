@@ -879,6 +879,40 @@
       renderDocuments();
     }
 
+    window.openFreshPortalDoc = async function (btnEl, isDownload) {
+      const fileName = btnEl?.dataset?.file || '';
+      const email = currentUser?.email || '';
+      if (!fileName || !email || !currentPortalPin) {
+        Swal.fire('Внимание', 'Сесията е заключена. Моля, влезте отново с парола.', 'warning');
+        return false;
+      }
+      const origHtml = btnEl.innerHTML;
+      btnEl.disabled = true;
+      btnEl.innerHTML = '⏳...';
+      try {
+        const { data, error } = await portalClient.functions.invoke('dossier-files', {
+          body: {
+            action: 'worker_sign',
+            email,
+            pin: currentPortalPin,
+            fileName,
+            download: !!isDownload
+          }
+        });
+        if (error || !data || data.ok !== true || !data.signedUrl || !/^https?:\/\//i.test(data.signedUrl)) {
+          throw new Error((data && data.error) || (error && error.message) || 'Неуспешно генериране на временен линк.');
+        }
+        window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+      } catch (err) {
+        console.error('worker_sign error:', err);
+        Swal.fire('Грешка', err.message || 'Неуспешно отваряне на документа.', 'error');
+      } finally {
+        btnEl.disabled = false;
+        btnEl.innerHTML = origHtml;
+      }
+      return false;
+    };
+
     function renderDocuments() {
       const listDiv = document.getElementById('portalDocsList');
       if (!listDiv) return;
@@ -930,12 +964,12 @@
               </div>
             </div>
             <div class="doc-actions">
-              <a href="${escapeHtml(viewUrl)}" target="_blank" rel="noopener noreferrer" class="btn-doc btn-doc-view">
+              <button type="button" data-file="${escapeHtml(file.name)}" onclick="openFreshPortalDoc(this, false)" class="btn-doc btn-doc-view" style="border:none; cursor:pointer;">
                 👁️ Преглед
-              </a>
-              <a href="${escapeHtml(downloadUrl)}" download="${escapeHtml(parsed.cleanName)}" class="btn-doc btn-doc-down">
+              </button>
+              <button type="button" data-file="${escapeHtml(file.name)}" onclick="openFreshPortalDoc(this, true)" class="btn-doc btn-doc-down" style="border:none; cursor:pointer;">
                 ⬇️ Изтегли
-              </a>
+              </button>
             </div>
           </div>
         `;

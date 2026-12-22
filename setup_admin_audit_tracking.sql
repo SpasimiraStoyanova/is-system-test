@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_admin_audit_tracking.sql е остарял и би отслабил RLS и санитайзването на audit_logs! Ползвайте setup_security_hardening_v2.sql + setup_audit_fixes_v3.sql.'; END $$;
+
 -- =========================================================================
 -- 👤 ПРОСЛЕДЯВАНЕ КОЙ АДМИНИСТРАТОР ПРАВИ ПРОМЕНИТЕ (ADMIN AUDIT TRACKING)
 -- =========================================================================

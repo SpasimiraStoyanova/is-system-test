@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_worker_pin_bcrypt_hardening.sql е остарял и би върнал plaintext fallback! Ползвайте setup_security_hardening_v2.sql + setup_audit_fixes_v3.sql.'; END $$;
+
 -- =========================================================================
 -- 🔐 КРИПТИРАНЕ НА РАБОТНИЧЕСКИТЕ ПИН КОДОВЕ (bcrypt / pgcrypto)
 -- =========================================================================

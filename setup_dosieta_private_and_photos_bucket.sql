@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_dosieta_private_and_photos_bucket.sql е остарял и би добавил Storage политики без NOT is_admin_viewer()! Ползвайте setup_security_hardening_v2.sql + setup_audit_fixes_v3.sql.'; END $$;
+
 -- =========================================================================
 -- 🔒 СТЪПКА 3: ЧАСТНА КОФА 'dosieta' + ПУБЛИЧНА КОФА 'workshop-photos'
 -- =========================================================================

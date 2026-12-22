@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_material_requests.sql е остарял и дава FOR ALL USING (true) на anon! Не го изпълнявайте повторно.'; END $$;
+
 -- ==============================================================
 -- Таблица за Заявки за заготовки и материали от Цеха (Терминалите)
 -- Изпълнете този скрипт в Supabase SQL Editor на тестовата база (zdythzcgcjxwbxufunuh)

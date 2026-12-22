@@ -96,10 +96,8 @@ BEGIN
         RETURN false;
     END IF;
 
-    -- Viewer акаунтите нямат право да отключват финансови данни
-    IF public.is_admin_viewer() THEN
-        RETURN false;
-    END IF;
+    -- Viewer има право да отключва финансовите данни за четене с вярна парола.
+    -- Редакциите и смяната на паролата остават блокирани от change_finance_pin и RLS.
 
     PERFORM pg_advisory_xact_lock(hashtext('finance_pin_attempt|' || v_user_email));
 
@@ -190,7 +188,7 @@ BEGIN
     END IF;
 
     INSERT INTO public.admin_secrets (secret_key, secret_hash, updated_by, updated_at)
-    VALUES ('finance_pin', crypt(v_new, gen_salt('bf')), v_user_email, now())
+    VALUES ('finance_pin', crypt(v_new, gen_salt('bf', 10)), v_user_email, now())
     ON CONFLICT (secret_key) DO UPDATE
     SET secret_hash = EXCLUDED.secret_hash,
         updated_by = EXCLUDED.updated_by,
@@ -242,7 +240,7 @@ GRANT EXECUTE ON FUNCTION public.has_worker_pin(text) TO authenticated, service_
 -- 4. Хеширане на евентуални останали plaintext пароли + махане на plaintext fallback
 -- -------------------------------------------------------------------------
 UPDATE public.personal
-SET password = crypt(TRIM(password), gen_salt('bf'))
+SET password = crypt(TRIM(password), gen_salt('bf', 10))
 WHERE password IS NOT NULL
   AND TRIM(password) <> ''
   AND TRIM(password) !~ '^\$2[aby]\$[0-9]{2}\$.{53}$';

@@ -417,7 +417,13 @@
             const formalLower = normSpotStr(formalCode);
             const displayName = String(nom['Вътрешно име'] || formalCode).trim();
             const drawingUrl = nom['Линк към чертеж'] || '';
-            const sopUrl = nom['Линк към СОП'] || '';
+            const matchedRouteWithSop = (spotlightCache && Array.isArray(spotlightCache.routes))
+                ? spotlightCache.routes.find(r => {
+                    const rc = normSpotStr(r['Код на детайла']);
+                    return (rc === lowerCode || rc === formalLower) && r['Линк към СОП'];
+                })
+                : null;
+            const sopUrl = (matchedRouteWithSop && matchedRouteWithSop['Линк към СОП']) || '';
 
             const targetKeys = new Set([lowerCode, formalLower].filter(Boolean));
 

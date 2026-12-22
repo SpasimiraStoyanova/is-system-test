@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_point3_rls_rpc_hardening.sql е остарял и би презаписал v2 версиите на auto_complete_finished_plans и mark_plan_packed! Ползвайте setup_security_hardening_v2.sql + setup_audit_fixes_v3.sql.'; END $$;
+
 -- =========================================================================
 -- 🛡️ ТОЧКА 3: СЪРВЪРНО ЗАТЯГАНЕ НА RLS И RPC (Point 3 Hardening)
 -- =========================================================================

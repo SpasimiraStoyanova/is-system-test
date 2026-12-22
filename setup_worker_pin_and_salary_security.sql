@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_worker_pin_and_salary_security.sql е остарял и би върнал plaintext проверка на ПИН! Ползвайте setup_security_hardening_v2.sql + setup_audit_fixes_v3.sql.'; END $$;
+
 -- =========================================================================
 -- 🛡️ СЪРВЪРНА ЗАЩИТА НА ПИН КОДОВЕТЕ И ЗАПЛАТИТЕ (RPC + RLS + КОЛОНИ)
 -- =========================================================================

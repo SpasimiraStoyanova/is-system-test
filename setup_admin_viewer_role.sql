@@ -1,3 +1,5 @@
+DO $$ BEGIN RAISE EXCEPTION 'DEPRECATED: setup_admin_viewer_role.sql е остарял и би отворил admin_roles USING (true)! Ползвайте setup_security_hardening_v2.sql + setup_audit_fixes_v3.sql.'; END $$;
+
 -- =========================================================================
 -- 👁️ РОЛЯ "VIEWER" (САМО ЗА ПРЕГЛЕД) В АДМИН ПАНЕЛА
 -- =========================================================================

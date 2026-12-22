@@ -155,7 +155,7 @@ Deno.serve(async (req: Request) => {
 
     const verifiedEmail = normalizeEmail(authRes.email || email);
 
-    // 2. Списък с документи + временни подписани линкове (валидни 30 мин.)
+    // 2. Списък с документи + временни подписани линкове (валидни 5 мин.)
     if (action === 'worker_list') {
       const files = await listFolderFiles(verifiedEmail);
       if (files.length === 0) {
@@ -165,7 +165,7 @@ Deno.serve(async (req: Request) => {
       const paths = files.map((f) => `${verifiedEmail}/${f.name}`);
       const { data: signedBatch, error: signErr } = await supabaseAdmin.storage
         .from('dosieta')
-        .createSignedUrls(paths, 1800);
+        .createSignedUrls(paths, 300);
 
       if (signErr) {
         console.error('createSignedUrls error:', signErr);
@@ -182,10 +182,6 @@ Deno.serve(async (req: Request) => {
       const enriched = await Promise.all(files.map(async (f) => {
         const path = `${verifiedEmail}/${f.name}`;
         const signedUrl = urlMap.get(path) || '';
-        const cleanName = extractCleanDownloadName(f.name);
-        const downloadUrl = signedUrl
-          ? `${signedUrl}${signedUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(cleanName)}`
-          : '';
         const notifKey = await makeDocNotifKey(verifiedEmail, f.name);
         return {
           name: f.name,
@@ -194,7 +190,7 @@ Deno.serve(async (req: Request) => {
           updated_at: f.updated_at || null,
           metadata: f.metadata || null,
           signedUrl,
-          downloadUrl,
+          downloadUrl: signedUrl,
         };
       }));
 
@@ -218,7 +214,7 @@ Deno.serve(async (req: Request) => {
       const cleanName = extractCleanDownloadName(fileName);
       const { data, error } = await supabaseAdmin.storage
         .from('dosieta')
-        .createSignedUrl(path, 600, isDownload ? { download: cleanName } : undefined);
+        .createSignedUrl(path, 300, isDownload ? { download: cleanName } : undefined);
 
       if (error || !data?.signedUrl) {
         console.error('createSignedUrl error:', error);

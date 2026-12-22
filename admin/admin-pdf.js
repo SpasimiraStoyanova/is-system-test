@@ -173,18 +173,33 @@ async function processPDF(event) {
                     skladDataRes = await window.computeSkladData();
                 }
                 if (skladDataRes) {
-                    await client.from('plan_snapshots')
+                    const { data: prevSnaps } = await client.from('plan_snapshots')
+                        .select('*')
+                        .eq('plan_name', targetMonth)
+                        .eq('plan_year', targetYear)
+                        .eq('snapshot_type', 'start');
+                    const { error: delSnapErr } = await client.from('plan_snapshots')
                         .delete()
                         .eq('plan_name', targetMonth)
                         .eq('plan_year', targetYear)
                         .eq('snapshot_type', 'start');
+                    if (delSnapErr) throw delSnapErr;
                     const { error: snapErr } = await client.from('plan_snapshots').insert([{
                         plan_name: targetMonth,
                         plan_year: targetYear,
                         snapshot_type: 'start',
                         inventory_data: skladDataRes
                     }]);
-                    if (snapErr) throw snapErr;
+                    if (snapErr) {
+                        if (Array.isArray(prevSnaps) && prevSnaps.length > 0) {
+                            await client.from('plan_snapshots').insert(prevSnaps.map(s => {
+                                const c = { ...s };
+                                delete c.id;
+                                return c;
+                            }));
+                        }
+                        throw snapErr;
+                    }
                 }
             } catch (snapErr) {
                 console.error("Грешка при запазване на начален snapshot:", snapErr);

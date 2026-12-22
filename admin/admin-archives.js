@@ -1,4 +1,4 @@
-﻿// admin/admin-archives.js - Месечни Архиви: Йерархия (BOM) на екрана и в Ексел
+// admin/admin-archives.js - Месечни Архиви: Йерархия (BOM) на екрана и в Ексел
 
 // 1. Автоматично или ръчно генериране на месечен архив
 function archEsc(str) {
@@ -111,7 +111,7 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
         const allPlansRes = await fetchAllArchiveRows('plan', '*', q => q.eq('Месец', targetMonth).eq('Година', targetYear));
         if (allPlansRes.error) throw allPlansRes.error;
         let planRows = allPlansRes.data || [];
-        let planIds = planRows.map(p => p.id);
+        let planIds = planRows.map(p => String(p.id));
 
         // 4. БОМ структура и Номенклатура
         const [bomRes, nomRes] = await Promise.all([

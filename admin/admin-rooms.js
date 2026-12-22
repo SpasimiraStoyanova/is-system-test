@@ -198,6 +198,17 @@ async function fetchAllRoomsTable(tableName, orderCol) {
     return { data: allRows, error: null };
 }
 
+function readTempFactoryRoomsSafe() {
+    try {
+        const raw = localStorage.getItem('temp_factory_rooms') || '[]';
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+        console.warn('Corrupted temp_factory_rooms in localStorage:', e);
+        return [];
+    }
+}
+
 async function loadRoomsData() {
     try {
         const [roomsRes, machinesRes, toolsRes] = await Promise.all([
@@ -208,7 +219,7 @@ async function loadRoomsData() {
 
         if (roomsRes.error && String(roomsRes.error.message || '').includes('relation "public.factory_rooms" does not exist')) {
             showSqlMissingNotice();
-            globalRoomsCache = JSON.parse(localStorage.getItem('temp_factory_rooms') || '[]');
+            globalRoomsCache = readTempFactoryRoomsSafe();
         } else {
             globalRoomsCache = roomsRes.data || [];
         }
@@ -218,7 +229,7 @@ async function loadRoomsData() {
 
     } catch (err) {
         console.warn("Rooms load error:", err);
-        globalRoomsCache = JSON.parse(localStorage.getItem('temp_factory_rooms') || '[]');
+        globalRoomsCache = readTempFactoryRoomsSafe();
     }
 }
 

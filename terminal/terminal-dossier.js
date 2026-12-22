@@ -285,6 +285,40 @@ function closeTerminalDossier() {
     if (modal) modal.style.display = 'none';
 }
 
+window.openFreshTermDoc = async function (btnEl, isDownload) {
+    const fileName = btnEl?.dataset?.file || '';
+    const email = dossierNorm(localStorage.getItem('mes_email') || '');
+    if (!fileName || !email || !currentDossierPin) {
+        if (typeof Swal !== 'undefined') Swal.fire('Внимание', 'Сесията за досието е заключена. Моля, въведете ПИН отново.', 'warning');
+        return false;
+    }
+    const origText = btnEl.innerHTML;
+    btnEl.style.pointerEvents = 'none';
+    btnEl.innerHTML = '⏳...';
+    try {
+        const { data, error } = await termDosietaClient.functions.invoke('dossier-files', {
+            body: {
+                action: 'worker_sign',
+                email,
+                pin: currentDossierPin,
+                fileName,
+                download: !!isDownload
+            }
+        });
+        if (error || !data || data.ok !== true || !data.signedUrl || !/^https?:\/\//i.test(data.signedUrl)) {
+            throw new Error((data && data.error) || (error && error.message) || 'Неуспешно генериране на временен линк.');
+        }
+        window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+        console.error('worker_sign error:', err);
+        if (typeof Swal !== 'undefined') Swal.fire('Грешка', err.message || 'Неуспешно отваряне на файла.', 'error');
+    } finally {
+        btnEl.style.pointerEvents = '';
+        btnEl.innerHTML = origText;
+    }
+    return false;
+};
+
 // ========================================================
 // ТАБ 1: ДОКУМЕНТИ И ФИШОВЕ
 // ========================================================
@@ -413,12 +447,12 @@ function renderTermDocsList(email) {
                     </div>
                 </div>
                 <div style="display:flex; gap:6px; flex-shrink:0; margin-left:8px;">
-                    <a href="${dossierEsc(viewUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#e0e7ff; color:#4338ca; text-decoration:none; font-size:0.8em; font-weight:800;">
+                    <button type="button" data-file="${dossierEsc(file.name)}" onclick="openFreshTermDoc(this, false)" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#e0e7ff; color:#4338ca; border:none; cursor:pointer; font-size:0.8em; font-weight:800;">
                         👁️ Отвори
-                    </a>
-                    <a href="${dossierEsc(downloadUrl)}" download="${safeCleanName}" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#f1f5f9; color:#475569; text-decoration:none; font-size:0.8em; font-weight:800;">
+                    </button>
+                    <button type="button" data-file="${dossierEsc(file.name)}" onclick="openFreshTermDoc(this, true)" style="display:inline-flex; align-items:center; gap:3px; padding:6px 10px; border-radius:6px; background:#f1f5f9; color:#475569; border:none; cursor:pointer; font-size:0.8em; font-weight:800;">
                         ⬇️ Свали
-                    </a>
+                    </button>
                 </div>
             </div>
         `;
@@ -733,12 +767,15 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const targetEmail = dossierNorm(email);
     const targetNameNorm = dossierNorm(workerName);
 
-    const [persRes, checkRes, otchRes, auditsRes, workers3sRes, salaryRpcFallback, rulesRes] = await Promise.all([
-        termDosietaClient.from('personal').select('Име, Длъжност').ilike('Имейл', escapeDossierIlike(targetEmail)).limit(1),
-        fetchDossierRowsPaged('chekiraniya', '*', q => q.gte('Време', qFrom).lte('Време', qTo), { col: 'Време', asc: true }),
-        fetchDossierRowsPaged('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата"', q => q.gte('Дата', qFrom).lte('Дата', qTo)),
-        fetchDossierRowsPaged('audit_3s_logs', '*', q => q.gte('created_at', qFrom).lte('created_at', qTo), { col: 'created_at', asc: false }),
-        termDosietaClient.from('audit_3s_workers').select('*').eq('is_active', true),
+    const [liveCardRpcRes, salaryRpcFallback] = await Promise.all([
+        termDosietaClient.rpc('get_worker_live_card', {
+            p_email: targetEmail,
+            p_pin: currentDossierPin,
+            p_month_start: qFrom,
+            p_month_end: qTo,
+            p_year: year,
+            p_month_num: monthIdx + 1
+        }),
         dossierSalaryRes
             ? Promise.resolve({ data: dossierSalaryRes, error: null })
             : (currentDossierPin
@@ -748,26 +785,44 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
                     p_cur_month: monthName,
                     p_cur_year: year
                 })
-                : Promise.resolve({ data: null, error: null })),
-        termDosietaClient.from('salary_bonus_rules').select('rule_code, threshold, penalty_amount, is_active')
+                : Promise.resolve({ data: null, error: null }))
     ]);
 
-    const workerRow = (persRes.data && persRes.data[0]) ? persRes.data[0] : {};
+    if (liveCardRpcRes.error) {
+        const emsg = String(liveCardRpcRes.error.message || '');
+        if (liveCardRpcRes.error.code === 'PGRST202' || liveCardRpcRes.error.code === '42883' || emsg.includes('get_worker_live_card')) {
+            return '<div style="padding:16px; background:#fef2f2; border:1px solid #fecaca; border-radius:10px; color:#991b1b; font-size:0.9em;">⚠️ Първо изпълнете SQL скрипта <b>setup_audit_fixes_v3.sql</b> в Supabase, за да се зарежда защитената лична карта (само вашите данни).</div>';
+        }
+        throw liveCardRpcRes.error;
+    }
+    if (!liveCardRpcRes.data || liveCardRpcRes.data.ok !== true) {
+        return `<div style="padding:16px; background:#fef2f2; border:1px solid #fecaca; border-radius:10px; color:#991b1b; font-size:0.9em;">🔒 ${dossierEsc((liveCardRpcRes.data && liveCardRpcRes.data.error) || 'Достъпът до дигиталната карта е отказан.')}</div>`;
+    }
+
+    const liveData = liveCardRpcRes.data;
+    const workerRow = liveData.worker || {};
     const displayName = String(workerRow['Име'] || workerName || email).trim();
     const displayNameNorm = dossierNorm(displayName);
 
-    const allChecks = (checkRes.data || []).filter(c => {
+    const allChecks = (Array.isArray(liveData.my_checks) ? liveData.my_checks : []).filter(c => {
         const d = parseDossierUtcDate(c['Време']);
         return d && d.getFullYear() === year && d.getMonth() === monthIdx;
     });
-    const allOtcheti = (otchRes.data || []).filter(o => {
+    const allOtcheti = (Array.isArray(liveData.my_otcheti) ? liveData.my_otcheti : []).filter(o => {
         const d = parseDossierUtcDate(o['Дата']);
         return d && d.getFullYear() === year && d.getMonth() === monthIdx;
     });
-    const allAudits = (auditsRes.data || []).filter(a => {
+    const allIndAudits = (Array.isArray(liveData.my_ind_audits) ? liveData.my_ind_audits : []).filter(a => {
         const d = parseDossierUtcDate(a.audit_date || a.created_at);
         return d && d.getFullYear() === year && d.getMonth() === monthIdx;
     });
+    const allAreaAudits = (Array.isArray(liveData.my_area_audits) ? liveData.my_area_audits : []).filter(a => {
+        const d = parseDossierUtcDate(a.audit_date || a.created_at);
+        return d && d.getFullYear() === year && d.getMonth() === monthIdx;
+    });
+    const allAudits = [...allIndAudits, ...allAreaAudits];
+    const workers3sRes = { data: Array.isArray(liveData.worker_3s_rows) ? liveData.worker_3s_rows : [] };
+    const rulesRes = { data: Array.isArray(liveData.bonus_rules) ? liveData.bonus_rules : [] };
 
     const rpcSalaryObj = (salaryRpcFallback && salaryRpcFallback.data && salaryRpcFallback.data.ok)
         ? salaryRpcFallback.data
@@ -777,33 +832,8 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
         ? rpcSalaryObj.draft_details
         : {};
 
-    // Колективни почивни дни / база дни
-    const checkinsByDate = {};
-    allChecks.forEach(c => {
-        if (c['Действие'] !== 'Влизане') return;
-        const iso = toDossierLocalIso(c['Време']);
-        const em = dossierNorm(c['Имейл']);
-        if (iso && em) {
-            if (!checkinsByDate[iso]) checkinsByDate[iso] = new Set();
-            checkinsByDate[iso].add(em);
-        }
-    });
-    const activeDates = Object.keys(checkinsByDate).sort();
-    const peakCount = activeDates.reduce((m, iso) => Math.max(m, checkinsByDate[iso].size), 0);
-    const plantThresh = peakCount >= 3 ? Math.max(2, Math.floor(peakCount * 0.2)) : 1;
-
-    const totalDaysInMonth = new Date(year, monthIdx + 1, 0).getDate();
-    const autoOffDates = [];
-    if (activeDates.length >= 2) {
-        for (let dNum = 1; dNum <= totalDaysInMonth; dNum++) {
-            const dt = new Date(year, monthIdx, dNum, 12, 0, 0);
-            if (dt.getDay() === 0 || dt.getDay() === 6) continue;
-            const iso = toDossierLocalIso(dt);
-            if (iso >= todayIso) continue;
-            const cnt = checkinsByDate[iso] ? checkinsByDate[iso].size : 0;
-            if (cnt < plantThresh) autoOffDates.push(iso);
-        }
-    }
+    // Колективни почивни дни (изчислени сървърно без чужди данни)
+    const autoOffDates = Array.isArray(liveData.auto_off_dates) ? liveData.auto_off_dates : [];
 
     const nominalDays = (monthConfig && monthConfig.nominalDays) ? Number(monthConfig.nominalDays) : 20;
     const offDatesList = (monthConfig && Array.isArray(monthConfig.manualCollectiveOffDates))
@@ -963,11 +993,11 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const activeInd = myIndAudits.filter(a => !a.isExcused);
     const hasIndAuditData = myIndAudits.length > 0 || (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null);
     const hasAreaAuditData = myAreaAudits.length > 0 || (draftDetails.manual3sArea !== undefined && draftDetails.manual3sArea !== null);
-    const indPts = (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null)
+        const indPts = (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null)
         ? Number(draftDetails.manual3sInd)
         : (activeInd.length > 0
             ? Math.round((activeInd.reduce((s, a) => s + ((parseFloat(a.percentage) || 0) / 100) * 60, 0) / activeInd.length) * 10) / 10
-            : (myIndAudits.length > 0 ? 60 : 0));
+            : 0);
     const areaPts = (draftDetails.manual3sArea !== undefined && draftDetails.manual3sArea !== null)
         ? Number(draftDetails.manual3sArea)
         : (myAreaAudits.length > 0

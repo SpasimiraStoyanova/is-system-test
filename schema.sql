@@ -189,7 +189,7 @@ BEGIN
   -- Изпращане на заявката ДИРЕКТНО от сървъра (без да минава през браузъра)
   PERFORM net.http_post(
       url := 'https://onesignal.com/api/v1/notifications',
-      headers := '{"Content-Type": "application/json", "Authorization": "Basic os_v2_app_eud2tsynfbevfg33iluabjqwcpbt6jfj3avuwtnw2fsr2wqo7xmwvs2lqwfozkjqiukzqfdnzjzmpg4jhyfryyukbknemdrw4a3fqfa"}'::jsonb,
+      headers := '{"Content-Type": "application/json", "Authorization": "Basic <REDACTED_USE_SEND_PUSH_EDGE_FUNCTION>"}'::jsonb,
       body := payload
   );
 END;
@@ -228,7 +228,7 @@ BEGIN
 
   PERFORM net.http_post(
       url := 'https://onesignal.com/api/v1/notifications',
-      headers := '{"Content-Type": "application/json", "Authorization": "Basic os_v2_app_eud2tsynfbevfg33iluabjqwcpbt6jfj3avuwtnw2fsr2wqo7xmwvs2lqwfozkjqiukzqfdnzjzmpg4jhyfryyukbknemdrw4a3fqfa"}'::jsonb,
+      headers := '{"Content-Type": "application/json", "Authorization": "Basic <REDACTED_USE_SEND_PUSH_EDGE_FUNCTION>"}'::jsonb,
       body := payload
   );
 END;

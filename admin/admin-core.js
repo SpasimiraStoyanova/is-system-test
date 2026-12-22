@@ -1552,6 +1552,9 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                 window.fetchAllAdminRows('inventory', '*')
             ]);
 
+            if (routeRes.error) throw routeRes.error;
+            if (otchetiRes.error) throw otchetiRes.error;
+            if (invRes.error) throw invRes.error;
             const nomMap = {};
             if (!nomRes.error && nomRes.data) {
                 nomRes.data.forEach(n => {
@@ -1774,7 +1777,7 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
             rows.sort((a, b) => {
                 const statusWeight = (status) => {
                     let s = String(status || '').trim().toLowerCase();
-                    if (s === 'изпратен' || s === 'завършен') return 1;
+                    if (s.includes('изпратен') || s.includes('завършен') || s.includes('опакован')) return 1;
                     return 0;
                 };
                 let weightA = statusWeight(a['Статус']);
@@ -1793,8 +1796,18 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                 });
                 rows.forEach(r => {
                     if (r._rawPlanId === undefined) r._rawPlanId = r['ID План'];
-                    if (r['ID План'] && planMap[r['ID План']]) {
-                        r['ID План'] = planMap[r['ID План']];
+                    const rawPid = r['ID План'];
+                    if (rawPid) {
+                        const rawStr = String(rawPid).trim();
+                        if (planMap[rawStr]) {
+                            r['ID План'] = planMap[rawStr];
+                        } else if (rawStr.includes(',')) {
+                            const mappedParts = rawStr.split(',').map(part => {
+                                const k = part.trim();
+                                return planMap[k] || k;
+                            });
+                            r['ID План'] = mappedParts.join(', ');
+                        }
                     }
                 });
             }
@@ -1837,8 +1850,10 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                             });
 
                             if (toInsert.length > 0) {
-                                const { data: insertedRows } = await client.from('chekiraniya').insert(toInsert).select();
-                                if (insertedRows && insertedRows.length > 0) {
+                                const { data: insertedRows, error: syncChkErr } = await client.from('chekiraniya').insert(toInsert).select();
+                                if (syncChkErr) {
+                                    console.warn('chekiraniya auto-sync insert error:', syncChkErr);
+                                } else if (insertedRows && insertedRows.length > 0) {
                                     rows = [...insertedRows, ...rows];
                                     rows.sort((a, b) => new Date(normalizeUtcIsoString(b['Време'])) - new Date(normalizeUtcIsoString(a['Време'])));
                                 }
@@ -1865,7 +1880,10 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
         if (currentTab === 'sklad') {
             const nomRes = await window.fetchAllAdminRows('Номенклатура', '*');
             if (!nomRes.error && nomRes.data) {
-                const nomMap = {};
+                if (routeRes.error) throw routeRes.error;
+            if (otchetiRes.error) throw otchetiRes.error;
+            if (invRes.error) throw invRes.error;
+            const nomMap = {};
                 nomRes.data.forEach(n => { nomMap[String(n['ID Детайл']).trim().toLowerCase()] = n['Мерна единица'] || n['Единици']; });
                 rows.forEach(r => {
                     let code = String(r['ID Детайл']).trim().toLowerCase();
@@ -2244,9 +2262,8 @@ function buildDynamicTableRow(item, trueIndex, config) {
         if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${escapeHtml(val)}</b>`; row.appendChild(td); return; }
         if (typeof val === 'string' && /^https?:\/\//i.test(val.trim())) { td.innerHTML = `<a href="${escapeHtml(val.trim())}" target="_blank" rel="noopener noreferrer" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
         if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
-            let safeVal = String(val).replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-            let encVal = encodeURIComponent(String(val));
-            td.innerHTML = `<button data-part="${encVal}" onclick="if(typeof openResolverTreeFromBtn==='function'){openResolverTreeFromBtn(this)}else{openResolverTree('${safeVal}')}" style="background:none; border:none; color:#2563eb; font-weight:900; text-decoration:underline; cursor:pointer; font-size:1em; padding:0; text-align:left;" title="🔍 Виж къде се влага или рецепта на материала">${escapeHtml(val)}</button>`;
+            let encVal = escapeHtml(encodeURIComponent(String(val)));
+            td.innerHTML = `<button data-part="${encVal}" onclick="if(typeof openResolverTreeFromBtn==='function'){openResolverTreeFromBtn(this)}else if(typeof openResolverTree==='function'){openResolverTree(decodeURIComponent(this.dataset.part||''))}" style="background:none; border:none; color:#2563eb; font-weight:900; text-decoration:underline; cursor:pointer; font-size:1em; padding:0; text-align:left;" title="🔍 Виж къде се влага или рецепта на материала">${escapeHtml(val)}</button>`;
             if (item['__packaged_info']) td.innerHTML += item['__packaged_info'];
             row.appendChild(td); return;
         }
@@ -2364,18 +2381,19 @@ function buildDynamicTableRow(item, trueIndex, config) {
                 `;
         }
         if (currentTab === 'sklad') {
-            let safeCode = String(item['ID Детайл'] || '').replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let encCode = escapeHtml(encodeURIComponent(String(item['ID Детайл'] || '')));
             extraActionBtns = `
-                    <button type="button" class="action-btn" onclick="openCreateMaterialOrderModal('${safeCode}')" title="🛒 Поръчай материал (бърза поръчка &amp; бланка)" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-right:4px; font-weight:bold;">🛒</button>
-                    <button type="button" class="action-btn" onclick="openMaterialDossier('${safeCode}')" title="📜 Картон на материала (История на движенията)" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; margin-right:4px;">📜</button>
+                    <button type="button" class="action-btn" data-code="${encCode}" onclick="openCreateMaterialOrderModal(decodeURIComponent(this.dataset.code || ''))" title="🛒 Поръчай материал (бърза поръчка &amp; бланка)" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; margin-right:4px; font-weight:bold;">🛒</button>
+                    <button type="button" class="action-btn" data-code="${encCode}" onclick="openMaterialDossier(decodeURIComponent(this.dataset.code || ''))" title="📜 Картон на материала (История на движенията)" style="background:#e0e7ff; color:#3730a3; border:1px solid #c7d2fe; margin-right:4px;">📜</button>
                 `;
         }
         if (currentTab === 'factory_tools') {
-            let safeCode = String(item['tool_code'] || '').replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
-            let safeName = String(item['tool_name'] || '').replace(/\\/g, '\\\\').replace(/"/g, '&quot;').replace(/'/g, '\\\'');
+            let encCode = escapeHtml(encodeURIComponent(String(item['tool_code'] || '')));
+            let encName = escapeHtml(encodeURIComponent(String(item['tool_name'] || '')));
+            let toolIdNum = (item.id !== undefined && item.id !== null && !isNaN(Number(item.id))) ? Number(item.id) : 'null';
             extraActionBtns = `
-                    <button type="button" class="action-btn" onclick="openToolCalibrationModal(${item.id || 'null'}, '${safeCode}', '${safeName}')" title="📏 Ново замерване с еталони / Проверка" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; margin-right:4px; font-weight:bold;">📏</button>
-                    <button type="button" class="action-btn" onclick="openToolCalibrationHistoryModal('${safeCode}', '${safeName}')" title="📋 Метрологичен дневник / История на замерванията" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px; font-weight:bold;">📋</button>
+                    <button type="button" class="action-btn" data-code="${encCode}" data-name="${encName}" onclick="openToolCalibrationModal(${toolIdNum}, decodeURIComponent(this.dataset.code || ''), decodeURIComponent(this.dataset.name || ''))" title="📏 Ново замерване с еталони / Проверка" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; margin-right:4px; font-weight:bold;">📏</button>
+                    <button type="button" class="action-btn" data-code="${encCode}" data-name="${encName}" onclick="openToolCalibrationHistoryModal(decodeURIComponent(this.dataset.code || ''), decodeURIComponent(this.dataset.name || ''))" title="📋 Метрологичен дневник / История на замерванията" style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; margin-right:4px; font-weight:bold;">📋</button>
                 `;
         }
         if (currentTab === 'equipment_protocols') {
@@ -3219,7 +3237,7 @@ async function saveForm(e) {
                     const { data: routeData } = await client.from('marshruti').select('*').ilike('Код на детайла', escRouteIlike(det.toLowerCase()));
                     if (routeData && routeData.length > 0) {
                         routeData.sort((a, b) => (parseInt(a['№ Операция']) || 0) - (parseInt(b['№ Операция']) || 0));
-                        let lastOp = routeData[routeData.length - 1]['Име на операция'].trim().toLowerCase();
+                        let lastOp = String(routeData[routeData.length - 1]['Име на операция'] || '').trim().toLowerCase();
                         if (opNameNormalized === lastOp || opNameNormalized === 'готов детайл') {
                             opNameNormalized = 'готов продукт';
                             normalizedAddOp = 'готов продукт';
@@ -3366,22 +3384,27 @@ async function saveForm(e) {
                         throw new Error(`Недостатъчна наличност! Опитвате се да извадите повече бройки, отколкото има в склада (Налични: ${currentStock}).`);
                     }
 
+                    let didUpdateExisting = false;
+                    let insertedNewInv = false;
                     if (currData && currData.length > 0) {
-                        let { error: updInvErr } = await client
+                        const { data: updatedInvRows, error: updInvErr } = await client
                             .from(tName)
                             .update({ "Количество": newTotal })
                             .eq('ID Детайл', exactDet)
-                            .eq('Операция', exactOp);
+                            .eq('Операция', exactOp)
+                            .eq('Количество', currentStock)
+                            .select();
                         if (updInvErr) throw updInvErr;
+                        if (!updatedInvRows || updatedInvRows.length === 0) {
+                            throw new Error('Наличността беше променена междувременно от друг потребител или терминал. Моля, опреснете и опитайте отново.');
+                        }
+                        didUpdateExisting = true;
                     } else {
                         let payload = { "ID Детайл": exactDet, "Операция": exactOp, "Количество": newTotal };
                         let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
                         if (upsertErr) throw upsertErr;
+                        insertedNewInv = true;
                     }
-
-                    let auditNewData = { "ID Детайл": exactDet, "Операция": exactOp, "Разлика": diff, "Ново Количество": newTotal };
-
-                    await insertAdminAuditLog({ table_name: tName, action_type: 'UPDATE', old_data: { "Количество": oldQty }, new_data: auditNewData });
 
                     let otchetiPayload = {
                         "ID План": null,
@@ -3393,7 +3416,23 @@ async function saveForm(e) {
                         "Дата": new Date().toISOString()
                     };
                     const { error: otchEditErr } = await client.from('otcheti').insert([otchetiPayload]);
-                    if (otchEditErr) throw otchEditErr;
+                    if (otchEditErr) {
+                        if (didUpdateExisting) {
+                            await client.from(tName)
+                                .update({ "Количество": currentStock })
+                                .eq('ID Детайл', exactDet)
+                                .eq('Операция', exactOp);
+                        } else if (insertedNewInv) {
+                            await client.from(tName)
+                                .delete()
+                                .eq('ID Детайл', exactDet)
+                                .eq('Операция', exactOp);
+                        }
+                        throw otchEditErr;
+                    }
+
+                    let auditNewData = { "ID Детайл": exactDet, "Операция": exactOp, "Разлика": diff, "Ново Количество": newTotal };
+                    await insertAdminAuditLog({ table_name: tName, action_type: 'UPDATE', old_data: { "Количество": oldQty }, new_data: auditNewData });
                 }
 
 
@@ -3583,7 +3622,10 @@ async function saveForm(e) {
                         .eq('ID План', shipPlanIdVal)
                         .ilike('Операция', '%Опаковане%')
                         .eq('Статус', 'Отчетено');
-                    if (updPackErr) console.warn('Грешка при актуализиране на Опаковане при експедиция:', updPackErr);
+                    if (updPackErr) {
+                        console.warn('Грешка при актуализиране на Опаковане при експедиция:', updPackErr);
+                        Swal.fire('⚠️ Частична грешка', 'Планът е експедиран, но кашоните от „Опаковане“ не бяха маркирани като „Изпратено“: ' + updPackErr.message, 'warning');
+                    }
                 }
             }
         }
@@ -3605,11 +3647,19 @@ async function saveForm(e) {
             const matchedKey = matchedRow['ID Детайл'];
             const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
             const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
-            const { error: updSkErr } = await client.from('sklad').update({
+            let updSkQuery = client.from('sklad').update({
                 'Доставено': currentDostaveno + qty,
                 'Остатък': currentOstatuk + qty
             }).eq('ID Детайл', matchedKey);
+            if (matchedRow['Доставено'] === null || matchedRow['Доставено'] === undefined) updSkQuery = updSkQuery.is('Доставено', null);
+            else updSkQuery = updSkQuery.eq('Доставено', matchedRow['Доставено']);
+            if (matchedRow['Остатък'] === null || matchedRow['Остатък'] === undefined) updSkQuery = updSkQuery.is('Остатък', null);
+            else updSkQuery = updSkQuery.eq('Остатък', matchedRow['Остатък']);
+            const { data: updSkRows, error: updSkErr } = await updSkQuery.select();
             if (updSkErr) throw updSkErr;
+            if (!updSkRows || updSkRows.length === 0) {
+                throw new Error(`Наличността на "${itemCode}" беше променена едновременно от друг потребител. Моля, опреснете и опитайте отново.`);
+            }
         };
 
         if (isEditMode) {
@@ -3764,16 +3814,18 @@ async function deleteItem(index) {
                 const oldQty = parseFloat(row['Общо']) || 0;
 
                 const escDelIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
-                const { error } = await client
+                const { data: deletedRows, error } = await client
                     .from(tName)
                     .delete()
                     .ilike('ID Детайл', escDelIlike(cleanDet))
-                    .ilike('Операция', escDelIlike(opName));
+                    .ilike('Операция', escDelIlike(opName))
+                    .eq('Количество', oldQty)
+                    .select();
 
                 if (error) throw error;
-
-                const auditNewData = { "ID Детайл": rawDet || cleanDet, "Операция": rawOp || opName, "Разлика": -oldQty, "Ново Количество": 0 };
-                await insertAdminAuditLog({ table_name: tName, action_type: 'DELETE', old_data: { "Количество": oldQty, "Операция": rawOp || opName }, new_data: auditNewData });
+                if (!deletedRows || deletedRows.length === 0) {
+                    throw new Error('Наличността беше променена или изтрита междувременно. Моля, опреснете таблицата и опитайте отново.');
+                }
 
                 if (oldQty !== 0) {
                     const { error: otchErr } = await client.from('otcheti').insert([{
@@ -3785,8 +3837,18 @@ async function deleteItem(index) {
                         "Оператор": `СИСТЕМА (Корекция наличност - Нулиране) — ${getAdminDisplayName()}`,
                         "Дата": new Date().toISOString()
                     }]);
-                    if (otchErr) throw otchErr;
+                    if (otchErr) {
+                        await client.from(tName).insert(deletedRows.map(r => {
+                            const copy = { ...r };
+                            delete copy.id;
+                            return copy;
+                        }));
+                        throw otchErr;
+                    }
                 }
+
+                const auditNewData = { "ID Детайл": rawDet || cleanDet, "Операция": rawOp || opName, "Разлика": -oldQty, "Ново Количество": 0 };
+                await insertAdminAuditLog({ table_name: tName, action_type: 'DELETE', old_data: { "Количество": oldQty, "Операция": rawOp || opName }, new_data: auditNewData });
 
                 if (window.invalidateAdminCache) window.invalidateAdminCache();
                 Swal.fire({ icon: 'success', title: 'Изтрито!', timer: 1000, showConfirmButton: false });
@@ -4020,6 +4082,9 @@ window.massLogisticsAction = async function (month, year) {
             }
 
             const nomRes = await window.fetchAllAdminRows('Номенклатура', '*');
+            if (routeRes.error) throw routeRes.error;
+            if (otchetiRes.error) throw otchetiRes.error;
+            if (invRes.error) throw invRes.error;
             const nomMap = {};
             if (!nomRes.error && nomRes.data) {
                 nomRes.data.forEach(n => {
@@ -4061,7 +4126,10 @@ window.massLogisticsAction = async function (month, year) {
                     .in('ID План', planIds)
                     .ilike('Операция', '%Опаковане%')
                     .eq('Статус', 'Отчетено');
-                if (updPackErr) console.error("Грешка при изпращане на кашоните:", updPackErr);
+                if (updPackErr) {
+                    console.error("Грешка при изпращане на кашоните:", updPackErr);
+                    Swal.fire('⚠️ Частична грешка', 'Плановете са експедирани, но кашоните от „Опаковане“ не бяха маркирани като „Изпратено“: ' + updPackErr.message, 'warning');
+                }
             }
             shippedCount = claimedPlans.length;
         }
@@ -4500,17 +4568,17 @@ async function fetchAuditLogs() {
         if (searchTerm) {
             let isTraceabilityMode = (tableFilter === 'all' || tableFilter === 'inventory');
 
-            let auditFilter = null;
+            let auditQ = client.from('audit_logs').select('*').order('changed_at', { ascending: false }).limit(500);
             if (tableFilter !== 'all') {
                 if (tableFilter === 'inventory') {
-                    auditFilter = q => q.in('table_name', ['inventory', 'inventory_gp', 'inventory_wip']);
+                    auditQ = auditQ.in('table_name', ['inventory', 'inventory_gp', 'inventory_wip']);
                 } else {
-                    auditFilter = q => q.eq('table_name', tableFilter);
+                    auditQ = auditQ.eq('table_name', tableFilter);
                 }
             }
 
             let [auditRes, otchetiRes, recentOtchetiRes] = await Promise.all([
-                window.fetchAllAdminRows('audit_logs', '*', auditFilter, { column: 'changed_at', ascending: false }),
+                auditQ,
                 isTraceabilityMode ? client.from('otcheti').select('*').ilike('ID Детайл', `%${String(searchTerm).replace(/[\\%_]/g, '\\$&')}%`).order('Дата', { ascending: false }).limit(300) : Promise.resolve({ data: [], error: null }),
                 isTraceabilityMode ? client.from('otcheti').select('"ID Детайл", Дата').order('Дата', { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null })
             ]);

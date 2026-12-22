@@ -913,10 +913,8 @@ window.lockDossierSalaryDocs = function () {
     isDossierSalaryDocsUnlocked = false;
     if (Array.isArray(currentWorkerDocs)) {
         currentWorkerDocs.forEach(f => {
-            if (parseWorkerDocName(f.name).categoryKey === 'salary') {
-                f.signedUrl = '';
-                f.downloadUrl = '';
-            }
+            f.signedUrl = '';
+            f.downloadUrl = '';
         });
     }
     if (currentDocFilter === 'salary') {
@@ -927,25 +925,17 @@ window.lockDossierSalaryDocs = function () {
 
 async function signWorkerDocEntries(docs) {
     if (!currentFolderEmail || !Array.isArray(docs) || docs.length === 0) return;
-    const paths = docs.map(f => `${currentFolderEmail}/${f.name}`);
-    const { data: signedBatch, error: signErr } = await dosietaClient.storage
-        .from('dosieta')
-        .createSignedUrls(paths, 1800);
-    if (signErr) throw signErr;
-    const urlMap = {};
-    (signedBatch || []).forEach(entry => {
-        if (entry && entry.path && entry.signedUrl) {
-            urlMap[entry.path] = entry.signedUrl;
-        }
-    });
-    docs.forEach(f => {
-        const sUrl = urlMap[`${currentFolderEmail}/${f.name}`] || '';
+    await Promise.all(docs.map(async (f) => {
+        const path = `${currentFolderEmail}/${f.name}`;
         const parsed = parseWorkerDocName(f.name);
-        f.signedUrl = sUrl;
-        f.downloadUrl = sUrl
-            ? `${sUrl}${sUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(parsed.cleanName)}`
-            : '';
-    });
+        const [viewRes, downRes] = await Promise.all([
+            dosietaClient.storage.from('dosieta').createSignedUrl(path, 300),
+            dosietaClient.storage.from('dosieta').createSignedUrl(path, 300, { download: parsed.cleanName })
+        ]);
+        if (viewRes.error) throw viewRes.error;
+        f.signedUrl = viewRes.data?.signedUrl || '';
+        f.downloadUrl = downRes.data?.signedUrl || f.signedUrl;
+    }));
 }
 
 async function ensureSalaryDocSignedUrls() {
@@ -1004,6 +994,33 @@ async function loadWorkerDocs() {
         `;
     }
 }
+
+window.openFreshAdminDoc = async function (btnEl, isDownload) {
+    const rawName = decodeURIComponent(btnEl?.dataset?.rawName || '');
+    if (!rawName || !currentFolderEmail) return false;
+    const parsed = parseWorkerDocName(rawName);
+    if (parsed.categoryKey === 'salary' && !isDossierSalaryDocsUnlocked) {
+        if (typeof Swal !== 'undefined') Swal.fire('🔒 Заключено', 'Фишовете за заплата са заключени. Въведете финансовата парола.', 'warning');
+        return false;
+    }
+    const origHtml = btnEl.innerHTML;
+    btnEl.style.pointerEvents = 'none';
+    btnEl.innerHTML = '⏳...';
+    try {
+        const path = `${currentFolderEmail}/${rawName}`;
+        const opts = isDownload ? { download: parsed.cleanName } : undefined;
+        const { data, error } = await dosietaClient.storage.from('dosieta').createSignedUrl(path, 300, opts);
+        if (error || !data?.signedUrl) throw (error || new Error('Неуспешно генериране на временен линк.'));
+        window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+        console.error('openFreshAdminDoc error:', err);
+        if (typeof Swal !== 'undefined') Swal.fire('Грешка', 'Неуспешно отваряне на файла: ' + (err.message || err), 'error');
+    } finally {
+        btnEl.style.pointerEvents = '';
+        btnEl.innerHTML = origHtml;
+    }
+    return false;
+};
 
 function renderWorkerDocsList() {
     const listDiv = document.getElementById('workerDocsList');
@@ -1076,7 +1093,7 @@ function renderWorkerDocsList() {
                             <span class="worker-doc-badge" style="background:${cat.badgeBg}; color:${cat.badgeColor}; border:1px solid ${cat.badgeBorder};">
                                 ${cat.icon} ${cat.label}
                             </span>
-                            <a href="${personnelEsc(viewUrl)}" target="_blank" rel="noopener noreferrer" class="worker-doc-name" title="Отвори ${safeCleanName}">
+                            <a href="#" data-raw-name="${personnelEsc(encodeURIComponent(file.name))}" onclick="return openFreshAdminDoc(this, false)" class="worker-doc-name" title="Отвори ${safeCleanName}">
                                 ${safeCleanName}
                             </a>
                         </div>
@@ -1087,12 +1104,12 @@ function renderWorkerDocsList() {
                     </div>
                 </div>
                 <div class="worker-doc-actions">
-                    <a href="${personnelEsc(viewUrl)}" target="_blank" rel="noopener noreferrer" class="doc-btn doc-btn-view" title="Преглед на документа">
+                    <button type="button" data-raw-name="${personnelEsc(encodeURIComponent(file.name))}" onclick="openFreshAdminDoc(this, false)" class="doc-btn doc-btn-view" title="Преглед на документа" style="border:none; cursor:pointer;">
                         👁️ Отвори
-                    </a>
-                    <a href="${personnelEsc(downloadUrl)}" download="${safeCleanName}" class="doc-btn doc-btn-download" title="Свали файла">
+                    </button>
+                    <button type="button" data-raw-name="${personnelEsc(encodeURIComponent(file.name))}" onclick="openFreshAdminDoc(this, true)" class="doc-btn doc-btn-download" title="Свали файла" style="border:none; cursor:pointer;">
                         ⬇️ Свали
-                    </a>
+                    </button>
                     <button type="button" class="doc-btn doc-btn-del" data-raw-name="${personnelEsc(encodeURIComponent(file.name))}" data-clean-name="${personnelEsc(encodeURIComponent(parsed.cleanName))}" onclick="deleteWorkerDoc(this.dataset.rawName, this.dataset.cleanName)" title="Изтрий документа">
                         🗑️
                     </button>
