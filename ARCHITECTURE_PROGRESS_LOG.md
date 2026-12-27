@@ -26,9 +26,9 @@
 - [x] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
 - [x] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
 - [x] Изпълни `setup_auth_boundary_v5.sql` в *Supabase Dashboard → SQL Editor*
-- [ ] Деплойни Edge Functions: `supabase functions deploy dossier-files` и `supabase functions deploy send-push`
-- [ ] Смени паролата на базата данни в Supabase Dashboard и я обнови в `.env`
-- [ ] Прецени дали да изтриеш непроследения `restore_sklad.sql` (не е качван в GitHub)
+- [x] Деплойни Edge Functions: `dossier-files` и `send-push`
+- [x] Смени паролата на базата данни в Supabase Dashboard и я обнови в `.env`
+- [x] Изтрит непроследеният `restore_sklad.sql`
 
 ---
 
