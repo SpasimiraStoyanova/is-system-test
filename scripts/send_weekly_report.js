@@ -57,15 +57,17 @@ async function fetchSupabase(table, query = '') {
 
     while (true) {
         const url = query ? `${SUPABASE_URL}/rest/v1/${table}?${query}` : `${SUPABASE_URL}/rest/v1/${table}`;
-        const res = await fetch(url, {
-            headers: {
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`,
-                'Content-Type': 'application/json',
-                'Range-Unit': 'items',
-                'Range': `${start}-${start + pageSize - 1}`
-            }
-        });
+        const reqHeaders = {
+            'apikey': SUPABASE_KEY,
+            'Content-Type': 'application/json',
+            'Range-Unit': 'items',
+            'Range': `${start}-${start + pageSize - 1}`
+        };
+        // Новите sb_secret_ / sb_publishable_ ключове не са JWT и НЕ трябва да се пращат като Authorization: Bearer
+        if (!/^sb_(secret|publishable)_/i.test(SUPABASE_KEY)) {
+            reqHeaders['Authorization'] = `Bearer ${SUPABASE_KEY}`;
+        }
+        const res = await fetch(url, { headers: reqHeaders });
         if (res.status === 416) break;
         if (!res.ok) {
             throw new Error(`Failed to fetch ${table}: ${res.status} ${res.statusText}`);
