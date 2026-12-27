@@ -3263,12 +3263,12 @@ async function saveForm(e) {
                     });
                     if (addRpcErr) {
                         const em = String(addRpcErr.message || '');
-                        if (addRpcErr.code === 'PGRST202' || addRpcErr.code === '42883' || em.includes('add_inventory_atomic')) {
+                        if (addRpcErr.code === 'PGRST202' || addRpcErr.code === '42883') {
                             Swal.close();
-                            throw new Error('Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase.');
+                            throw new Error(`Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase. (${addRpcErr.code}: ${em})`);
                         }
                         Swal.close();
-                        throw addRpcErr;
+                        throw new Error(`${em || 'Грешка при add_inventory_atomic'}${addRpcErr.code ? ' [' + addRpcErr.code + ']' : ''}`);
                     }
                     if (!addRpcRes || addRpcRes.ok !== true) {
                         Swal.close();
@@ -3601,10 +3601,10 @@ async function saveForm(e) {
                 });
                 if (rpcErr) {
                     const em = String(rpcErr.message || '');
-                    if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('accept_material_order_atomic')) {
-                        throw new Error('Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase.');
+                    if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883') {
+                        throw new Error(`Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase. (${rpcErr.code}: ${em})`);
                     }
-                    throw rpcErr;
+                    throw new Error(`${em || 'Грешка при accept_material_order_atomic'}${rpcErr.code ? ' [' + rpcErr.code + ']' : ''}`);
                 }
                 if (!rpcRes || rpcRes.ok !== true) {
                     throw new Error((rpcRes && rpcRes.error) || 'Неуспешно приемане на поръчката.');

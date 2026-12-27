@@ -398,10 +398,10 @@ window.receiveMaterialOrder = async function(orderId) {
             });
             if (rpcErr) {
                 const em = String(rpcErr.message || '');
-                if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('accept_material_order_atomic')) {
-                    throw new Error('Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase.');
+                if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883') {
+                    throw new Error(`Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase. (${rpcErr.code}: ${em})`);
                 }
-                throw rpcErr;
+                throw new Error(`${em || 'Грешка при accept_material_order_atomic'}${rpcErr.code ? ' [' + rpcErr.code + ']' : ''}`);
             }
             if (!rpcRes || rpcRes.ok !== true) {
                 throw new Error((rpcRes && rpcRes.error) || 'Неуспешно приемане на поръчката.');
