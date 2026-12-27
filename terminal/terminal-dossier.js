@@ -913,11 +913,23 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     });
     const reportedDates = new Set();
     const myScrapFaults = [];
+    const autoWrongReports = [];
     const scrapFaultMap = draftDetails.scrapFaultMap || {};
+    const excusedDeficitWrongIds = new Set((Array.isArray(draftDetails.excusedDeficitWrongIds) ? draftDetails.excusedDeficitWrongIds : []).map(String));
 
     myOtcheti.forEach(o => {
         const iso = toDossierLocalIso(o['Дата']);
         if (iso) reportedDates.add(iso);
+        if (String(o['ID План'] || '').trim().toUpperCase() === 'ДООТЧИТАНЕ_ДЕФИЦИТ') {
+            autoWrongReports.push({
+                id: o.id,
+                dateStr: iso ? iso.split('-').reverse().join('.') : '',
+                part: o['ID Детайл'] || '',
+                op: o['Операция'] || '',
+                qty: parseFloat(o['Количество']) || 0,
+                isExcused: excusedDeficitWrongIds.has(String(o.id))
+            });
+        }
         if (String(o['Статус'] || '').trim() === 'Брак' && scrapFaultMap[String(o.id)] && scrapFaultMap[String(o.id)].isOperatorFault) {
             myScrapFaults.push({ dateStr: iso, part: o['ID Детайл'] || '', qty: o['Количество'] || 0 });
         }
@@ -937,6 +949,8 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     });
 
     const wrongReports = Array.isArray(draftDetails.wrongReports) ? draftDetails.wrongReports : [];
+    const unexcusedAutoWrongCount = autoWrongReports.filter(w => !w.isExcused).length;
+    const totalWrongReportsCount = wrongReports.length + unexcusedAutoWrongCount;
     const manualScraps = Array.isArray(draftDetails.manualScrapEvents) ? draftDetails.manualScrapEvents : [];
     const adminViolations = Array.isArray(draftDetails.adminViolations) ? draftDetails.adminViolations : [];
 
@@ -973,7 +987,7 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
         locRuleThreshold,
         locRulePenalty,
         missingReports: unexcusedMissingCount,
-        wrongReports: wrongReports.length,
+        wrongReports: totalWrongReportsCount,
         scrapFaults: totalScrapFaultCount,
         adminViolations: adminViolations.length + audit3sViolations.length
     });
@@ -1134,7 +1148,7 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
                     return `<div>• Извън обекта / Без GPS: ${locItems.join(', ')}</div>`;
                 })()}
                 ${missingReports.length > 0 ? `<div>• Дни без отчет: ${missingReports.map(m => `${m.dateStr}${m.isExcused ? ' [опр.]' : ''}`).join(', ')}</div>` : '<div>• Пропуснати дневни отчети: 0</div>'}
-                ${wrongReports.length > 0 ? `<div>• Грешни отчети: ${wrongReports.length} бр. (-${wrongDed} т.)</div>` : ''}
+                ${(wrongReports.length > 0 || autoWrongReports.length > 0) ? `<div>• Грешни отчети / доотчитания: ${totalWrongReportsCount} бр. активни${autoWrongReports.length > 0 ? ` (${autoWrongReports.map(w => `${dossierEsc(w.dateStr)} ${dossierEsc(w.part)}${w.isExcused ? ' [опр.]' : ''}`).join(', ')})` : ''} (-${wrongDed} т.)</div>` : ''}
                 ${totalScrapFaultCount > 0 ? `<div>• Брак по вина на оператора: ${totalScrapFaultCount} бр. (-${scrapDed} т.)</div>` : ''}
                 ${totalAdminViolationCount > 0 ? `<div>• Адм. / 3S нарушения: ${totalAdminViolationCount} бр. (-${adminDed} т.)</div>` : ''}
             </div>

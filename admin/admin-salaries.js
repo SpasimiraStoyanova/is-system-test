@@ -469,7 +469,11 @@ function recomputeWorkerFormula(calc, customMonthMeta = null) {
     const missingBeyondTol = missingRule.is_active ? Math.max(0, calc.unexcusedMissingCount - missingRule.threshold) : 0;
     calc.missingPointsDeducted = missingBeyondTol * missingRule.penalty;
 
-    calc.wrongReportCount = (calc.wrongReports || []).length;
+    const unexcusedAutoWrong = (calc.autoWrongReports || []).filter(w => !w.isExcused);
+    calc.manualWrongReportCount = (calc.wrongReports || []).length;
+    calc.autoWrongReportCount = (calc.autoWrongReports || []).length;
+    calc.unexcusedAutoWrongCount = unexcusedAutoWrong.length;
+    calc.wrongReportCount = calc.manualWrongReportCount + calc.unexcusedAutoWrongCount;
     calc.wrongReportPointsDeducted = wrongRule.is_active ? (calc.wrongReportCount * wrongRule.penalty) : 0;
 
     // Брак: само маркираните като "по вина на оператора" + ръчни актове ОТК
@@ -603,7 +607,7 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx, monthMetaOverride
         fetchAllSalaryRows('chekiraniya', '*', q => q.gte('Време', qFrom).lte('Време', qTo), { column: 'Време', ascending: true }),
         fetchAllSalaryRows('audit_3s_logs', '*', q => q.or(`and(created_at.gte.${qFrom},created_at.lte.${auditCreatedTo}),and(audit_date.gte.${monthStartIso},audit_date.lte.${monthEndIso})`), { column: 'created_at', ascending: false }),
         fetchAllSalaryRows('audit_3s_workers', '*', q => q.eq('is_active', true)),
-        fetchAllSalaryRows('otcheti', 'id, "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"', q => q.gte('Дата', qFrom).lte('Дата', qTo), { column: 'Дата', ascending: true }),
+        fetchAllSalaryRows('otcheti', 'id, "ID План", "ID Детайл", "Операция", "Количество", "Оператор", "Статус", "Дата", "Време Старт"', q => q.gte('Дата', qFrom).lte('Дата', qTo), { column: 'Дата', ascending: true }),
         fetchAllSalaryRows('salary_monthly_logs', '*', q => q.eq('month', monthName).eq('year', year))
     ]);
 
@@ -852,9 +856,25 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx, monthMetaOverride
 
         const reportedDatesSet = new Set();
         const otchetiScraps = [];
+        const autoWrongReports = [];
+        const excusedDeficitWrongIds = new Set((Array.isArray(savedDetails.excusedDeficitWrongIds) ? savedDetails.excusedDeficitWrongIds : []).map(String));
         workerOtcheti.forEach(o => {
             const iso = toLocalIsoDate(o['Дата']);
             if (iso) reportedDatesSet.add(iso);
+            const planIdUpper = String(o['ID План'] || '').trim().toUpperCase();
+            if (planIdUpper === 'ДООТЧИТАНЕ_ДЕФИЦИТ') {
+                const isExc = excusedDeficitWrongIds.has(String(o.id));
+                autoWrongReports.push({
+                    id: o.id,
+                    isoDate: iso,
+                    dateStr: formatBgDateFromIso(iso),
+                    partCode: o['ID Детайл'] || '',
+                    opName: o['Операция'] || '',
+                    qty: parseFloat(o['Количество']) || 0,
+                    isExcused: isExc,
+                    excuseNote: isExc ? 'Оправдано' : ''
+                });
+            }
             if (String(o['Статус'] || '').trim() === 'Брак') {
                 otchetiScraps.push({
                     id: o.id,
@@ -996,6 +1016,7 @@ async function fetchAndBuildSalaryCalculations(year, monthIdx, monthMetaOverride
             lates: lates,
             locationViolations: locationViolations,
             missingReports: missingReports,
+            autoWrongReports: autoWrongReports,
             wrongReports: Array.isArray(savedDetails.wrongReports) ? savedDetails.wrongReports : [],
             otchetiScraps: otchetiScraps,
             manualScrapEvents: Array.isArray(savedDetails.manualScrapEvents) ? savedDetails.manualScrapEvents : [],
@@ -1243,6 +1264,7 @@ function renderSalariesLayout() {
                                             ${calc.lateCount > 0 ? ` • ⏱️${calc.unexcusedLateCount}` : ''}
                                             ${calc.locationViolationCount > 0 ? ` • 📍${calc.unexcusedLocationCount}` : ''}
                                             ${calc.missingReportCount > 0 ? ` • 📝${calc.unexcusedMissingCount}` : ''}
+                                            ${calc.wrongReportCount > 0 ? ` • <span title="Грешни отчети / доотчитания: ${calc.unexcusedAutoWrongCount} авто + ${calc.manualWrongReportCount} ръчни" style="color:#b91c1c; font-weight:800;">❗${calc.wrongReportCount}</span>` : ''}
                                             ${hasUncheckedScrap ? ` • <span title="Има ${calc.otchetiScraps.length} техн. брак — отворете за отметка" style="color:#d97706;">🗑️${calc.otchetiScraps.length}?</span>` : ''}
                                         </div>
                                     </td>
@@ -1467,6 +1489,15 @@ window.showDisciplineModal = function (idx) {
 
     const adminPenaltyVal = adminRule.is_active ? adminRule.penalty : 0;
     const wrongPenaltyVal = wrongRule.is_active ? wrongRule.penalty : 0;
+    const autoWrongRows = (calc.autoWrongReports || []).map((w, i) => `
+        <tr style="border-bottom:1px solid #f1f5f9; background:${w.isExcused ? '#f0fdf4' : '#fef2f2'};">
+            <td style="padding:6px 8px;"><b>${salEsc(w.dateStr || '')}</b> • ${salEsc(w.partCode)} (${salEsc(w.opName)}, +${w.qty} бр. доотчетени)</td>
+            <td style="padding:6px 8px;">${w.isExcused ? '🕊️ Оправдано (0 т.)' : (!wrongRule.is_active ? '⚪ Правило неактивно (0 т.)' : `🔴 Грешен отчет (-${wrongPenaltyVal} т.)`)}</td>
+            <td style="padding:6px 8px; text-align:right;">
+                ${isViewer ? '' : `<button type="button" onclick="toggleDiscAutoWrongExcused(${idx}, ${i})" style="padding:3px 8px; border:none; border-radius:5px; font-weight:700; cursor:pointer; background:${w.isExcused ? '#64748b' : '#16a34a'}; color:#fff;">${w.isExcused ? 'Отмени' : 'Оправдай'}</button>`}
+            </td>
+        </tr>
+    `).join('');
     const audit3sViolationRows = (calc.audit3sViolations || []).map((v, i) => `
         <tr style="border-bottom:1px solid #f1f5f9; background:${v.isExcused ? '#f0fdf4' : '#fef2f2'};">
             <td style="padding:6px 8px;"><b>${salEsc(v.dateStr || '')}</b> • 🚫 ${salEsc(v.note || '')}</td>
@@ -1552,6 +1583,11 @@ window.showDisciplineModal = function (idx) {
                     <tbody>${missingRows || '<tr><td style="padding:8px; color:#15803d;">Няма пропуснати отчети</td></tr>'}</tbody>
                 </table>
 
+                <div style="font-weight:800; color:#334155; margin:8px 0 4px;">❗ Автоматично засечени доотчитания / грешни отчети (${(calc.autoWrongReports || []).length}):</div>
+                <table style="width:100%; border-collapse:collapse; margin-bottom:10px; border:1px solid #e2e8f0;">
+                    <tbody>${autoWrongRows || '<tr><td style="padding:8px; color:#15803d;">Няма автоматично засечени доотчитания</td></tr>'}</tbody>
+                </table>
+
                 <div style="font-weight:800; color:#334155; margin:8px 0 4px;">🗑️ Отчетен Брак през терминала (сложете отметка само ако е по вина на оператора):</div>
                 <table style="width:100%; border-collapse:collapse; margin-bottom:10px; border:1px solid #e2e8f0;">
                     <tbody>${scrapOtchetRows || '<tr><td style="padding:8px; color:#64748b;">Няма отчетен брак в терминалите</td></tr>'}</tbody>
@@ -1589,6 +1625,16 @@ window.toggleDiscLocationExcused = async function (workerIdx, locIdx) {
     if (!v) return;
     v.isExcused = !v.isExcused;
     v.excuseNote = v.isExcused ? 'Оправдано' : '';
+    recomputeWorkerCalculations(workerIdx);
+    showDisciplineModal(workerIdx);
+};
+
+window.toggleDiscAutoWrongExcused = async function (workerIdx, wrongIdx) {
+    if (!(await ensureSalaryWriteAccess())) return;
+    const w = salaryCalculations[workerIdx]?.autoWrongReports?.[wrongIdx];
+    if (!w) return;
+    w.isExcused = !w.isExcused;
+    w.excuseNote = w.isExcused ? 'Оправдано' : '';
     recomputeWorkerCalculations(workerIdx);
     showDisciplineModal(workerIdx);
 };
@@ -2450,6 +2496,9 @@ window.saveMonthlySalariesToDb = async function (targetStatus = 'Чернова'
                     locationViolations: c.locationViolations || [],
                     missingReports: c.missingReports || [],
                     wrongReports: c.wrongReports || [],
+                    excusedDeficitWrongIds: (c.autoWrongReports || []).filter(w => w.isExcused).map(w => w.id),
+                    autoWrongReportCount: c.autoWrongReportCount || 0,
+                    unexcusedAutoWrongCount: c.unexcusedAutoWrongCount || 0,
                     scrapFaultMap: scrapFaultMap,
                     manualScrapEvents: c.manualScrapEvents || [],
                     adminViolations: c.adminViolations || [],
