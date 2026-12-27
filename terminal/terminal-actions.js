@@ -1612,7 +1612,7 @@ async function reportScrap(taskId, btn) {
         : null;
     const isResolverItem = taskNameRaw.includes('#')
         || Boolean(nomMatch && String(nomMatch['Тип'] || '').toLowerCase().includes('резолвер'));
-    const isAssemblyOp = /зарежд|хонинг|сглоб|измерв|залеп|залив|печен|баланс|тест|окачеств|маркир/.test(taskOpLower);
+    const isAssemblyOp = /зарежд|хонинг|сглоб|измерв/.test(taskOpLower);
 
     if (isResolverItem || isAssemblyOp) {
         const candidateParentNorms = new Set([taskNameNorm]);
@@ -1666,7 +1666,7 @@ async function reportScrap(taskId, btn) {
                 checkboxHtml += `<label style="display:flex; align-items:center; margin-bottom:8px; padding:12px; background:#f8fafc; border-radius:6px; border:1px solid #cbd5e1;"><input type="checkbox" class="scrap-child-cb" value="${safeName}" checked style="transform: scale(1.5); margin-right:15px;"><span style="font-weight:700; font-size: 1.1em; color: #1e293b;">${safeName}${multBadge}</span></label>`;
             });
             checkboxHtml += '</div>';
-            const { value: formValues, isConfirmed } = await Swal.fire({ title: 'Бракуване', html: `Ще бракувате <b>${val} бр.</b><br>` + checkboxHtml, icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ', preConfirm: () => { let scrapped = []; document.querySelectorAll('.scrap-child-cb:checked').forEach(cb => scrapped.push(cb.value)); return scrapped; } });
+            const { value: formValues, isConfirmed } = await Swal.fire({ title: 'Бракуване', html: `Ще бракувате <b>${val} бр. ${_escActionHtml(taskNameRaw)}</b><br>` + checkboxHtml, icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ', preConfirm: () => { let scrapped = []; document.querySelectorAll('.scrap-child-cb:checked').forEach(cb => scrapped.push(cb.value)); return scrapped; } });
             if (isConfirmed) {
                 await executeScrapLogic(taskData, val, children, formValues, isDiscrepancyAccepted, prevStock, missingQty, restoreScrapBtn);
             } else {
@@ -1679,7 +1679,7 @@ async function reportScrap(taskId, btn) {
     if (isDiscrepancyAccepted) {
         await executeScrapLogic(taskData, val, [], [], true, prevStock, missingQty, restoreScrapBtn);
     } else {
-        const result = await Swal.fire({ title: 'Сигурен ли си?', text: "⚠️ БРАКУВАШ " + val + " бр.", icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ' });
+        const result = await Swal.fire({ title: 'Сигурен ли си?', text: `⚠️ Ще бракувате ${val} бр. ${taskNameRaw}`, icon: 'warning', showCancelButton: true, confirmButtonColor: '#e74c3c', confirmButtonText: 'Да, бракувай!', cancelButtonText: 'Отказ' });
         if (result.isConfirmed) {
             await executeScrapLogic(taskData, val, [], [], false, prevStock, 0, restoreScrapBtn);
         } else {
