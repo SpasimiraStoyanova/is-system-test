@@ -26,7 +26,9 @@
 - [x] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
 - [x] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
 - [x] Изпълни `setup_auth_boundary_v5.sql` в *Supabase Dashboard → SQL Editor*
-- [ ] Изпълни `setup_bugfixes_v6.sql` в *Supabase Dashboard → SQL Editor* *(след v2–v5!)*
+- [x] Изпълни `setup_bugfixes_v6.sql` в *Supabase Dashboard → SQL Editor* *(след v2–v5!)*
+- [ ] Изпълни `setup_salary_auto_wrong_reports_v7.sql` в *Supabase Dashboard → SQL Editor* *(за `ID План` в терминалната дигитална карта)*
+- [ ] Изпълни `setup_whitespace_normalization_v8.sql` в *Supabase Dashboard → SQL Editor* *(нормализиране на множествени интервали в sklad/Номенклатура/bom и тригерите)*
 - [ ] Предеплойни Edge Function `send-push` *(обновен allowedHosts + ilike escaping)*
 - [ ] Добави `SUPABASE_SERVICE_ROLE_KEY` в GitHub Secrets *(за `.github/workflows/weekly_report.yml`)*
 - [x] Деплойни Edge Functions: `dossier-files` и `send-push`
