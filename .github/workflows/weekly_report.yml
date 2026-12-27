@@ -22,5 +22,6 @@ jobs:
       - name: Send Weekly Report via Resend
         env:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RECIPIENT_EMAIL: 'sstoyanova.amci@gmail.com'
         run: node scripts/send_weekly_report.js

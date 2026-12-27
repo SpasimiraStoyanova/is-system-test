@@ -91,9 +91,18 @@ function escapeTraceJsAttr(str) {
 async function fetchAllRows(buildQuery, pageSize = 1000) {
     let all = [];
     let start = 0;
+    let useIdOrder = true;
     while (true) {
-        const { data, error } = await buildQuery().range(start, start + pageSize - 1);
-        if (error) throw error;
+        let q = buildQuery();
+        if (useIdOrder) q = q.order('id', { ascending: true });
+        const { data, error } = await q.range(start, start + pageSize - 1);
+        if (error) {
+            if (useIdOrder && start === 0 && (error.code === '42703' || /column.*id.*does not exist/i.test(String(error.message || '')))) {
+                useIdOrder = false;
+                continue;
+            }
+            throw error;
+        }
         if (!data || data.length === 0) break;
         all.push(...data);
         if (data.length < pageSize) break;

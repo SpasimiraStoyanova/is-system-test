@@ -108,11 +108,21 @@ async function fetchAll(table, orderCol) {
     let allData = [];
     let from = 0;
     const step = 1000;
+    const skipDefaultId = (table === 'sklad' || table === 'sklad_bufferi');
+    const effOrder = orderCol || (table === 'sklad' ? 'ID Детайл' : (!skipDefaultId ? 'id' : null));
+    let useOrder = effOrder;
     while (true) {
-        let query = client.from(table).select('*').range(from, from + step - 1);
-        if (orderCol) query = query.order(orderCol, { ascending: true });
+        let query = client.from(table).select('*');
+        if (useOrder) query = query.order(useOrder, { ascending: true });
+        query = query.range(from, from + step - 1);
         let { data, error } = await query;
-        if (error) return { data: allData, error };
+        if (error) {
+            if (useOrder && !orderCol && from === 0 && (error.code === '42703' || /column.*id.*does not exist/i.test(String(error.message || '')))) {
+                useOrder = null;
+                continue;
+            }
+            return { data: allData, error };
+        }
         if (!data || data.length === 0) break;
         allData = allData.concat(data);
         if (data.length < step) break;
@@ -441,7 +451,8 @@ function categorizeParts(mergedNodes, reportsData, explicitPlanItems, connection
                 tsStr += 'Z';
             }
         }
-        r._ts = tsStr ? new Date(tsStr).getTime() : 0;
+        const parsedTs = tsStr ? new Date(tsStr).getTime() : 0;
+        r._ts = Number.isFinite(parsedTs) ? parsedTs : 0;
         return r;
     }).sort((a, b) => (a._ts - b._ts) || ((a.id || 0) - (b.id || 0)));
 

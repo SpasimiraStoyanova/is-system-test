@@ -437,7 +437,9 @@ function recomputeWorkerFormula(calc, customMonthMeta = null) {
         ? Math.max(0, parseFloat(calc.manualWorkedDays) || 0)
         : (calc.autoWorkedDays || 0);
     calc.effectiveWorkedDays = workedDays;
-    calc.attendanceCoeff = Math.min(1.0, Math.round((workedDays / effectiveBaseDays) * 10000) / 10000);
+    calc.attendanceCoeff = (window.MesSalaryFormula && typeof window.MesSalaryFormula.calcAttendanceCoeff === 'function')
+        ? window.MesSalaryFormula.calcAttendanceCoeff(workedDays, effectiveBaseDays)
+        : Math.min(1.0, Math.round((workedDays / effectiveBaseDays) * 100) / 100);
 
     // 1. Компонент 3S (30% = до 72 точки: 60 инд. + 12 обща зона; без одит = 0 т.)
     const indPts = (calc.manual3sInd !== null && calc.manual3sInd !== undefined)
@@ -501,8 +503,12 @@ function recomputeWorkerFormula(calc, customMonthMeta = null) {
     calc.disciplinePct = calc.disciplinePoints; // 0..100%
 
     // 3. Компонент Оценка на ръководителя (10%)
-    const mgrPct = (calc.managerScorePct !== undefined && calc.managerScorePct !== null)
-        ? Math.min(100, Math.max(0, parseFloat(calc.managerScorePct)))
+    const rawMgrVal = (calc.managerScorePct !== undefined && calc.managerScorePct !== null)
+        ? String(calc.managerScorePct).trim()
+        : '';
+    const parsedMgrVal = rawMgrVal !== '' ? parseFloat(rawMgrVal.replace(',', '.')) : NaN;
+    const mgrPct = Number.isFinite(parsedMgrVal)
+        ? Math.min(100, Math.max(0, parsedMgrVal))
         : 100;
     calc.managerScorePct = Math.round(mgrPct * 100) / 100;
 

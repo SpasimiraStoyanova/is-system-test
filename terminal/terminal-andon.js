@@ -58,30 +58,45 @@ window.acknowledgeTerminalAndon = function(reqId) {
         const ackMachine = (typeof currentMachine !== 'undefined' && currentMachine) ? currentMachine : '';
         const ackTime = new Date().toISOString();
 
-        client.from('material_requests')
-            .select('notes')
-            .eq('id', reqId)
-            .single()
-            .then(({ data }) => {
+        (async () => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const { data, error: selErr } = await client.from('material_requests')
+                    .select('notes')
+                    .eq('id', reqId)
+                    .single();
+                if (selErr) {
+                    console.warn('acknowledgeTerminalAndon select error:', selErr);
+                    return;
+                }
+                const origNotes = data ? data.notes : null;
                 let notesObj = {};
-                if (data && data.notes) {
+                if (origNotes) {
                     try {
-                        notesObj = data.notes.startsWith('{') ? JSON.parse(data.notes) : { raw_notes: data.notes };
+                        notesObj = origNotes.startsWith('{') ? JSON.parse(origNotes) : { raw_notes: origNotes };
                     } catch(e) {
-                        notesObj = { raw_notes: data.notes };
+                        notesObj = { raw_notes: origNotes };
                     }
                 }
                 notesObj.ack_by = ackOperator;
                 notesObj.ack_at = ackTime;
                 if (ackMachine) notesObj.ack_machine = ackMachine;
-                return client.from('material_requests')
+
+                let updQ = client.from('material_requests')
                     .update({ notes: JSON.stringify(notesObj) })
-                    .eq('id', reqId);
-            })
-            .then(res => {
-                if (res && res.error) console.warn('acknowledgeTerminalAndon update error:', res.error);
-            })
-            .catch(err => console.warn('acknowledgeTerminalAndon error:', err));
+                    .eq('id', reqId)
+                    .eq('status', 'Чакаща');
+                updQ = (origNotes === null || origNotes === undefined)
+                    ? updQ.is('notes', null)
+                    : updQ.eq('notes', origNotes);
+                const { data: updated, error: updErr } = await updQ.select('id');
+                if (updErr) {
+                    console.warn('acknowledgeTerminalAndon update error:', updErr);
+                    return;
+                }
+                if (updated && updated.length > 0) return;
+                // Ако е имало конкурентна промяна, опитваме още веднъж със свежия notes
+            }
+        })().catch(err => console.warn('acknowledgeTerminalAndon error:', err));
     }
 };
 
@@ -578,9 +593,12 @@ async function checkTerminalAndonAlerts() {
         const reqMachine = alertItem.machine || 'работно място';
         const reqOp = alertItem.op_name || '';
 
-        const partAttr = escapeUnblockHtml(targetPart || '');
-        const opNumAttr = escapeUnblockHtml(targetOpNum || '');
-        const opNameAttr = escapeUnblockHtml(targetOpName || '');
+        const escAndonAttr = (typeof escapeUnblockHtml === 'function')
+            ? escapeUnblockHtml
+            : (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const partAttr = escAndonAttr(targetPart || '');
+        const opNumAttr = escAndonAttr(targetOpNum || '');
+        const opNameAttr = escAndonAttr(targetOpName || '');
         const jumpToTaskBtnHtml = targetPart ? `
                         <button type="button" class="andon-ack-btn" data-part="${partAttr}" data-op-num="${opNumAttr}" data-op-name="${opNameAttr}" onclick="openAndonTaskInTerminal(this.dataset.part, this.dataset.opNum, this.dataset.opName)" style="background: #2563eb; color: #ffffff; font-weight: 900; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);">
                             📌 Покажи в задачи
@@ -692,6 +710,9 @@ async function checkTerminalAndonAlerts() {
 }
 
 if (!window.andonPollInterval) {
-    window.andonPollInterval = setInterval(checkTerminalAndonAlerts, 15000);
+    window.andonPollInterval = setInterval(() => {
+        if (typeof isUserCheckedIn !== 'undefined' && !isUserCheckedIn) return;
+        checkTerminalAndonAlerts();
+    }, 15000);
 }
 

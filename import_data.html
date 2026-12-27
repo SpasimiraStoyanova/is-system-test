@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <title>Импорт на данни (Prod -> Test)</title>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="shared/supabase.js?v=1"></script>
     <style>
         body { font-family: sans-serif; padding: 20px; max-width: 780px; }
         label { display: block; font-weight: 700; margin-top: 12px; margin-bottom: 4px; }
@@ -28,9 +29,7 @@
     <div id="log"></div>
 
     <script>
-        const testUrl = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-        const testKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-        const client = window.supabase.createClient(testUrl, testKey, {
+        const client = window.MesSupabase.createClient({
             auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
         });
 
@@ -60,7 +59,7 @@
                 log(`\n--- Обработка на таблица: ${table} ---`);
                 log(`Извличане от реалната база...`);
 
-                const { data, error } = await prodClient.from(table).select('*').limit(100000);
+                const { data, error } = await window.MesSupabase.fetchAllRows(prodClient, table, '*');
                 if (error) {
                     log(`❌ Грешка при извличане от ${table}: ${error.message}`);
                     continue;
@@ -69,12 +68,20 @@
                 log(`Успешно извлечени ${data.length} реда.`);
 
                 if (data.length > 0) {
-                    log(`Започва импортиране в тестовата база...`);
-                    const { error: insErr } = await client.from(table).insert(data);
-                    if (insErr) {
-                        log(`❌ Грешка при импортиране в ${table}: ${insErr.message}`);
-                    } else {
-                        log(`✅ УСПЕШНО импортирана таблица: ${table}`);
+                    log(`Започва импортиране в тестовата база (на пакети по 500 реда)...`);
+                    const BATCH_SIZE = 500;
+                    let batchFailed = false;
+                    for (let i = 0; i < data.length; i += BATCH_SIZE) {
+                        const chunk = data.slice(i, i + BATCH_SIZE);
+                        const { error: insErr } = await client.from(table).insert(chunk);
+                        if (insErr) {
+                            log(`❌ Грешка при импортиране в ${table} (редове ${i + 1}-${i + chunk.length}): ${insErr.message}`);
+                            batchFailed = true;
+                            break;
+                        }
+                    }
+                    if (!batchFailed) {
+                        log(`✅ УСПЕШНО импортирана таблица: ${table} (${data.length} реда)`);
                     }
                 } else {
                     log(`Няма данни за импортиране в тази таблица.`);

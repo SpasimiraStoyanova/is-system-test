@@ -821,7 +821,6 @@ window.openMaterialDossier = async function (materialCode) {
             let consumedInParents = 0;
             let consumedGoodInParents = 0;
             let consumedScrapInParents = 0;
-            const parentConsumedList = [];
             whereUsed.forEach(w => {
                 const pUpper = w.code.toUpperCase();
                 const pRoutes = parentRoutesMap[pUpper] || [];
@@ -850,9 +849,6 @@ window.openMaterialDossier = async function (materialCode) {
                 consumedGoodInParents += usedGood;
                 consumedScrapInParents += usedScrap;
                 consumedInParents += usedForParent;
-                if (usedForParent > 0) {
-                    parentConsumedList.push({ parent: w.code, qty: usedForParent, scrapQty: usedScrap });
-                }
             });
 
             const invStockTotal = invRows.reduce((s, r) => s + (parseFloat(r['Количество']) || 0), 0);

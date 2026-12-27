@@ -215,78 +215,7 @@ window.openSilentLocationCheckModal = async function () {
         let pollTimer = null;
         let hasResolved = false;
 
-        Swal.fire({
-            title: `📡 Извличане на GPS за ${escapeHtml(targetName)}`,
-            allowOutsideClick: false,
-            showConfirmButton: false,
-            showCancelButton: true,
-            cancelButtonText: 'Спри изчакването',
-            html: `
-                <div style="font-size: 0.95em; color: #475569; padding: 10px 0; line-height: 1.5;">
-                    Свързване със сателитния приемник на устройството...<br>
-                    <div style="font-size: 1.6em; font-weight: 900; color: #7c3aed; margin: 12px 0;">
-                        ⏱️ <span id="locPingTimer">${timeLeft}</span> сек
-                    </div>
-                    <div style="font-size: 0.82em; color: #94a3b8; font-style: italic;">
-                        (Служителят не вижда нищо на своя телефон/таблет)
-                    </div>
-                </div>
-            `,
-            didOpen: () => {
-                const timerSpan = document.getElementById('locPingTimer');
-
-                let isCheckingDone = false;
-                const checkDone = async () => {
-                    if (hasResolved || isCheckingDone) return;
-                    isCheckingDone = true;
-                    try {
-                        const { data: chk } = await client
-                            .from('location_ping_requests')
-                            .select('*')
-                            .eq('id', pingRow.id)
-                            .single();
-
-                        if (chk && chk.status === 'SUCCESS') {
-                            finishPingSuccess(chk);
-                        }
-                    } finally {
-                        isCheckingDone = false;
-                    }
-                };
-
-                // Realtime абонамент
-                try {
-                    pingChannel = client.channel('loc-ping-' + pingRow.id)
-                        .on('postgres_changes', {
-                            event: 'UPDATE',
-                            schema: 'public',
-                            table: 'location_ping_requests',
-                            filter: `id=eq.${pingRow.id}`
-                        }, (payload) => {
-                            if (payload.new && payload.new.status === 'SUCCESS') {
-                                finishPingSuccess(payload.new);
-                            }
-                        })
-                        .subscribe();
-                } catch (e) { }
-
-                pollTimer = setInterval(async () => {
-                    if (hasResolved) return;
-                    timeLeft--;
-                    if (timerSpan) timerSpan.innerText = Math.max(0, timeLeft);
-                    await checkDone();
-                    if (timeLeft <= 0 && !hasResolved) {
-                        finishPingTimeout();
-                    }
-                }, 1000);
-            },
-            willClose: () => {
-                if (pollTimer) clearInterval(pollTimer);
-                if (pingChannel) client.removeChannel(pingChannel);
-            }
-        });
-
-        const finishPingSuccess = async (resultData) => {
+        async function finishPingSuccess(resultData) {
             if (hasResolved) return;
             hasResolved = true;
             if (pollTimer) clearInterval(pollTimer);
@@ -357,9 +286,9 @@ window.openSilentLocationCheckModal = async function () {
                 confirmButtonText: 'Разбрах',
                 confirmButtonColor: '#2563eb'
             });
-        };
+        }
 
-        const finishPingTimeout = () => {
+        function finishPingTimeout() {
             if (hasResolved) return;
             hasResolved = true;
             if (pollTimer) clearInterval(pollTimer);
@@ -383,7 +312,78 @@ window.openSilentLocationCheckModal = async function () {
                 confirmButtonText: 'Разбрах',
                 confirmButtonColor: '#7c3aed'
             });
-        };
+        }
+
+        Swal.fire({
+            title: `📡 Извличане на GPS за ${escapeHtml(targetName)}`,
+            allowOutsideClick: false,
+            showConfirmButton: false,
+            showCancelButton: true,
+            cancelButtonText: 'Спри изчакването',
+            html: `
+                <div style="font-size: 0.95em; color: #475569; padding: 10px 0; line-height: 1.5;">
+                    Свързване със сателитния приемник на устройството...<br>
+                    <div style="font-size: 1.6em; font-weight: 900; color: #7c3aed; margin: 12px 0;">
+                        ⏱️ <span id="locPingTimer">${timeLeft}</span> сек
+                    </div>
+                    <div style="font-size: 0.82em; color: #94a3b8; font-style: italic;">
+                        (Служителят не вижда нищо на своя телефон/таблет)
+                    </div>
+                </div>
+            `,
+            didOpen: () => {
+                const timerSpan = document.getElementById('locPingTimer');
+
+                let isCheckingDone = false;
+                const checkDone = async () => {
+                    if (hasResolved || isCheckingDone) return;
+                    isCheckingDone = true;
+                    try {
+                        const { data: chk } = await client
+                            .from('location_ping_requests')
+                            .select('*')
+                            .eq('id', pingRow.id)
+                            .single();
+
+                        if (chk && chk.status === 'SUCCESS') {
+                            finishPingSuccess(chk);
+                        }
+                    } finally {
+                        isCheckingDone = false;
+                    }
+                };
+
+                // Realtime абонамент
+                try {
+                    pingChannel = client.channel('loc-ping-' + pingRow.id)
+                        .on('postgres_changes', {
+                            event: 'UPDATE',
+                            schema: 'public',
+                            table: 'location_ping_requests',
+                            filter: `id=eq.${pingRow.id}`
+                        }, (payload) => {
+                            if (payload.new && payload.new.status === 'SUCCESS') {
+                                finishPingSuccess(payload.new);
+                            }
+                        })
+                        .subscribe();
+                } catch (e) { }
+
+                pollTimer = setInterval(async () => {
+                    if (hasResolved) return;
+                    timeLeft--;
+                    if (timerSpan) timerSpan.innerText = Math.max(0, timeLeft);
+                    await checkDone();
+                    if (timeLeft <= 0 && !hasResolved) {
+                        finishPingTimeout();
+                    }
+                }, 1000);
+            },
+            willClose: () => {
+                if (pollTimer) clearInterval(pollTimer);
+                if (pingChannel) client.removeChannel(pingChannel);
+            }
+        });
 
     } catch (err) {
         Swal.fire('Грешка', 'Неуспешна проверка: ' + err.message, 'error');

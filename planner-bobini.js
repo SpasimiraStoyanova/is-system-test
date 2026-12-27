@@ -94,14 +94,39 @@ function getLocalReportDateStr(dateVal) {
     return formatDateISO(d);
 }
 
+function isBobiniPlannerTargetOp(rawName, rawOp) {
+    const name = String(rawName || '').toLowerCase().trim();
+    const op = String(rawOp || '').toLowerCase().trim();
+    const isStator = name.includes('статор') && !name.includes('пак');
+    const isRotor = name.includes('ротор');
+    const isTransformer = name.includes('трансформатор');
+    const isToroid = name.includes('тороид');
+    if (isStator && op.includes('навиване')) return true;
+    if (isRotor && (op.includes('навиване') || op.includes('спояване'))) return true;
+    if ((isTransformer || isToroid) && (op.includes('навиване') || op.includes('спояване'))) return true;
+    if (op.includes('бобиньорки')) return true;
+    if (op.includes('ротор') && (op.includes('навиване') || op.includes('спояване'))) return true;
+    return false;
+}
+
 async function fetchAllRows(table, select = '*', extraFilter = null, maxRows = 100000) {
     let result = [];
     let start = 0;
+    let useIdOrder = (table !== 'sklad' && table !== 'sklad_bufferi');
     while (true) {
-        let query = client.from(table).select(select).range(start, start + 999);
+        let query = client.from(table).select(select);
         if (extraFilter) query = extraFilter(query);
+        if (useIdOrder) query = query.order('id', { ascending: true });
+        else if (table === 'sklad') query = query.order('ID Детайл', { ascending: true });
+        query = query.range(start, start + 999);
         const { data, error } = await query;
-        if (error) throw error;
+        if (error) {
+            if (useIdOrder && start === 0 && (error.code === '42703' || /column.*id.*does not exist/i.test(String(error.message || '')))) {
+                useIdOrder = false;
+                continue;
+            }
+            throw error;
+        }
         if (data) result.push(...data);
         if (!data || data.length < 1000 || result.length >= maxRows) break;
         start += 1000;
@@ -302,8 +327,7 @@ async function loadData() {
         let nextMonthStr = `${dEnd.getFullYear()}-${String(dEnd.getMonth() + 1).padStart(2,'0')}-${String(dEnd.getDate()).padStart(2,'0')}`;
 
         // Fetch paginated datasets in parallel
-        const [, otchetiData, quotasData, personalData] = await Promise.all([
-            fetchAllRows('plan', '*', q => q.in('Статус', ['Активен'])),
+        const [otchetiData, quotasData, personalData] = await Promise.all([
             fetchAllRows('otcheti', '*', q => q.eq('Статус', 'Отчетено')),
             fetchAllRows('planner_bobini', '*', q => q.gte('date', prevMonthStr).lte('date', nextMonthStr)),
             fetchAllRows('personal', 'Име, Имейл, Длъжност', q => q.eq('Статус', 'Активен'))
@@ -2714,10 +2738,10 @@ async function generateTerminalTasks(client) {
                   let doneRoutes = globalRoutesByDetail[code] || [];
                   doneRoutes.forEach(rt => {
                       let opN = String(rt['Име на операция'] || '').trim();
-                      let opL = opN.toLowerCase();
-                      if (opL.includes('бобиньорки') || (opL.includes('ротор') && (opL.includes('навиване') || opL.includes('спояване')))) {
+                      let detName = String(rt['Код на детайла']).trim();
+                      if (isBobiniPlannerTargetOp(detName, opN)) {
                           window.completedPlannerTargets.push({
-                              detailName: String(rt['Код на детайла']).trim(),
+                              detailName: detName,
                               operationName: opN,
                               planQty: 0,
                               totalDone: planOriginalBom[code] || 0,
@@ -2924,10 +2948,10 @@ async function generateTerminalTasks(client) {
                       }
                   } else if ((planOriginalBom[code] || 0) > 0) {
                       let opN = String(route['Име на операция'] || '').trim();
-                      let opL = opN.toLowerCase();
-                      if (opL.includes('бобиньорки') || (opL.includes('ротор') && (opL.includes('навиване') || opL.includes('спояване')))) {
+                      let detName = String(route['Код на детайла']).trim();
+                      if (isBobiniPlannerTargetOp(detName, opN)) {
                           window.completedPlannerTargets.push({
-                              detailName: String(route['Код на детайла']).trim(),
+                              detailName: detName,
                               operationName: opN,
                               planQty: 0,
                               totalDone: planOriginalBom[code] || 0,

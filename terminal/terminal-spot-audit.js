@@ -679,8 +679,11 @@ document.addEventListener('DOMContentLoaded', () => {
         initSpotAuditsRealtime();
     }, 1500);
 
-    // Периодична фонова проверка на всеки 25 секунди
-    setInterval(checkPendingSpotAudits, 25000);
+    // Периодична фонова проверка на всеки 25 секунди (само след вход в терминала)
+    setInterval(() => {
+        if (typeof isUserCheckedIn !== 'undefined' && !isUserCheckedIn) return;
+        checkPendingSpotAudits();
+    }, 25000);
 });
 
 async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, worker, evalRes = null) {

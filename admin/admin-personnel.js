@@ -56,7 +56,11 @@ function personnelEsc(str) {
 }
 
 function normalizePersonnelUtcTs(val) {
-    const pVal = String(val || '').trim();
+    let pVal = String(val || '').trim();
+    if (!pVal) return '';
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(pVal)) {
+        pVal = pVal.replace(' ', 'T');
+    }
     if (pVal.includes('T') && !pVal.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(pVal)) {
         return pVal + 'Z';
     }
@@ -373,7 +377,11 @@ async function saveWorkerPassword() {
 
     Swal.fire({ title: 'Запазване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
-        const { data: rows, error: findErr } = await fetchAllPersonnelRows('personal', 'id, Имейл');
+        const safeEmailLike = normalizedEmail.replace(/[\\%_]/g, '\\$&');
+        const { data: rows, error: findErr } = await client
+            .from('personal')
+            .select('id, Имейл')
+            .ilike('Имейл', safeEmailLike);
         if (findErr) throw findErr;
 
         const matchedIds = (rows || [])
@@ -425,7 +433,11 @@ async function clearWorkerPassword() {
     const normalizedEmail = currentFolderEmail.toLowerCase().trim();
     Swal.fire({ title: 'Премахване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
     try {
-        const { data: rows, error: findErr } = await fetchAllPersonnelRows('personal', 'id, Имейл');
+        const safeEmailLike = normalizedEmail.replace(/[\\%_]/g, '\\$&');
+        const { data: rows, error: findErr } = await client
+            .from('personal')
+            .select('id, Имейл')
+            .ilike('Имейл', safeEmailLike);
         if (findErr) throw findErr;
 
         const matchedIds = (rows || [])
@@ -1335,7 +1347,15 @@ async function runInvisibleAutoCheckout() {
                         .map(r => r.id)
                         .filter(id => id !== undefined && id !== null);
                     if (staleIds.length > 0) {
-                        await client.from('otcheti').delete().in('id', staleIds);
+                        const { error: delErr } = await client.from('otcheti').delete().in('id', staleIds);
+                        if (!delErr && typeof insertAdminAuditLog === 'function') {
+                            await insertAdminAuditLog({
+                                table_name: 'otcheti',
+                                action_type: 'AUTO_CHECKOUT_CLEANUP',
+                                old_data: { operator: operatorFilter, deleted_ids: staleIds, cutoff: cutoffIso },
+                                new_data: null
+                            });
+                        }
                     }
                 };
                 if (name) await cleanStaleStartedRows(name);

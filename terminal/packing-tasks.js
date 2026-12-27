@@ -405,7 +405,7 @@ async function loadTasks(isSilent = false) {
                         plan_name: planNames[groupKey],
                         name: code.toUpperCase(),
                         internalName: namesMap[code] || '',
-                        available: availableToPack,
+                        available: allocQty,
                         target: remainingTarget
                     });
                 }

@@ -123,12 +123,18 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
         let bomData = bomRes.data || [];
         let nomData = nomRes.data || [];
 
-        // 5. Отчети за брака и изпълнението (по ID План + необвързани отчети от същия месец)
+        // 5. Отчети за брака и изпълнението (по ID План, вкл. комбинирани '123, 456' + необвързани отчети от същия месец)
         let otchetiMap = new Map();
         if (planIds.length > 0) {
-            const otchetiRes = await fetchAllArchiveRows('otcheti', '*', q => q.in('ID План', planIds));
+            const planIdSet = new Set(planIds.map(id => String(id).trim()));
+            const otchetiRes = await fetchAllArchiveRows('otcheti', '*', q => q.not('ID План', 'is', null));
             if (otchetiRes.error) throw otchetiRes.error;
-            (otchetiRes.data || []).forEach(r => otchetiMap.set(r.id, r));
+            (otchetiRes.data || []).forEach(r => {
+                const tokens = String(r['ID План'] || '').split(/\s*,\s*/).map(s => s.trim()).filter(Boolean);
+                if (tokens.some(t => planIdSet.has(t))) {
+                    otchetiMap.set(r.id, r);
+                }
+            });
         }
         const monthIdx = ARCHIVE_BG_MONTH_MAP[String(targetMonth || '').trim().toLowerCase()];
         const yearNum = parseInt(targetYear, 10);
@@ -169,7 +175,9 @@ async function checkAndGenerateArchive(targetMonth, targetYear, isManual = false
             if (!code) return;
             let normKey = code.toLowerCase();
             if (!itemDiffs[normKey]) itemDiffs[normKey] = { start: 0, end: 0, brak: 0, rawCode: code };
-            if (rep['Статус'] === 'Брак') {
+            const repStatusLower = String(rep['Статус'] || '').trim().toLowerCase();
+            const repOpLower = String(rep['Оператор'] || '').trim().toLowerCase();
+            if (repStatusLower === 'брак' && !repOpLower.includes('бракуван компонент')) {
                 itemDiffs[normKey].brak += (parseFloat(rep['Количество']) || 0);
             }
         });
@@ -386,7 +394,7 @@ async function renderArchivesTab() {
             <i class="fas fa-archive" style="color:#2563eb; margin-right:6px;"></i> Запечатани месечни отчети и BOM структури
         </div>
         <div>
-            <button onclick="promptCreateManualArchive()" style="background:#2563eb; color:white; border:none; border-radius:8px; padding:8px 16px; font-weight:800; font-size:0.9em; cursor:pointer; display:flex; align-items:center; gap:6px; box-shadow:0 2px 4px rgba(37,99,235,0.2);">
+            <button class="${typeof window.isViewerMode === 'function' && window.isViewerMode() ? 'viewer-hide' : ''}" onclick="promptCreateManualArchive()" style="background:#2563eb; color:white; border:none; border-radius:8px; padding:8px 16px; font-weight:800; font-size:0.9em; cursor:pointer; display:${typeof window.isViewerMode === 'function' && window.isViewerMode() ? 'none' : 'flex'}; align-items:center; gap:6px; box-shadow:0 2px 4px rgba(37,99,235,0.2);">
                 <i class="fas fa-plus-circle"></i> <span>Снеми Архив за Месец</span>
             </button>
         </div>

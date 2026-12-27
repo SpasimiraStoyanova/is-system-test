@@ -3,8 +3,8 @@
  * Sends every Monday morning by 08:30 AM to sstoyanova.amci@gmail.com
  */
 
-const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://zdythzcgcjxwbxufunuh.supabase.co';
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const RECIPIENT_EMAIL = process.env.RECIPIENT_EMAIL || 'sstoyanova.amci@gmail.com';
 
@@ -59,8 +59,8 @@ async function fetchSupabase(table, query = '') {
         const url = query ? `${SUPABASE_URL}/rest/v1/${table}?${query}` : `${SUPABASE_URL}/rest/v1/${table}`;
         const res = await fetch(url, {
             headers: {
-                'apikey': SUPABASE_ANON_KEY,
-                'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+                'apikey': SUPABASE_KEY,
+                'Authorization': `Bearer ${SUPABASE_KEY}`,
                 'Content-Type': 'application/json',
                 'Range-Unit': 'items',
                 'Range': `${start}-${start + pageSize - 1}`
@@ -215,7 +215,6 @@ async function run() {
 
     // Top 8 Items
     const topItems = Object.values(itemMap).sort((a, b) => b.produced - a.produced).slice(0, 8);
-    const topOperators = Object.values(operatorMap).sort((a, b) => b.produced - a.produced);
 
     const startBg = new Date(startIso).toLocaleDateString('bg-BG', { timeZone: 'Europe/Sofia' });
     const endBg = now.toLocaleDateString('bg-BG', { timeZone: 'Europe/Sofia' });

@@ -57,11 +57,21 @@ function normalize(str) {
 async function fetchAllRows(table, select = '*', extraFilter = null, maxRows = 100000) {
     let result = [];
     let start = 0;
+    let useIdOrder = (table !== 'sklad' && table !== 'sklad_bufferi');
     while (true) {
-        let query = client.from(table).select(select).range(start, start + 999);
+        let query = client.from(table).select(select);
         if (extraFilter) query = extraFilter(query);
+        if (useIdOrder) query = query.order('id', { ascending: true });
+        else if (table === 'sklad') query = query.order('ID Детайл', { ascending: true });
+        query = query.range(start, start + 999);
         const { data, error } = await query;
-        if (error) throw error;
+        if (error) {
+            if (useIdOrder && start === 0 && (error.code === '42703' || /column.*id.*does not exist/i.test(String(error.message || '')))) {
+                useIdOrder = false;
+                continue;
+            }
+            throw error;
+        }
         if (data) result.push(...data);
         if (!data || data.length < 1000 || result.length >= maxRows) break;
         start += 1000;
@@ -2769,7 +2779,7 @@ function onSpotAuditAnswerReceived(audit) {
             html: `
                 <div style="text-align:left; font-size:0.95em; line-height:1.5; background:#eff6ff; border:1px solid #bfdbfe; padding:14px; border-radius:10px;">
                     <div>👷 <b>Работник:</b> <b>${escapeHtml(audit.worker_name || 'Оператор')}</b></div>
-                    <div>🏭 <b>Машина:</b> ${escapeHtml(audit.machine)}</div>
+                    <div>🏭 <b>Машина:</b> ${escapeHtml(audit.target_machine || audit.machine || '')}</div>
                     <div>📦 <b>Детайл:</b> <b>${escapeHtml(audit.part_code)}</b> (${escapeHtml(audit.operation)})</div>
                     <hr style="border:none; border-top:1px dashed #93c5fd; margin:10px 0;">
                     <div style="font-size:1.05em; color:#1d4ed8; font-weight:800;">

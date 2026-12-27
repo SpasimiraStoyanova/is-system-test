@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <title>Import Descriptions</title>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="shared/supabase.js?v=1"></script>
     <style>body { font-family: sans-serif; padding: 20px; }</style>
 </head>
 <body>
@@ -13,11 +14,9 @@
     <div id="log" style="white-space: pre-wrap; font-family: monospace; background: #f0f0f0; padding: 10px; border: 1px solid #ccc; max-height: 80vh; overflow-y: auto; margin-top: 12px;"></div>
 
     <script>
-        const client = supabase.createClient(
-            'https://zdythzcgcjxwbxufunuh.supabase.co',
-            'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE',
-            { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }
-        );
+        const client = window.MesSupabase.createClient({
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
         function log(msg) {
             document.getElementById('log').innerText += msg + '\n';
         }
@@ -35,9 +34,14 @@
                 const response = await fetch('descriptions.csv');
                 if (!response.ok) throw new Error("Could not fetch CSV");
                 
-                // Ensure text is decoded as UTF-8/Windows-1251 if needed, but it seems to be fine.
+                // Автоматично разпознаване на UTF-8 с fallback към Windows-1251
                 const buffer = await response.arrayBuffer();
-                const text = new TextDecoder('windows-1251').decode(buffer); // Try Windows-1251 because it's a BG Excel CSV
+                let text;
+                try {
+                    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+                } catch (_) {
+                    text = new TextDecoder('windows-1251').decode(buffer);
+                }
                 
                 const lines = text.split('\n');
                 let records = [];
@@ -66,7 +70,7 @@
                 log(`Found ${records.length} records in CSV.`);
                 
                 log("Fetching Nomenclature from DB...");
-                const { data: nomData, error: nomErr } = await client.from('Номенклатура').select('id, "ID Детайл", "Вътрешно име"');
+                const { data: nomData, error: nomErr } = await window.MesSupabase.fetchAllRows(client, 'Номенклатура', 'id, "ID Детайл", "Вътрешно име"');
                 if (nomErr) throw nomErr;
                 
                 log(`Found ${nomData.length} records in DB. Mapping...`);

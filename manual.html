@@ -1912,8 +1912,12 @@
                 наличностите между източника и целта в <code>inventory</code>, вписва 2 корекционни реда
                 <code>СИСТЕМА (Корекция - Трансформация)</code> в <code>otcheti</code> (без да изписва втори път BOM
                 материалите) и записва събитието в <code>audit_logs</code>. Същата транзакционна защита важи и за
-                редакция/нулиране в <code>🏭 Склад</code> (<code>adjust_inventory_atomic</code>) и за масовата експедиция
-                (<code>ship_plans_atomic</code>).</li>
+                редакция/нулиране/добавяне в <code>🏭 Склад</code> (<code>adjust_inventory_atomic</code>,
+                <code>add_inventory_atomic</code>), приемането на поръчки за материали с опционално потвърдено
+                количество (<code>accept_material_order_atomic</code>) и масовата експедиция
+                (<code>ship_plans_atomic</code>, вкл. комбинирани кашони с разделени със запетая
+                <code>ID План</code>). Всички SQL корекции и fail-closed RLS политики за тези операции се намират в
+                <code>setup_bugfixes_v6.sql</code> (изпълнява се след v2–v5).</li>
             </ul>
 
             <h4>📥 Зареди от PDF (Импорт на месечен план)</h4>

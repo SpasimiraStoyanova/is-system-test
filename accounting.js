@@ -1078,8 +1078,8 @@ window.exportToExcel = function () {
     });
     html += '</tr>';
 
-    // Data
-    let data = hotInvoice.getData();
+    // Data (пропускаме празните редове в края)
+    let data = hotInvoice.getData().filter(r => Array.isArray(r) && r.some(cell => cell !== null && cell !== undefined && String(cell).trim() !== ''));
     data.forEach((r, idx) => {
         let bg = (idx % 2 === 0) ? '#ffffff' : '#f2f2f2';
         html += '<tr style="background-color: ' + bg + ';">';

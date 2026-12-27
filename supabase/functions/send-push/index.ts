@@ -33,7 +33,7 @@ function isSafeHttpUrl(raw: unknown): string {
   if (!s) return FALLBACK_TERMINAL_URL;
   try {
     const parsed = new URL(s);
-    const allowedHosts = new Set(['is-systems.github.io', 'localhost', '127.0.0.1']);
+    const allowedHosts = new Set(['is-systems.github.io', 'spasimirastoyanova.github.io', 'localhost', '127.0.0.1']);
     if ((parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) && allowedHosts.has(parsed.hostname.toLowerCase())) {
       return parsed.toString();
     }
@@ -73,10 +73,11 @@ async function resolveAdminUser(
     isViewer = true;
   } else {
     const cleanEmail = normalizeEmail(user.email);
+    const safeEmailLike = cleanEmail.replace(/[\\%_]/g, '\\$&');
     const { data: roleRows, error: roleErr } = await supabaseAdmin
       .from('admin_roles')
       .select('role')
-      .ilike('email', cleanEmail)
+      .ilike('email', safeEmailLike)
       .limit(1);
     if (!roleErr && roleRows && roleRows.length > 0) {
       const dbRole = String(roleRows[0]?.role ?? '').trim().toLowerCase();

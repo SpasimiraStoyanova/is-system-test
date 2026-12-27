@@ -284,7 +284,7 @@ function closeTerminalDossier() {
 
 window.openFreshTermDoc = async function (btnEl, isDownload) {
     const fileName = btnEl?.dataset?.file || '';
-    const email = dossierNorm(localStorage.getItem('mes_email') || '');
+    const email = dossierNorm(currentDossierEmail || localStorage.getItem('mes_email') || '');
     if (!fileName || !email || !currentDossierPin) {
         if (typeof Swal !== 'undefined') Swal.fire('Внимание', 'Сесията за досието е заключена. Моля, въведете ПИН отново.', 'warning');
         return false;
@@ -1002,11 +1002,11 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const maxTotal3s = sf.BONUS_CONSTANTS.MAX_3S_TOTAL;
     const indPts = (draftDetails.manual3sInd !== undefined && draftDetails.manual3sInd !== null)
         ? Number(draftDetails.manual3sInd)
-        : sf.calc3sPoints(activeInd, maxInd, 1);
+        : sf.calc3sPoints(activeInd, maxInd);
     const areaPts = (draftDetails.manual3sArea !== undefined && draftDetails.manual3sArea !== null)
         ? Number(draftDetails.manual3sArea)
-        : sf.calc3sPoints(myAreaAudits, maxArea, 1);
-    const total3sPts = Math.min(maxTotal3s, Math.round((indPts + areaPts) * 10) / 10);
+        : sf.calc3sPoints(myAreaAudits, maxArea);
+    const total3sPts = Math.min(maxTotal3s, Math.round((indPts + areaPts) * 100) / 100);
     const no3sAuditAtAll = !hasIndAuditData && !hasAreaAuditData;
 
     const workedDays = (draftDetails.manualWorkedDays !== undefined && draftDetails.manualWorkedDays !== null) ? Number(draftDetails.manualWorkedDays) : presentDates.size;
@@ -1103,8 +1103,36 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
 
             <div style="font-size:0.82em; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:8px;">
                 <b>Регистър Дисциплина:</b>
-                ${lates.length > 0 ? `<div>• Закъснения (&gt;08:00): ${lates.map((l, idx) => `${l.dateStr} (${l.timeStr})${l.isExcused ? ' [опр.]' : (idx < 3 ? ' [толеранс]' : ' [-10т]')}`).join(', ')}</div>` : '<div>• Закъснения: 0 (🟢 без закъснения)</div>'}
-                ${locationViolations.length > 0 ? `<div>• Извън обекта / Без GPS: ${locationViolations.map(v => `${v.dateStr} (${v.timeStr} — ${dossierEsc(v.label)})${v.isExcused ? ' [опр.]' : ' [-' + locRulePenalty + 'т]'}`).join(', ')}</div>` : ''}
+                ${(() => {
+                    if (lates.length === 0) return '<div>• Закъснения: 0 (🟢 без закъснения)</div>';
+                    let unexcLateIdx = 0;
+                    const lateItems = lates.map(l => {
+                        let tag = '';
+                        if (l.isExcused) {
+                            tag = ' [опр.]';
+                        } else {
+                            tag = unexcLateIdx < 3 ? ' [толеранс]' : ' [-10т]';
+                            unexcLateIdx++;
+                        }
+                        return `${l.dateStr} (${l.timeStr})${tag}`;
+                    });
+                    return `<div>• Закъснения (&gt;08:00): ${lateItems.join(', ')}</div>`;
+                })()}
+                ${(() => {
+                    if (locationViolations.length === 0) return '';
+                    let unexcLocIdx = 0;
+                    const locItems = locationViolations.map(v => {
+                        let tag = '';
+                        if (v.isExcused) {
+                            tag = ' [опр.]';
+                        } else {
+                            tag = (locRuleActive && unexcLocIdx >= locRuleThreshold) ? ` [-${locRulePenalty}т]` : ' [толеранс]';
+                            unexcLocIdx++;
+                        }
+                        return `${v.dateStr} (${v.timeStr} — ${dossierEsc(v.label)})${tag}`;
+                    });
+                    return `<div>• Извън обекта / Без GPS: ${locItems.join(', ')}</div>`;
+                })()}
                 ${missingReports.length > 0 ? `<div>• Дни без отчет: ${missingReports.map(m => `${m.dateStr}${m.isExcused ? ' [опр.]' : ''}`).join(', ')}</div>` : '<div>• Пропуснати дневни отчети: 0</div>'}
                 ${wrongReports.length > 0 ? `<div>• Грешни отчети: ${wrongReports.length} бр. (-${wrongDed} т.)</div>` : ''}
                 ${totalScrapFaultCount > 0 ? `<div>• Брак по вина на оператора: ${totalScrapFaultCount} бр. (-${scrapDed} т.)</div>` : ''}
@@ -1217,7 +1245,9 @@ window.renderSelectedWorkerPayslip = function (index) {
         const s3sPct = Math.round((s3sTot / 72) * 1000) / 10;
         const discPts = Number(details.disciplinePoints ?? 100);
         const mgrPct = Number(details.managerScorePct ?? 100);
-        const qualityScorePct = Math.round((0.30 * (s3sTot / 72) + 0.60 * (discPts / 100) + 0.10 * (mgrPct / 100)) * 1000) / 10;
+        const qualityScorePct = (window.MesSalaryFormula && typeof window.MesSalaryFormula.calcQualityScorePct === 'function')
+            ? window.MesSalaryFormula.calcQualityScorePct(s3sTot, discPts, mgrPct)
+            : Math.round((0.30 * Math.min(1, Math.max(0, s3sTot / 72)) + 0.60 * Math.min(1, Math.max(0, discPts / 100)) + 0.10 * Math.min(1, Math.max(0, mgrPct / 100))) * 1000) / 10;
         const slipPosition = String(details.position || log.position || '').trim();
         const slipRewards = Array.isArray(details.rewards) ? details.rewards : [];
         const slipRewardNames = [];

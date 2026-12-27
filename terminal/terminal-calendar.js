@@ -35,8 +35,9 @@ function bootTerminalCalendar() {
         checkTerminalMaintenance();
     }, 1000);
 
-    // Периодична проверка на всеки 30 секунди
+    // Периодична проверка на всеки 30 секунди (само след вход в терминала)
     setInterval(() => {
+        if (typeof isUserCheckedIn !== 'undefined' && !isUserCheckedIn) return;
         checkTerminalMaintenance(true);
     }, 30000);
 }
@@ -207,7 +208,7 @@ window.checkTerminalMaintenance = async function(isSilent = false) {
             // Проверка за срок за известяване
             const evDate = parseLocalIsoDate(ev.event_date);
             const diffDays = Math.ceil((evDate - today) / (1000 * 60 * 60 * 24));
-            const notifyDays = ev.notify_days_before !== undefined ? ev.notify_days_before : 30;
+            const notifyDays = (ev.notify_days_before !== undefined && ev.notify_days_before !== null) ? ev.notify_days_before : 30;
 
             if (diffDays <= notifyDays) {
                 activeForMe.push({
@@ -609,6 +610,15 @@ window.completeTerminalMaintenance = async function(eventId) {
                 allow_terminal_completion: true
             }]);
             if (nextEvErr) {
+                try {
+                    await client.from('factory_maintenance_log')
+                        .delete()
+                        .eq('event_id', ev.id)
+                        .eq('completed_date', todayStr)
+                        .eq('source', 'terminal');
+                } catch (logRbErr) {
+                    console.error('Rollback factory_maintenance_log error:', logRbErr);
+                }
                 try {
                     await client.from('factory_events').update({ status: 'pending' }).eq('id', ev.id);
                 } catch (rbErr) {

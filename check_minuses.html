@@ -5,16 +5,15 @@
     <title>Check Minuses</title>
 </head>
 <body>
-    <h2>Проверка за минуси (Само за четене)</h2>
+    <h2>Проверка и поправка за минуси (записва корекции при потвърждение)</h2>
     <p>Този инструмент сканира всички маршрути и отчети, за да намери детайли, които имат виртуални "дупки" (минуси) по веригата.</p>
     <button id="btnStart" onclick="startFix()" style="padding: 10px 20px; font-size: 16px; background: blue; color: white;">Стартирай проверката</button>
     <div id="log" style="margin-top: 20px; font-family: monospace;"></div>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="shared/supabase.js?v=1"></script>
     <script>
-        const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-        const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+        const client = window.MesSupabase.createClient({
             auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
         });
 
@@ -36,16 +35,9 @@
             log('Започва извличане на данни...');
 
             async function fetchAll(table) {
-                let all = []; let step = 1000; let from = 0;
-                while(true) {
-                    let {data, error} = await client.from(table).select('*').range(from, from + step - 1);
-                    if (error) throw error;
-                    if (!data || data.length === 0) break;
-                    all = all.concat(data);
-                    if (data.length < step) break;
-                    from += step;
-                }
-                return all;
+                const { data, error } = await window.MesSupabase.fetchAllRows(client, table, '*');
+                if (error) throw error;
+                return data || [];
             }
 
             try {
@@ -216,18 +208,14 @@
             for (let i = 0; i < window.insertsToFix.length; i++) {
                 let ins = window.insertsToFix[i];
                 let payload = {
-                    "Име на детайл": ins["ID Детайл"],
                     "ID Детайл": ins["ID Детайл"],
                     "Оператор": "СИСТЕМА (Корекция наличност)",
                     "Операция": ins["Операция"],
                     "Количество": ins["Количество"],
                     "Статус": "Отчетено",
                     "Време Старт": new Date().toISOString(),
-                    "Време Край": new Date().toISOString(),
-                    "Дата": new Date().toISOString().split('T')[0],
-                    "ID План": "КОРЕКЦИЯ",
-                    "Машина": "СИСТЕМА",
-                    "Имейл": "system"
+                    "Дата": new Date().toISOString(),
+                    "ID План": "КОРЕКЦИЯ"
                 };
                 let {error} = await client.from('otcheti').insert([payload]);
                 if (error) {

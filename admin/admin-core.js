@@ -2260,7 +2260,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
             else if (val === 'Проверка локация') td.innerHTML = `<span style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">📍 ${val}</span>`;
             else td.innerText = val; row.appendChild(td); return;
         }
-        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = encodeURIComponent(val.replace(/\s/g, '')); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
+        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = encodeURIComponent(val.replace(/\s/g, '')); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
         if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${escapeHtml(val)}</b>`; row.appendChild(td); return; }
         if (typeof val === 'string' && /^https?:\/\//i.test(val.trim())) { td.innerHTML = `<a href="${escapeHtml(val.trim())}" target="_blank" rel="noopener noreferrer" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
         if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
@@ -3253,84 +3253,27 @@ async function saveForm(e) {
                 if (qty !== 0 || defectsQty !== 0) {
                     Swal.fire({ title: 'Записване на наличности...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-                    let cleanDet = det.toLowerCase();
-                    let opName = opNameNormalized;
-                    let tName = 'inventory';
-
-                    const escEditIlike = (v) => String(v || '').trim().replace(/[\\%_]/g, '\\$&');
-                    let query = client.from(tName).select('*').ilike('ID Детайл', escEditIlike(cleanDet)).ilike('Операция', escEditIlike(opName));
-                    let { data: currData, error: currFetchErr } = await query;
-                    if (currFetchErr) {
-                        Swal.close();
-                        throw currFetchErr;
-                    }
-
-                    let currentStock = 0;
-                    let exactDet = det;
-                    let exactOp = opName;
-                    if (currData && currData.length > 0) {
-                        currentStock = parseFloat(currData[0]['Количество']) || 0;
-                        exactDet = currData[0]['ID Детайл'];
-                        exactOp = currData[0]['Операция'];
-                    }
-
-                    let newTotal = currentStock + qty - defectsQty;
-
-                    if (newTotal < 0) {
-                        Swal.close();
-                        throw new Error(`Недостатъчна наличност! Опитвате се да извадите повече бройки, отколкото има в склада (Налични: ${currentStock}).`);
-                    }
-
                     const adminActor = getAdminDisplayName();
-                    let auditNewData = { "ID Детайл": cleanDet, "Разлика": (qty !== 0 ? qty : -defectsQty), "Ново Количество": newTotal, "Операция": opName };
-
-                    let payload = { "ID Детайл": exactDet, "Операция": exactOp, "Количество": newTotal };
-                    let { error: upsertErr } = await client.from(tName).upsert([payload], { onConflict: 'ID Детайл, Операция' });
-                    if (upsertErr) throw upsertErr;
-
-                    const rollbackInventory = async () => {
-                        try {
-                            await client.from(tName).upsert([{ "ID Детайл": exactDet, "Операция": exactOp, "Количество": currentStock }], { onConflict: 'ID Детайл, Операция' });
-                        } catch (rbErr) {
-                            console.error('Inventory rollback failed:', rbErr);
+                    const { data: addRpcRes, error: addRpcErr } = await client.rpc('add_inventory_atomic', {
+                        p_det: det,
+                        p_op: opNameNormalized,
+                        p_qty: qty,
+                        p_defects_qty: defectsQty,
+                        p_admin_name: adminActor
+                    });
+                    if (addRpcErr) {
+                        const em = String(addRpcErr.message || '');
+                        if (addRpcErr.code === 'PGRST202' || addRpcErr.code === '42883' || em.includes('add_inventory_atomic')) {
+                            Swal.close();
+                            throw new Error('Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase.');
                         }
-                    };
-
-                    if (qty !== 0) {
-                        let otchetiPayload = {
-                            "ID План": null,
-                            "ID Детайл": exactDet,
-                            "Операция": exactOp,
-                            "Количество": qty,
-                            "Статус": "Отчетено",
-                            "Оператор": `СИСТЕМА (Корекция наличност) — ${adminActor}`,
-                            "Дата": new Date().toISOString()
-                        };
-                        const { error: otchErr } = await client.from('otcheti').insert([otchetiPayload]);
-                        if (otchErr) {
-                            await rollbackInventory();
-                            throw otchErr;
-                        }
+                        Swal.close();
+                        throw addRpcErr;
                     }
-
-                    if (defectsQty > 0) {
-                        let brakPayload = {
-                            "ID План": null,
-                            "ID Детайл": exactDet,
-                            "Операция": exactOp,
-                            "Количество": defectsQty,
-                            "Статус": "Брак",
-                            "Оператор": `СИСТЕМА (Корекция наличност - Брак) — ${adminActor}`,
-                            "Дата": new Date().toISOString()
-                        };
-                        const { error: brakErr } = await client.from('otcheti').insert([brakPayload]);
-                        if (brakErr) {
-                            await rollbackInventory();
-                            throw brakErr;
-                        }
+                    if (!addRpcRes || addRpcRes.ok !== true) {
+                        Swal.close();
+                        throw new Error((addRpcRes && addRpcRes.error) || 'Неуспешно записване на наличности.');
                     }
-
-                    await insertAdminAuditLog({ table_name: tName, action_type: 'MANUAL_ADJUSTMENT', old_data: { "Количество": currentStock }, new_data: auditNewData });
                 }
 
                 if (bufferQty !== 0 || scrapInput !== "") {
@@ -3526,7 +3469,7 @@ async function saveForm(e) {
                 if (stockData && stockData.length > 0) {
                     stockData.forEach(row => {
                         const rowOp = String(row['Операция'] || '').trim().toLowerCase();
-                        if (rowOp === 'готов продукт') {
+                        if (rowOp === 'готов продукт' || rowOp === 'готов детайл') {
                             availableStock += parseFloat(row['Количество'] !== undefined ? row['Количество'] : row['Наличност в цеха']) || 0;
                         }
                     });
@@ -3564,13 +3507,23 @@ async function saveForm(e) {
                     throw otchetiErr;
                 }
 
-                // Маркираме опакованите кашони за този план като 'Изпратено', за да не се приспадат двойно като 'Запазени'
+                // Маркираме опакованите кашони за този план (вкл. комбинирани с ID План '123, 456') като 'Изпратено'
                 if (shipPlanIdVal) {
-                    const { error: updPackErr } = await client.from('otcheti')
-                        .update({ 'Статус': 'Изпратено' })
-                        .eq('ID План', shipPlanIdVal)
+                    const { data: packRows, error: packFetchErr } = await client.from('otcheti')
+                        .select('id, "ID План"')
                         .ilike('Операция', '%Опаковане%')
                         .eq('Статус', 'Отчетено');
+                    const matchedPackIds = (!packFetchErr && Array.isArray(packRows))
+                        ? packRows
+                            .filter(r => String(r['ID План'] || '').split(/\s*,\s*/).map(s => s.trim()).includes(shipPlanIdVal))
+                            .map(r => r.id)
+                            .filter(id => id !== null && id !== undefined)
+                        : [];
+                    const { error: updPackErr } = packFetchErr
+                        ? { error: packFetchErr }
+                        : (matchedPackIds.length > 0
+                            ? await client.from('otcheti').update({ 'Статус': 'Изпратено' }).in('id', matchedPackIds)
+                            : { error: null });
                     if (updPackErr) {
                         console.warn('Грешка при актуализиране на Опаковане при експедиция:', updPackErr);
                         Swal.fire('⚠️ Частична грешка', 'Планът е експедиран, но кашоните от „Опаковане“ не бяха маркирани като „Изпратено“: ' + updPackErr.message, 'warning');
@@ -3594,8 +3547,9 @@ async function saveForm(e) {
             }
             const matchedRow = skData.find(s => String(s['ID Детайл'] || '').trim() === itemCode) || skData[0];
             const matchedKey = matchedRow['ID Детайл'];
-            const currentDostaveno = parseFloat(matchedRow['Доставено']) || 0;
-            const currentOstatuk = parseFloat(matchedRow['Остатък']) || 0;
+            const parseNumBg = (v) => parseFloat(String(v ?? '0').trim().replace(',', '.')) || 0;
+            const currentDostaveno = parseNumBg(matchedRow['Доставено']);
+            const currentOstatuk = parseNumBg(matchedRow['Остатък']);
             let updSkQuery = client.from('sklad').update({
                 'Доставено': currentDostaveno + qty,
                 'Остатък': currentOstatuk + qty
@@ -3629,25 +3583,31 @@ async function saveForm(e) {
                 }
                 Swal.fire({ icon: 'success', title: 'Успешно запазено!', timer: 1000, showConfirmButton: false });
             } else if (currentTab === 'porachki' && payload['Статус'] === 'Прието' && row['Статус'] !== 'Прието') {
-                let ordQuery = client.from(config.table).update(payload).eq(config.key, keyVal);
-                if (row['Статус'] === null || row['Статус'] === undefined) {
-                    ordQuery = ordQuery.is('Статус', null);
-                } else {
-                    ordQuery = ordQuery.neq('Статус', 'Прието');
+                // Запазваме останалите полета (без статуса), след което приемаме атомарно чрез RPC
+                const fieldsWithoutReceive = { ...payload };
+                delete fieldsWithoutReceive['Статус'];
+                delete fieldsWithoutReceive['Дата на приемане'];
+                if (Object.keys(fieldsWithoutReceive).length > 0) {
+                    const { error: metaErr } = await client.from(config.table).update(fieldsWithoutReceive).eq(config.key, keyVal);
+                    if (metaErr) throw metaErr;
                 }
-                const { data: updatedOrderRows, error: ordErr } = await ordQuery.select();
-                if (ordErr) throw ordErr;
-                if (!updatedOrderRows || updatedOrderRows.length === 0) {
-                    throw new Error('Поръчката вече е била приета или променена от друг потребител. Моля, опреснете таблицата.');
+                const acceptDate = payload['Дата на приемане'] || new Date().toISOString().slice(0, 10);
+                const acceptQty = parseFloat(String(payload['Количество'] ?? row['Количество'] ?? '0').replace(',', '.'));
+                const { data: rpcRes, error: rpcErr } = await client.rpc('accept_material_order_atomic', {
+                    p_order_id: keyVal,
+                    p_accept_date: acceptDate,
+                    p_qty: Number.isFinite(acceptQty) ? acceptQty : null,
+                    p_admin_name: getAdminDisplayName()
+                });
+                if (rpcErr) {
+                    const em = String(rpcErr.message || '');
+                    if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('accept_material_order_atomic')) {
+                        throw new Error('Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase.');
+                    }
+                    throw rpcErr;
                 }
-                try {
-                    await applyPorachkaSkladIncrement(payload['Материал'], payload['Количество']);
-                } catch (skladErr) {
-                    await client.from(config.table).update({
-                        'Статус': row['Статус'] ?? 'Поръчано',
-                        'Дата на приемане': row['Дата на приемане'] ?? null
-                    }).eq(config.key, keyVal);
-                    throw skladErr;
+                if (!rpcRes || rpcRes.ok !== true) {
+                    throw new Error((rpcRes && rpcRes.error) || 'Неуспешно приемане на поръчката.');
                 }
                 Swal.fire({ icon: 'success', title: 'Успешно запазено!', timer: 1000, showConfirmButton: false });
             } else {

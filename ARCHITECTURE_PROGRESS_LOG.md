@@ -26,6 +26,9 @@
 - [x] Изпълни `setup_audit_fixes_v3.sql` в *Supabase Dashboard → SQL Editor*
 - [x] Изпълни `setup_atomic_warehouse_rpcs_v4.sql` в *Supabase Dashboard → SQL Editor* *(след v3!)*
 - [x] Изпълни `setup_auth_boundary_v5.sql` в *Supabase Dashboard → SQL Editor*
+- [ ] Изпълни `setup_bugfixes_v6.sql` в *Supabase Dashboard → SQL Editor* *(след v2–v5!)*
+- [ ] Предеплойни Edge Function `send-push` *(обновен allowedHosts + ilike escaping)*
+- [ ] Добави `SUPABASE_SERVICE_ROLE_KEY` в GitHub Secrets *(за `.github/workflows/weekly_report.yml`)*
 - [x] Деплойни Edge Functions: `dossier-files` и `send-push`
 - [x] Смени паролата на базата данни в Supabase Dashboard и я обнови в `.env`
 - [x] Изтрит непроследеният `restore_sklad.sql`

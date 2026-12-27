@@ -786,13 +786,14 @@ function initSilentLocationPingListener() {
 
     // 4. Supabase Realtime абонамент за мигновена реакция
     try {
+        const normPingEmail = String(currentEmail || '').trim().toLowerCase();
         if (silentLocationChannel) client.removeChannel(silentLocationChannel);
-        silentLocationChannel = client.channel('silent-loc-ping-' + currentEmail)
+        silentLocationChannel = client.channel('silent-loc-ping-' + normPingEmail)
             .on('postgres_changes', {
                 event: 'INSERT',
                 schema: 'public',
                 table: 'location_ping_requests',
-                filter: `worker_email=eq.${currentEmail}`
+                filter: `worker_email=eq.${normPingEmail}`
             }, (payload) => {
                 if (payload.new && payload.new.status === 'PENDING') {
                     respondToSilentPing(payload.new);

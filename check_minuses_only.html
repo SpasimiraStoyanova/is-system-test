@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <title>Проверка на минуси (Само за четене)</title>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="shared/supabase.js?v=1"></script>
     <style>
         body { font-family: sans-serif; padding: 20px; background: #f0f2f5; }
         #log { margin-top: 20px; padding: 10px; background: white; border: 1px solid #ccc; height: 500px; overflow-y: auto; font-family: monospace; }
@@ -31,6 +32,10 @@
             el.scrollTop = el.scrollHeight;
         }
 
+        const client = window.MesSupabase.createClient({
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
+
         async function runCheck() {
             const btn = document.getElementById('btnCheck');
             btn.disabled = true;
@@ -38,32 +43,20 @@
             document.getElementById('log').innerHTML = '';
             
             log('Свързване с базата...');
-            
-            const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-            const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-            const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
-            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
-        });
 
             try {
                 log('Изтегляне на BOM...');
-                let {data: bomData} = await client.from('bom').select('*');
+                const { data: bomData, error: bomErr } = await window.MesSupabase.fetchAllRows(client, 'bom', '*');
+                if (bomErr) throw bomErr;
                 let bom = bomData || [];
                 
                 log('Изтегляне на Маршрутни карти...');
-                let {data: routesData} = await client.from('marshruti').select('*');
+                const { data: routesData, error: routesErr } = await window.MesSupabase.fetchAllRows(client, 'marshruti', '*');
+                if (routesErr) throw routesErr;
                 
                 log('Изтегляне на Отчети...');
-                let allOtcheti = [];
-                let step = 1000;
-                let from = 0;
-                while (true) {
-                    let {data, error} = await client.from('otcheti').select('*').range(from, from + step - 1);
-                    if (error) throw error;
-                    if (!data || data.length === 0) break;
-                    allOtcheti = allOtcheti.concat(data);
-                    from += step;
-                }
+                const { data: allOtcheti, error: otchErr } = await window.MesSupabase.fetchAllRows(client, 'otcheti', '*');
+                if (otchErr) throw otchErr;
                 
                 log('Обработка на маршрутните карти...');
                 let routesByDetail = {};

@@ -202,7 +202,7 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
         const activeOperatorsSet = new Set();
         const itemStats = {}; // { 'Part': { code, produced, scrap, ops: Set, lastDate } }
         const operatorStats = {}; // { 'Operator': { name, produced, scrap, count } }
-        const excludedStatuses = new Set(['започната', 'прекъсната', 'авто-приключена', 'изпратено']);
+        const excludedStatuses = new Set(['започната', 'прекъсната', 'авто-приключена', 'авто приключена', 'изпратено']);
 
         otcheti.forEach(r => {
             const rawOpName = String(r['Оператор'] || '').trim();
@@ -225,7 +225,7 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
             const part = String(r['ID Детайл'] || 'Н/А').trim();
             const qty = parseFloat(r['Количество']) || 0;
             const operation = String(r['Операция'] || '').trim();
-            const isScrap = status === 'Брак' || operation.toLowerCase().includes('брак');
+            const isScrap = statusLower === 'брак' || operation.toLowerCase().includes('брак');
 
             if (isScrap) {
                 totalScrapQty += qty;

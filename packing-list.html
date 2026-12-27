@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <title>Packing List</title>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="shared/supabase.js?v=1"></script>
+    <script src="admin/admin-subpage-auth.js?v=1"></script>
     <style>
         body {
             font-family: 'Times New Roman', Times, serif;
@@ -80,9 +82,9 @@
     </div>
 
     <script>
-        const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-        const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        const client = window.MesSupabase.createClient({
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
 
         function escapeHtml(str) {
             if (str === undefined || str === null) return '';
@@ -95,19 +97,9 @@
         }
 
         async function fetchAllRows(table, select = '*', extraFilter = null, orderBy = null) {
-            let result = [];
-            let start = 0;
-            while (true) {
-                let query = client.from(table).select(select).range(start, start + 999);
-                if (extraFilter) query = extraFilter(query);
-                if (orderBy) query = query.order(orderBy.col, { ascending: orderBy.asc });
-                const { data, error } = await query;
-                if (error) throw error;
-                if (data) result.push(...data);
-                if (!data || data.length < 1000) break;
-                start += 1000;
-            }
-            return { data: result };
+            const res = await window.MesSupabase.fetchAllRows(client, table, select, extraFilter, orderBy);
+            if (res.error) throw res.error;
+            return { data: res.data || [] };
         }
 
         async function loadData() {
@@ -299,7 +291,13 @@
             }
         }
 
-        window.onload = loadData;
+        window.addEventListener('DOMContentLoaded', () => {
+            if (typeof window.whenAdminSubpageReady === 'function') {
+                window.whenAdminSubpageReady(client, loadData);
+            } else {
+                loadData();
+            }
+        });
     </script>
 </body>
 </html>

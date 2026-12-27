@@ -386,72 +386,30 @@ window.receiveMaterialOrder = async function(orderId) {
     if (confirmedQty) {
         Swal.fire({ title: 'Заприходяване в склада...', didOpen: () => Swal.showLoading() });
         try {
-            // 1. Намираме и проверяваме материала в sklad преди промяна на поръчката
-            const skRow = await findSkladRowByMaterial(materialName);
-            if (!skRow) {
-                throw new Error(`Материалът „${materialName}“ не беше намерен в Склад Материали!`);
-            }
-
             const todayStr = formatMaterialLocalYmd(new Date());
+            const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администратор');
 
-            // 2. Обновяваме поръчката в porachki_materiali само ако още не е 'Прието'
-            const { data: updatedOrderRows, error: updOrderErr } = await client
-                .from('porachki_materiali')
-                .update({
-                    'Статус': 'Прието',
-                    'Дата на приемане': todayStr
-                })
-                .eq('id', orderId)
-                .or('Статус.is.null,Статус.neq.Прието')
-                .select('id');
-
-            if (updOrderErr) throw updOrderErr;
-            if (!updatedOrderRows || updatedOrderRows.length === 0) {
+            // Атомарно приемане на поръчка + заприходяване в sklad + audit_logs в 1 транзакция (v6)
+            const { data: rpcRes, error: rpcErr } = await client.rpc('accept_material_order_atomic', {
+                p_order_id: orderId,
+                p_accept_date: todayStr,
+                p_qty: confirmedQty,
+                p_admin_name: adminActor
+            });
+            if (rpcErr) {
+                const em = String(rpcErr.message || '');
+                if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('accept_material_order_atomic')) {
+                    throw new Error('Първо изпълнете SQL скрипта setup_bugfixes_v6.sql в Supabase.');
+                }
+                throw rpcErr;
+            }
+            if (!rpcRes || rpcRes.ok !== true) {
+                throw new Error((rpcRes && rpcRes.error) || 'Неуспешно приемане на поръчката.');
+            }
+            if (rpcRes.skipped) {
                 throw new Error('Тази поръчка вече е била приета.');
             }
-
-            // 3. Обновяваме sklad (с откат на поръчката при грешка)
-            const newDostaveno = (parseFloat(skRow['Доставено']) || 0) + confirmedQty;
-            const newOstatuk = (parseFloat(skRow['Остатък']) || 0) + confirmedQty;
-
-            const { error: skUpdErr } = await client
-                .from('sklad')
-                .update({
-                    'Доставено': newDostaveno,
-                    'Остатък': newOstatuk
-                })
-                .eq('ID Детайл', skRow['ID Детайл']);
-
-            if (skUpdErr) {
-                await client
-                    .from('porachki_materiali')
-                    .update({
-                        'Статус': order['Статус'] || 'Поръчано',
-                        'Дата на приемане': order['Дата на приемане'] || null
-                    })
-                    .eq('id', orderId);
-                throw skUpdErr;
-            }
-
-            // 4. Записваме в одит лога
-            try {
-                const adminActor = (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : (localStorage.getItem('last_admin_email') || 'Администратор');
-                const payload = {
-                    table_name: 'sklad',
-                    action_type: 'DELIVERY_RECEIVE',
-                    new_data: {
-                        'ID Детайл': skRow['ID Детайл'],
-                        'Заприходено': confirmedQty,
-                        'Поръчка_ID': orderId,
-                        'Приел': adminActor
-                    }
-                };
-                if (typeof insertAdminAuditLog === 'function') {
-                    await insertAdminAuditLog(payload);
-                } else {
-                    await client.from('audit_logs').insert([payload]);
-                }
-            } catch(e) {}
+            const skRow = await findSkladRowByMaterial(materialName);
 
             // Инвалидираме кеша и презареждаме таблицата на склада ако сме в него
             if (window.invalidateAdminCache) {

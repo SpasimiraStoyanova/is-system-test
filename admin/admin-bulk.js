@@ -112,7 +112,6 @@
 
         try {
             const todayStr = formatBulkLocalYmd();
-            const escapeLikePattern = (str) => String(str || '').replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
             let acceptedCount = 0;
             let skippedCount = 0;
 
