@@ -865,8 +865,7 @@ function calculateAllMachineTasks(overrideOpts = null) {
                 let prevKey = detailCode + '||' + normalize(prevOpName);
                 availableFromPrev = stockMap[prevKey] || 0;
             } else {
-                let rawStockKey = detailCode + '||склад';
-                availableFromPrev = stockMap[rawStockKey] || 0;
+                availableFromPrev = (skladMap && skladMap[detailCode] !== undefined) ? skladMap[detailCode] : (stockMap[detailCode + '||склад'] || 0);
             }
 
             // Check BOM & raw material availability for this operation
@@ -2236,7 +2235,7 @@ async function loadCheckedInWorkers() {
 
         const [chekiraniyaData, personalData] = await Promise.all([
             fetchAllRows('chekiraniya', '*', q => q
-                .in('Действие', ['Влизане', 'Излизане', 'Авто излизане'])
+                .in('Действие', ['Влизане', 'Вход', 'Излизане', 'Авто излизане'])
                 .gte('Време', todayIso)
                 .order('Време', { ascending: false })),
             fetchAllRows('personal', 'Имейл, Име')
@@ -3083,6 +3082,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
         const parseCentralUtcMs = (dStr) => {
             if (!dStr) return NaN;
             let s = String(dStr).trim();
+            if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)) s = s.replace(/\s+/, 'T');
             if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
                 s += 'Z';
             }
@@ -3092,7 +3092,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
         // 1. Взимаме днешните чекирания + свежи наличности (винаги за ВСИЧКИ активни планове, без да презаписваме незапазени UI промени)
         const boardDirtyAtStart = hasUnsavedChanges;
         const [chekiraniyaRes, remindersRes, workerMacRes, personalRes, reportsRes, livePlans, liveInv, liveSklad, liveOtcheti] = await Promise.all([
-            client.from('chekiraniya').select('Име, Имейл, Действие, Време').in('Действие', ['Влизане', 'Излизане', 'Авто излизане']).gte('Време', startOfDay).order('Време', { ascending: false }),
+            client.from('chekiraniya').select('Име, Имейл, Действие, Време').in('Действие', ['Влизане', 'Вход', 'Излизане', 'Авто излизане']).gte('Време', startOfDay).order('Време', { ascending: false }),
             client.from('task_reminders').select('*').eq('reminder_date', todayStr),
             client.from('worker_machines').select('*'),
             client.from('personal').select('Име, Имейл').eq('Статус', 'Активен'),

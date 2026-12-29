@@ -53,8 +53,10 @@
         const adminViolations = Math.max(0, Number(p.adminViolations) || 0);
 
         const locActive = p.locRuleActive !== false;
-        const locThreshold = p.locRuleThreshold !== undefined ? (parseInt(p.locRuleThreshold, 10) || 0) : c.LOCATION_VIOLATION_TOLERANCE;
-        const locPenalty = p.locRulePenalty !== undefined ? (parseFloat(p.locRulePenalty) || 0) : c.LOCATION_VIOLATION_DEDUCTION;
+        const parsedLocThreshold = (p.locRuleThreshold !== undefined && p.locRuleThreshold !== null && String(p.locRuleThreshold).trim() !== '') ? parseInt(p.locRuleThreshold, 10) : NaN;
+        const locThreshold = isNaN(parsedLocThreshold) ? c.LOCATION_VIOLATION_TOLERANCE : Math.max(0, parsedLocThreshold);
+        const parsedLocPenalty = (p.locRulePenalty !== undefined && p.locRulePenalty !== null && String(p.locRulePenalty).trim() !== '') ? parseFloat(p.locRulePenalty) : NaN;
+        const locPenalty = isNaN(parsedLocPenalty) ? c.LOCATION_VIOLATION_DEDUCTION : Math.max(0, parsedLocPenalty);
 
         const lateDed = Math.max(0, lates - c.LATE_TOLERANCE) * c.LATE_DEDUCTION;
         const locDed = locActive ? Math.max(0, locViolations - locThreshold) * locPenalty : 0;

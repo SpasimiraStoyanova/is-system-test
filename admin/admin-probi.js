@@ -350,8 +350,8 @@ async function openCreateProbaModal() {
         catalog = await loadProbiRoutesCatalog();
     } catch (e) {}
 
-    const machinesOptionsHtml = catalog.machines.map(m => `<option value="${m.replace(/"/g, '&quot;')}">${m}</option>`).join('');
-    const routeCodesDatalistHtml = catalog.routeDetailCodes.map(c => `<option value="${c.replace(/"/g, '&quot;')}">${c}</option>`).join('');
+    const machinesOptionsHtml = catalog.machines.map(m => `<option value="${escapeProbiHtml(m)}">${escapeProbiHtml(m)}</option>`).join('');
+    const routeCodesDatalistHtml = catalog.routeDetailCodes.map(c => `<option value="${escapeProbiHtml(c)}">${escapeProbiHtml(c)}</option>`).join('');
 
     const { value: formValues } = await Swal.fire({
         title: '🧪 Нова Опитна Серия (Проба)',

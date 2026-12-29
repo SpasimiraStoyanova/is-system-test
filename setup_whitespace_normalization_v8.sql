@@ -11,8 +11,11 @@
 --     и _get_otchet_child_components да сравняват ключове чрез _norm_ws(...),
 --     за да не се появяват никога повече материали като 'готов продукт' в
 --     inventory заради различен брой интервали (напр. Тинол 634 А 31   Ф 1 мм.).
---  3. Уеднаквява множествените интервали до 1 интервал в sklad, Номенклатура и bom
+--  3. Уеднаквява множествените интервали до 1 интервал в sklad, Номенклатура,
+--     bom и marshruti ("Код на детайла", "Име на операция", "Машина")
 --     (с автоматична защита срещу дублиране на ключове).
+--  4. Попълва 2 липсващи машини в marshruti (id=1735 '575-60007' Измерване и
+--     id=1387 'DC25-4FS(18)#' Зареждане -> 'Монтаж 2').
 -- =========================================================================
 
 -- -------------------------------------------------------------------------
@@ -278,6 +281,9 @@ DECLARE
     v_sk_upd integer := 0;
     v_nom_upd integer := 0;
     v_bom_upd integer := 0;
+    v_mar_ws_upd integer := 0;
+    v_mar_code_upd integer := 0;
+    v_mar_mach_upd integer := 0;
 BEGIN
     -- sklad."ID Детайл" (пропускаме ако вече съществува запис с нормализираното име)
     UPDATE public.sklad s
@@ -315,7 +321,47 @@ BEGIN
        OR ("ID Компонент" IS NOT NULL AND "ID Компонент" <> TRIM(regexp_replace("ID Компонент", '\s+', ' ', 'g')));
     GET DIAGNOSTICS v_bom_upd = ROW_COUNT;
 
-    RAISE NOTICE 'Нормализирани интервали: sklad=%, Номенклатура=%, bom=%', v_sk_upd, v_nom_upd, v_bom_upd;
+    -- marshruti."Име на операция" и "Машина" (TRIM + единични интервали)
+    UPDATE public.marshruti m
+    SET "Име на операция" = CASE
+            WHEN m."Име на операция" IS NOT NULL
+            THEN TRIM(regexp_replace(m."Име на операция", '\s+', ' ', 'g'))
+            ELSE m."Име на операция"
+        END,
+        "Машина" = CASE
+            WHEN m."Машина" IS NOT NULL
+            THEN TRIM(regexp_replace(m."Машина", '\s+', ' ', 'g'))
+            ELSE m."Машина"
+        END
+    WHERE (m."Име на операция" IS NOT NULL AND m."Име на операция" <> TRIM(regexp_replace(m."Име на операция", '\s+', ' ', 'g')))
+       OR (m."Машина" IS NOT NULL AND m."Машина" <> TRIM(regexp_replace(m."Машина", '\s+', ' ', 'g')));
+    GET DIAGNOSTICS v_mar_ws_upd = ROW_COUNT;
+
+    -- marshruti."Код на детайла" (пропускаме ако вече има ред със същия нормализиран код и операция)
+    UPDATE public.marshruti m
+    SET "Код на детайла" = TRIM(regexp_replace(m."Код на детайла", '\s+', ' ', 'g'))
+    WHERE m."Код на детайла" IS NOT NULL
+      AND m."Код на детайла" <> TRIM(regexp_replace(m."Код на детайла", '\s+', ' ', 'g'))
+      AND NOT EXISTS (
+          SELECT 1 FROM public.marshruti m2
+          WHERE m2.id <> m.id
+            AND LOWER(m2."Код на детайла") = LOWER(TRIM(regexp_replace(m."Код на детайла", '\s+', ' ', 'g')))
+            AND COALESCE(m2."№ Операция", -1) = COALESCE(m."№ Операция", -1)
+      );
+    GET DIAGNOSTICS v_mar_code_upd = ROW_COUNT;
+
+    -- Попълване на 2 липсващи машини (потвърдено от всички аналогични 575-6* и DC25-4FS* маршрути)
+    UPDATE public.marshruti
+    SET "Машина" = 'Монтаж 2'
+    WHERE (
+            (id = 1735 AND "Код на детайла" = '575-60007' AND "№ Операция" = 20)
+         OR (id = 1387 AND "Код на детайла" = 'DC25-4FS(18)#' AND "№ Операция" = 10)
+          )
+      AND TRIM(COALESCE("Машина", '')) = '';
+    GET DIAGNOSTICS v_mar_mach_upd = ROW_COUNT;
+
+    RAISE NOTICE 'Нормализирани интервали: sklad=%, Номенклатура=%, bom=%, marshruti(op/mach)=%, marshruti(code)=%, попълнени машини=%',
+        v_sk_upd, v_nom_upd, v_bom_upd, v_mar_ws_upd, v_mar_code_upd, v_mar_mach_upd;
 END $$;
 
 NOTIFY pgrst, 'reload schema';

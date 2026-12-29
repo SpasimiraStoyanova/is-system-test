@@ -209,10 +209,14 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
             const rawOpLower = rawOpName.toLowerCase();
             const status = String(r['Статус'] || '').trim();
             const statusLower = status.toLowerCase();
+            const operation = String(r['Операция'] || '').trim();
+            const opLower = operation.toLowerCase();
             if (
+                rawOpLower === 'система' ||
                 rawOpLower.startsWith('система (') ||
                 rawOpLower.startsWith('система(') ||
                 rawOpLower.includes('💉 система') ||
+                opLower.startsWith('опаковане') ||
                 excludedStatuses.has(statusLower)
             ) {
                 return;
@@ -224,8 +228,7 @@ async function loadAndRenderExecutiveReport(startDate, endDate) {
 
             const part = String(r['ID Детайл'] || 'Н/А').trim();
             const qty = parseFloat(r['Количество']) || 0;
-            const operation = String(r['Операция'] || '').trim();
-            const isScrap = statusLower === 'брак' || operation.toLowerCase().includes('брак');
+            const isScrap = statusLower === 'брак';
 
             if (isScrap) {
                 totalScrapQty += qty;

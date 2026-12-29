@@ -61,11 +61,11 @@ async function fetchAllResolverRows(tableName) {
 async function ensureResolverData(forceReload = false) {
     if (forceReload || !cachedBom || !cachedRoutes || !cachedSklad || !cachedInventory || !cachedNomenklatura) {
         const [bomData, routesData, skladData, invData, nomData] = await Promise.all([
-            fetchAllResolverRows('bom').catch(err => { console.error('BOM error:', err); return []; }),
-            fetchAllResolverRows('marshruti').catch(err => { console.error('Routes error:', err); return []; }),
-            fetchAllResolverRows('sklad').catch(err => { console.error('Sklad error:', err); return []; }),
-            fetchAllResolverRows('inventory').catch(err => { console.error('Inventory error:', err); return []; }),
-            fetchAllResolverRows('Номенклатура').catch(err => { console.error('Nomenklatura error:', err); return []; })
+            fetchAllResolverRows('bom'),
+            fetchAllResolverRows('marshruti'),
+            fetchAllResolverRows('sklad'),
+            fetchAllResolverRows('inventory'),
+            fetchAllResolverRows('Номенклатура')
         ]);
 
         cachedBom = bomData || [];

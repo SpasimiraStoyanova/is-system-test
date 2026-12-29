@@ -803,7 +803,7 @@ async function resolveMaterialRequest(id, encPartName) {
             .update({
                 status: 'Осигурена',
                 resolved_at: new Date().toISOString(),
-                resolved_by: 'Планьор / Админ'
+                resolved_by: (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Планьор / Админ'
             })
             .eq('id', id);
 
@@ -953,6 +953,16 @@ function initAdminSpotAuditRealtime() {
                     if (typeof playNotificationChime === 'function') playNotificationChime();
                     let diffVal = parseFloat(newRow.difference_qty) || 0;
                     let diffSign = diffVal > 0 ? '+' : '';
+                    if (Swal.isVisible()) {
+                        if (typeof showSpotAuditToast === 'function') {
+                            showSpotAuditToast(newRow);
+                        } else {
+                            Swal.mixin({ toast: true, position: 'top-end', showConfirmButton: false, timer: 8000, timerProgressBar: true })
+                                .fire({ icon: 'error', title: `🔴 Разминаване в ревизия: ${newRow.part_code || ''} (${diffSign}${diffVal} бр.)` });
+                        }
+                        checkAdminSpotAudits();
+                        return;
+                    }
 
                     Swal.fire({
                         title: '🔴 Разминаване в Ревизия!',
@@ -997,6 +1007,12 @@ function initAdminSpotAuditRealtime() {
                     const overWarnHtml = (tNotes && tNotes.over_reported_qty > 0)
                         ? `<div style="font-size:0.88em; color:#b91c1c; font-weight:700; margin-top:4px;">🚨 Надписани бройки на следваща операция: ${tNotes.over_reported_qty} бр.</div>`
                         : '';
+                    if (Swal.isVisible()) {
+                        Swal.mixin({ toast: true, position: 'top-end', showConfirmButton: false, timer: 7000, timerProgressBar: true })
+                            .fire({ icon: 'info', title: `🟢 Потвърден транзит: ${newRow.part_code || ''} (${transitQ} бр.)` });
+                        checkAdminSpotAudits();
+                        return;
+                    }
                     Swal.fire({
                         title: '🟢 Потвърден транзит на детайли!',
                         html: `
@@ -1024,6 +1040,12 @@ function initAdminSpotAuditRealtime() {
                     });
                 } else if (newRow.status === 'MATCH') {
                     if (typeof playNotificationChime === 'function') playNotificationChime();
+                    if (Swal.isVisible()) {
+                        Swal.mixin({ toast: true, position: 'top-end', showConfirmButton: false, timer: 6000, timerProgressBar: true })
+                            .fire({ icon: 'success', title: `🟢 Точна ревизия: ${newRow.part_code || ''} (${newRow.reported_qty} бр.)` });
+                        checkAdminSpotAudits();
+                        return;
+                    }
                     Swal.fire({
                         title: '🟢 Точна ревизия!',
                         html: `

@@ -845,9 +845,16 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
                 }
             } else if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
                 const hasIssue = evaluation.overReportedQty > 0 || evaluation.remainingDiff < 0;
+                let prevA2Notes = {};
+                try { prevA2Notes = JSON.parse(fallbackDiscReqs[0].notes || '{}'); } catch (e) {}
+                const a2Phase = evaluation.overReportedQty > 0
+                    ? 'over_reporting_detected'
+                    : (evaluation.remainingDiff < 0 ? 'upstream_shortage' : 'transit_confirmed');
                 const transitNotes = {
                     type: 'discrepancy',
-                    phase: hasIssue ? 'over_reporting_detected' : 'transit_confirmed',
+                    phase: a2Phase,
+                    cascade_group_id: prevA2Notes.cascade_group_id || null,
+                    branch_role: prevA2Notes.branch_role || null,
                     reported_by_part: partName,
                     reported_qty: auditNotes.reported_qty,
                     reported_by_op_num: reportedOpNum,
@@ -911,9 +918,14 @@ async function handleAutoDeficitAuditResult(audit, auditNotes, reportedQty, work
             const alertReasons = `🚨 Внимание: Оп. ${upstreamOpNum} (${upstreamOpName}) на ${upstreamMachine} потвърди физическа наличност от ${evaluation.reportedQty} бр. (очаквани ${evaluation.expectedQty} бр.)! Грешка при отчет на Оп. ${reportedOpNum} (${reportedOpName}) - надписани ${rawMissingQty} бр. Сигнал към Началник смяна.`;
 
             if (fallbackDiscReqs && fallbackDiscReqs.length > 0) {
+                let prevBNotes = {};
+                try { prevBNotes = JSON.parse(fallbackDiscReqs[0].notes || '{}'); } catch (e) {}
+                alertNotes.cascade_group_id = prevBNotes.cascade_group_id || null;
+                alertNotes.branch_role = prevBNotes.branch_role || null;
                 const { error: reqOverUpdErr } = await client
                     .from('material_requests')
                     .update({
+                        target_part: partName,
                         target_machine: reportedMachine || 'Склад',
                         target_op_num: String(reportedOpNum),
                         target_op_name: reportedOpName,

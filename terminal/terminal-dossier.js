@@ -738,6 +738,7 @@ function parseDossierUtcDate(raw) {
         const [y, m, d] = s.split('-').map(Number);
         return new Date(y, m - 1, d, 12, 0, 0);
     }
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)) s = s.replace(/\s+/, 'T');
     if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
         s += 'Z';
     }
@@ -954,8 +955,11 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const manualScraps = Array.isArray(draftDetails.manualScrapEvents) ? draftDetails.manualScrapEvents : [];
     const adminViolations = Array.isArray(draftDetails.adminViolations) ? draftDetails.adminViolations : [];
 
-    // 3S Одити + Звена (поддържа 1 или повече звена в audit_3s_workers)
-    const worker3sRows = (workers3sRes.data || []).filter(w => dossierNorm(w.worker_name) === displayNameNorm || dossierNorm(w.worker_name) === targetNameNorm);
+    // 3S Одити + Звена (поддържа 1 или повече звена в audit_3s_workers — по име или имейл)
+    const worker3sRows = (workers3sRes.data || []).filter(w => {
+        const wKey = dossierNorm(w.worker_name);
+        return wKey && (wKey === displayNameNorm || wKey === targetNameNorm || wKey === targetEmail);
+    });
     const savedIndState = Array.isArray(draftDetails.indAuditsState) ? draftDetails.indAuditsState : [];
     const myIndAudits = allAudits
         .filter(a => a.target_type !== 'area' && (dossierNorm(a.target_name) === targetEmail || dossierNorm(a.target_name) === displayNameNorm))
@@ -974,26 +978,36 @@ async function buildLiveDigitalCardHtml(email, workerName, dossierSalaryRes = nu
     const unexcusedMissingCount = missingReports.filter(m => !m.isExcused).length;
     const totalScrapFaultCount = myScrapFaults.length + manualScraps.length;
 
-    const locRuleRow = (rulesRes && Array.isArray(rulesRes.data)) ? rulesRes.data.find(r => r.rule_code === 'LOCATION_CHECKIN') : null;
-    const locRuleActive = locRuleRow ? (locRuleRow.is_active !== false) : true;
-    const locRuleThreshold = locRuleRow ? (parseInt(locRuleRow.threshold, 10) || 0) : 0;
-    const locRulePenalty = locRuleRow ? (parseFloat(locRuleRow.penalty_amount) || 0) : 15;
+    const rulesList = (rulesRes && Array.isArray(rulesRes.data)) ? rulesRes.data : [];
+    const getRuleCfg = (code, defThreshold, defPenalty) => {
+        const row = rulesList.find(r => r.rule_code === code);
+        if (!row) return { active: true, threshold: defThreshold, penalty: defPenalty };
+        const thRaw = (row.threshold !== undefined && row.threshold !== null && String(row.threshold).trim() !== '') ? parseInt(row.threshold, 10) : NaN;
+        const penRaw = (row.penalty_amount !== undefined && row.penalty_amount !== null && String(row.penalty_amount).trim() !== '') ? parseFloat(row.penalty_amount) : NaN;
+        return {
+            active: row.is_active !== false,
+            threshold: isNaN(thRaw) ? defThreshold : Math.max(0, thRaw),
+            penalty: isNaN(penRaw) ? defPenalty : Math.max(0, penRaw)
+        };
+    };
 
     const sf = window.MesSalaryFormula;
-    const discCalc = sf.calcDisciplinePoints({
-        lates: unexcusedLatesCount,
-        locViolations: unexcusedLocViolations.length,
-        locRuleActive,
-        locRuleThreshold,
-        locRulePenalty,
-        missingReports: unexcusedMissingCount,
-        wrongReports: totalWrongReportsCount,
-        scrapFaults: totalScrapFaultCount,
-        adminViolations: adminViolations.length + audit3sViolations.length
-    });
-    const { lateDed, locDed, missDed, wrongDed, scrapDed, adminDed } = discCalc;
+    const cDef = sf.BONUS_CONSTANTS;
+    const lateRuleCfg = getRuleCfg('LATE_ARRIVAL', cDef.LATE_TOLERANCE, cDef.LATE_DEDUCTION);
+    const locRuleCfg = getRuleCfg('LOCATION_CHECKIN', cDef.LOCATION_VIOLATION_TOLERANCE, cDef.LOCATION_VIOLATION_DEDUCTION);
+    const missRuleCfg = getRuleCfg('MISSING_REPORT', cDef.MISSING_REPORT_TOLERANCE, cDef.MISSING_REPORT_DEDUCTION);
+    const wrongRuleCfg = getRuleCfg('WRONG_REPORT_ERR', 0, cDef.WRONG_REPORT_DEDUCTION);
+    const scrapRuleCfg = getRuleCfg('OPERATOR_SCRAP', 0, cDef.SCRAP_DEDUCTION);
+    const adminRuleCfg = getRuleCfg('ADMIN_VIOLATION', 0, cDef.ADMIN_VIOLATION_DEDUCTION);
+
+    const lateDed = lateRuleCfg.active ? Math.max(0, unexcusedLatesCount - lateRuleCfg.threshold) * lateRuleCfg.penalty : 0;
+    const locDed = locRuleCfg.active ? Math.max(0, unexcusedLocViolations.length - locRuleCfg.threshold) * locRuleCfg.penalty : 0;
+    const missDed = missRuleCfg.active ? Math.max(0, unexcusedMissingCount - missRuleCfg.threshold) * missRuleCfg.penalty : 0;
+    const wrongDed = wrongRuleCfg.active ? totalWrongReportsCount * wrongRuleCfg.penalty : 0;
+    const scrapDed = scrapRuleCfg.active ? totalScrapFaultCount * scrapRuleCfg.penalty : 0;
     const totalAdminViolationCount = adminViolations.length + audit3sViolations.length;
-    const disciplinePts = discCalc.points;
+    const adminDed = adminRuleCfg.active ? totalAdminViolationCount * adminRuleCfg.penalty : 0;
+    const disciplinePts = Math.max(0, Math.round((100 - (lateDed + locDed + missDed + wrongDed + scrapDed + adminDed)) * 100) / 100);
 
     const mySectors = [];
     const addSector = (s) => {

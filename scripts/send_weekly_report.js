@@ -4,7 +4,10 @@
  */
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://zdythzcgcjxwbxufunuh.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || 'sb_publishable_aC5qieViR7f1WvtFQQhoBg_Uk7BHN0I';
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+if (!SUPABASE_KEY) {
+    throw new Error('Missing SUPABASE_SERVICE_ROLE_KEY environment variable! Refusing to run with an anonymous fallback key.');
+}
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const RECIPIENT_EMAIL = process.env.RECIPIENT_EMAIL || 'sstoyanova.amci@gmail.com';
 
@@ -164,14 +167,15 @@ async function run() {
         }
     });
 
+    const normKey = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const invStockByKey = {};
     const invDisplayCodeByNorm = {};
     inventory.forEach(inv => {
-        const rawCode = String(inv['ID Детайл'] || '').trim();
-        const code = rawCode.toLowerCase();
+        const rawCode = String(inv['ID Детайл'] || '').replace(/\s+/g, ' ').trim();
+        const code = normKey(rawCode);
         if (!code) return;
         if (!invDisplayCodeByNorm[code]) invDisplayCodeByNorm[code] = rawCode;
-        const opKey = String(inv['Операция'] || '').trim().toLowerCase() || 'готов продукт';
+        const opKey = normKey(inv['Операция']) || 'готов продукт';
         const qty = parseFloat(inv['Количество']) || 0;
         const key = `${code}||${opKey}`;
         invStockByKey[key] = (invStockByKey[key] || 0) + qty;
@@ -179,11 +183,11 @@ async function run() {
 
     const bufferMap = {};
     skladBufferi.forEach(b => {
-        const rawCode = String(b['ID Детайл'] || '').trim();
-        const code = rawCode.toLowerCase();
+        const rawCode = String(b['ID Детайл'] || '').replace(/\s+/g, ' ').trim();
+        const code = normKey(rawCode);
         if (!code) return;
-        const opRaw = String(b['Операция'] || '').trim();
-        const opKey = opRaw ? opRaw.toLowerCase() : 'готов продукт';
+        const opRaw = String(b['Операция'] || '').replace(/\s+/g, ' ').trim();
+        const opKey = opRaw ? normKey(opRaw) : 'готов продукт';
         const minStock = parseFloat(b['Буфер']) || 0;
         bufferMap[`${code}||${opKey}`] = {
             code: invDisplayCodeByNorm[code] || rawCode,
@@ -195,7 +199,7 @@ async function run() {
     const criticalParts = [];
     Object.values(bufferMap).forEach(buf => {
         if (buf.minStock <= 0) return;
-        const stock = invStockByKey[`${buf.code.toLowerCase()}||${buf.opKey}`] || 0;
+        const stock = invStockByKey[`${normKey(buf.code)}||${buf.opKey}`] || 0;
         if (stock < buf.minStock) {
             criticalParts.push({
                 code: buf.code,

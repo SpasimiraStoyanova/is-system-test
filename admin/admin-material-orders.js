@@ -428,7 +428,7 @@ window.receiveMaterialOrder = async function(orderId) {
             Swal.fire({
                 icon: 'success',
                 title: 'Успешно заприходено!',
-                html: `Материалът <b>${escapeMatHtml(skRow['ID Детайл'])}</b> (+${confirmedQty} ${escapeMatHtml(unit)}) е добавен към наличността в склада.`,
+                html: `Материалът <b>${escapeMatHtml((skRow && skRow['ID Детайл']) || rpcRes.material || materialName)}</b> (+${confirmedQty} ${escapeMatHtml(unit)}) е добавен към наличността в склада.`,
                 timer: 2500,
                 showConfirmButton: false
             });
@@ -505,9 +505,8 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
     // Търсим детайла в кеша или в базата
     if (materialCode) {
         try {
-            const { data: skRows } = await client.from('sklad').select('*').eq('ID Детайл', materialCode);
-            if (skRows && skRows.length > 0) {
-                const s = skRows[0];
+            const s = await findSkladRowByMaterial(materialCode);
+            if (s) {
                 currentStock = parseFloat(s['Остатък']) || 0;
                 minStock = parseFloat(s['Минимално количество']) || 0;
                 unit = s['Мерна единица'] || 'бр.';
@@ -518,7 +517,8 @@ window.openCreateMaterialOrderModal = async function(prefillMaterial = '', recom
         // Ако packSize е празен, проверяваме в Номенклатура
         if (!packSize) {
             try {
-                const { data: nomRows } = await client.from('Номенклатура').select('pack_size, Единици').eq('ID Детайл', materialCode);
+                const safeNomCode = String(materialCode || '').trim().replace(/[\\%_]/g, '\\$&');
+                const { data: nomRows } = await client.from('Номенклатура').select('pack_size, Единици').ilike('ID Детайл', safeNomCode);
                 if (nomRows && nomRows.length > 0) {
                     if (nomRows[0].pack_size) packSize = nomRows[0].pack_size;
                     if (nomRows[0]['Единици'] && unit === 'бр.') unit = nomRows[0]['Единици'];

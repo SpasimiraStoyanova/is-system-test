@@ -470,9 +470,9 @@ async function renderArchivesTab() {
                         <button class="action-btn" onclick="downloadArchive(${safeId})" style="background:#10b981; color:#fff; padding:7px 14px; border-radius:6px; cursor:pointer; border:none; font-weight:800; font-size:0.85em; display:inline-flex; align-items:center; gap:5px;" title="Сваляне на Excel с 2 листа: BOM йерархия и склад">
                             <i class="fas fa-file-excel"></i> 📥 Ексел
                         </button>
-                        <button data-name="${encName}" data-year="${encYear}" onclick="deleteArchive(${safeId}, decodeURIComponent(this.dataset.name), decodeURIComponent(this.dataset.year))" style="background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; padding:7px 10px; cursor:pointer; font-size:0.85em;" title="Изтрий този архив">
+                        ${(typeof window.isViewerMode === 'function' && window.isViewerMode()) ? '' : `<button data-name="${encName}" data-year="${encYear}" onclick="deleteArchive(${safeId}, decodeURIComponent(this.dataset.name), decodeURIComponent(this.dataset.year))" style="background:#fee2e2; color:#b91c1c; border:none; border-radius:6px; padding:7px 10px; cursor:pointer; font-size:0.85em;" title="Изтрий този архив">
                             <i class="fas fa-trash"></i>
-                        </button>
+                        </button>`}
                     </div>
                 </td>
             </tr>

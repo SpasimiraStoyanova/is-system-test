@@ -419,7 +419,9 @@ async function loadData() {
         globalState.completedTargetItems = Object.values(completedMap);
         globalState.completedTargetItems.sort((a,b) => a.detailName.localeCompare(b.detailName));
         
-        await reconcileScheduleSurplus();
+        // ВАЖНО: Автоматичното триене/намаляване на квоти при 20-сек. опресняване е спряно,
+        // за да не се трият бъдещи планови задачи при смяна на избрания месец.
+        // Почистването се стартира само изрично от бутона triggerManualReconcile().
 
         renderCalendarUI();
 

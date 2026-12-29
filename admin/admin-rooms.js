@@ -289,9 +289,15 @@ ALTER TABLE public.factory_tools ADD COLUMN IF NOT EXISTS room_number TEXT;
 ALTER TABLE public.factory_tools ADD COLUMN IF NOT EXISTS room_name TEXT;
 ALTER TABLE public.factory_tools ADD COLUMN IF NOT EXISTS location_detail TEXT;
 ALTER TABLE public.factory_rooms ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Allow all on factory_rooms" ON public.factory_rooms FOR ALL USING (true) WITH CHECK (true);
-GRANT ALL ON public.factory_rooms TO anon, authenticated;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;`;
+DROP POLICY IF EXISTS "Allow all on factory_rooms" ON public.factory_rooms;
+DROP POLICY IF EXISTS "op_ro_select_all" ON public.factory_rooms;
+DROP POLICY IF EXISTS "op_ro_admin_write" ON public.factory_rooms;
+CREATE POLICY "op_ro_select_all" ON public.factory_rooms FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "op_ro_admin_write" ON public.factory_rooms FOR ALL TO authenticated
+    USING (public.is_admin() AND NOT public.is_admin_viewer())
+    WITH CHECK (public.is_admin() AND NOT public.is_admin_viewer());
+GRANT SELECT ON public.factory_rooms TO anon, authenticated;
+GRANT INSERT, UPDATE, DELETE ON public.factory_rooms TO authenticated;`;
 
     navigator.clipboard.writeText(sqlText).then(() => {
         Swal.fire('Копирано!', 'SQL кодът е копиран в клипборда. Поставете го в Supabase SQL Editor.', 'success');
@@ -2408,11 +2414,12 @@ window.printRoomPassport = function (roomNumber) {
         </html>
     `;
 
-    let win = window.open('', '_blank', 'noopener,noreferrer');
+    let win = window.open('', '_blank');
     if (!win) {
         Swal.fire('Блокиран изскачащ прозорец', 'Моля, разрешете изскачащите прозорци (pop-ups) в браузъра, за да разпечатате описа.', 'warning');
         return;
     }
     win.document.write(printHtml);
     win.document.close();
+    try { win.opener = null; } catch (e) {}
 };

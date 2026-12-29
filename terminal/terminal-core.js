@@ -606,6 +606,17 @@ async function promptLocationResolution(geoInfo, getLocationFn) {
 
 function resetTerminalStateOnClockOut() {
     try { localStorage.removeItem('mes_last_task_idle_start'); } catch(e){}
+    try { sessionStorage.removeItem('mes_ack_reqs'); } catch(e){}
+    try { sessionStorage.removeItem('mes_claimed_card_by_op'); } catch(e){}
+    window._claimedCardIdByOp = {};
+    window._draftQtyValues = {};
+    window._draftReconcileValues = {};
+    window.pendingIdleTaskReminder = null;
+    window._hasCompletedInitialTerminalLoad = false;
+    window._termLiveDigitalCardHtml = '';
+    if (typeof window.resetUnblockTrackerForScope === 'function') {
+        try { window.resetUnblockTrackerForScope(); } catch(e){}
+    }
     activeTaskId = null;
     if (Array.isArray(globalTasks)) {
         globalTasks.forEach(t => { t.isTaken = false; });

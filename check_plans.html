@@ -4,23 +4,30 @@
     <meta charset="utf-8">
     <title>Проверка на планове</title>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="shared/supabase.js"></script>
+    <script src="admin/admin-subpage-auth.js"></script>
 </head>
 <body>
     <button onclick="run()">Провери планове</button>
     <pre id="out" style="font-family: monospace; white-space: pre-wrap;"></pre>
     <script>
-        const SUPABASE_URL = 'https://zdythzcgcjxwbxufunuh.supabase.co';
-        const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkeXRoemNnY2p4d2J4dWZ1bnVoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTcxNTMsImV4cCI6MjA5NjE5MzE1M30.XGZX5DHhJCGz9X5s__3iuSghukjanyJmGKv8MLig_jE';
-        const client = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+        const client = window.MesSupabase.createClient({
             auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        });
+
+        let authReady = null;
+        document.addEventListener('DOMContentLoaded', () => {
+            if (typeof window.ensureAdminSubpageAuth === 'function') {
+                authReady = window.ensureAdminSubpageAuth(client);
+            }
         });
 
         async function run() {
             const out = document.getElementById('out');
             out.textContent = 'Зареждане...\n';
             try {
-                const { data: plans, error } = await client.from('plan').select('*');
-                if (error) throw error;
+                if (authReady) await authReady;
+                const plans = await window.MesSupabase.fetchAllRows(client, 'plan', '*');
 
                 const myPlans = (plans || []).filter(p =>
                     String(p['Вътрешно име'] || '').trim().toLowerCase() === 'статорен пак. вар. 11' ||
@@ -38,6 +45,5 @@
             }
         }
     </script>
-    <script src="admin/admin-subpage-auth.js"></script>
 </body>
 </html>

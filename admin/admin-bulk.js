@@ -118,12 +118,14 @@
             for (const order of toAccept) {
                 const { data: rpcRes, error: rpcErr } = await client.rpc('accept_material_order_atomic', {
                     p_order_id: order.id,
-                    p_accept_date: todayStr
+                    p_qty: null,
+                    p_accept_date: todayStr,
+                    p_admin_name: (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор'
                 });
                 if (rpcErr) {
                     const em = String(rpcErr.message || '');
                     if (rpcErr.code === 'PGRST202' || rpcErr.code === '42883' || em.includes('accept_material_order_atomic')) {
-                        throw new Error('Първо изпълнете SQL скрипта setup_atomic_warehouse_rpcs_v4.sql в Supabase.');
+                        throw new Error('Първо изпълнете SQL скрипта setup_fixes_v9.sql в Supabase.');
                     }
                     throw rpcErr;
                 }

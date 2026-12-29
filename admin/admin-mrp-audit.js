@@ -704,6 +704,9 @@ window.openMaterialDossier = async function (materialCode) {
             client.from('Номенклатура').select('*').ilike('ID Детайл', safeDosCode)
         ]);
 
+        const firstDosErr = [skRes, invRes, bufRes, routeRes, porRes, bomRes, nomParentRes, nomDetailRes].find(r => r && r.error)?.error;
+        if (firstDosErr) throw firstDosErr;
+
         const skItem = (skRes.data && skRes.data.length > 0) ? skRes.data[0] : null;
         const invRows = invRes.data || [];
         const bufRows = bufRes.data || [];

@@ -530,6 +530,8 @@ async function renameBoxByIndex(idx) {
     });
 
     if (newBoxNum && newBoxNum.trim() !== oldBoxNum) {
+        if (window._isPackingSubmitting) return;
+        window._isPackingSubmitting = true;
         let cleanNewBox = newBoxNum.trim();
         Swal.fire({ title: 'Преименуване...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
@@ -538,6 +540,7 @@ async function renameBoxByIndex(idx) {
                 .from('otcheti')
                 .update({ "Операция": "Опаковане - Кашон № " + cleanNewBox })
                 .eq('Статус', 'Отчетено')
+                .eq('Операция', 'Опаковане - Кашон № ' + oldBoxNum)
                 .in('id', reportIds)
                 .select('id');
             
@@ -551,6 +554,8 @@ async function renameBoxByIndex(idx) {
             });
         } catch (err) {
             Swal.fire('Грешка при преименуване', err.message, 'error');
+        } finally {
+            window._isPackingSubmitting = false;
         }
     }
 }
@@ -577,6 +582,8 @@ async function unpackBoxByIndex(idx) {
         cancelButtonText: 'Отказ'
     }).then(async (res) => {
         if (res.isConfirmed) {
+            if (window._isPackingSubmitting) return;
+            window._isPackingSubmitting = true;
             Swal.fire({ title: 'Разопаковане...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
             try {
@@ -584,12 +591,24 @@ async function unpackBoxByIndex(idx) {
                     .from('otcheti')
                     .update({ "Операция": "Опаковане" })
                     .eq('Статус', 'Отчетено')
+                    .eq('Операция', 'Опаковане - Кашон № ' + boxNum)
                     .in('id', reportIds)
-                    .select('id');
+                    .select('id, "ID План"');
                 
                 if (updErr) throw updErr;
                 if (!updatedRows || updatedRows.length === 0) {
                     throw new Error('Не бяха открити записи за разопаковане на този кашон.');
+                }
+
+                // Връщаме евентуално вече маркиран като '📦 Опакован' план обратно на 'Завършен'
+                const affectedPlanIds = Array.from(new Set(
+                    updatedRows
+                        .flatMap(r => String(r['ID План'] || '').split(/\s*,\s*/))
+                        .map(s => s.trim())
+                        .filter(s => /^\d+$/.test(s))
+                ));
+                if (affectedPlanIds.length > 0) {
+                    await client.from('plan').update({ 'Статус': 'Завършен' }).in('id', affectedPlanIds).eq('Статус', '📦 Опакован');
                 }
 
                 Swal.fire('Разопакован!', `Детайлите от Кашон № ${escapeHtml(boxNum)} бяха върнати в чакащи за кашон.`, 'success').then(() => {
@@ -597,6 +616,8 @@ async function unpackBoxByIndex(idx) {
                 });
             } catch (err) {
                 Swal.fire('Грешка при разопаковане', err.message, 'error');
+            } finally {
+                window._isPackingSubmitting = false;
             }
         }
     });

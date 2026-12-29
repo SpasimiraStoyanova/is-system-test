@@ -108,8 +108,8 @@ window.tryPromoteWaitingParentBarriers = async function(cascadeGroupId, pendingS
             const { data } = await client
                 .from('material_requests')
                 .select('*')
-                .eq('status', 'Чакаща')
-                .limit(200);
+                .in('status', ['Чакаща', 'Обработва се'])
+                .limit(500);
             rows = data || [];
         }
 
@@ -118,7 +118,8 @@ window.tryPromoteWaitingParentBarriers = async function(cascadeGroupId, pendingS
         const openTargetKeys = new Set();
 
         rows.forEach(r => {
-            if (String(r.status || '').trim() !== 'Чакаща') return;
+            const rStatus = String(r.status || '').trim();
+            if (rStatus !== 'Чакаща' && rStatus !== 'Обработва се') return;
             let notes = {};
             try { notes = JSON.parse(r.notes || '{}'); } catch (e) {}
             if (!notes || notes.type !== 'discrepancy') return;
@@ -252,7 +253,11 @@ window.autoResolveAndonForTask = async function(taskData, val, claimedReqId = nu
                     // Safeguard 2: Никога не затваряме заявка за разминаване от детайла, който я е генерирал (само от входящия/предходния детайл!)
                     if (normalizeStr(req.part_name) === taskPartNorm && normalizeStr(tPart) !== taskPartNorm) continue;
 
-                    const reqTargetOpNum = parseInt(tObj.target_op_num || req.target_op_num) || 0;
+                    const rawReqOpStr = String(tObj.target_op_num !== undefined && tObj.target_op_num !== null ? tObj.target_op_num : (req.target_op_num || '')).trim();
+                    const reqTargetMachStr = String(tObj.target_machine || req.target_machine || '').trim().toLowerCase();
+                    if (reqTargetMachStr === 'склад' || reqTargetMachStr === 'склад материали') continue;
+                    const reqTargetOpNum = parseInt(rawReqOpStr, 10) || 0;
+                    if (claimedReqId && String(req.id) !== String(claimedReqId)) continue;
                     if (tPart && normalizeStr(tPart) === taskPartNorm && (reqTargetOpNum === 0 || reqTargetOpNum === taskOpNum)) {
                         const origMissingQty = parseFloat(tObj.missing_qty) || 0;
                         const resolvedQtyNum = Math.max(0, parseFloat(val) || 0);
@@ -263,7 +268,10 @@ window.autoResolveAndonForTask = async function(taskData, val, claimedReqId = nu
                             const nextCascadeOp = tObj.remaining_cascade_ops[0];
                             const remaining = tObj.remaining_cascade_ops.slice(1);
                             const nextPart = nextCascadeOp.part || tPart;
-                            const nextStepQty = nextCascadeOp.missingQty || (origMissingQty > 0 ? Math.min(origMissingQty, resolvedQtyNum) : resolvedQtyNum) || origMissingQty;
+                            const rawNextQty = parseFloat(nextCascadeOp.missingQty) || 0;
+                            const nextStepQty = (origMissingQty > 0 && remainingAfterThis > 0)
+                                ? Math.max(1, Math.min(rawNextQty || resolvedQtyNum, resolvedQtyNum))
+                                : (rawNextQty || resolvedQtyNum || origMissingQty);
                             const partialWarn = (origMissingQty > 0 && remainingAfterThis > 0)
                                 ? ` (Внимание: отчетени ${resolvedQtyNum} от ${origMissingQty} бр., остават ${remainingAfterThis} бр. на ${tPart} Оп. ${taskOpNum})`
                                 : '';

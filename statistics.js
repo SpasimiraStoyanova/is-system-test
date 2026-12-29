@@ -83,6 +83,8 @@ function normRouteKey(detail, operation) {
 
 function isSystemReportRow(row) {
     if (!row) return true;
+    const planId = String(row['ID План'] || '').trim().toUpperCase();
+    if (planId.startsWith('PROBA_')) return true;
     const op = String(row['Оператор'] || '').trim().toUpperCase();
     return op === 'СИСТЕМА' || op.startsWith('СИСТЕМА ') || op.startsWith('СИСТЕМА(') || op.includes('💉 СИСТЕМА') || op.includes('СИСТЕМА (');
 }

@@ -144,6 +144,7 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
                 ${typeof escapeHtml === 'function' ? escapeHtml(actionLabel) : String(actionLabel || '').replace(/[&<>"']/g, '')}
             </div>
             <input id="swalFinancePinInp" type="password" name="fin_pin_unlock" autocomplete="new-password" data-lpignore="true" placeholder="Въведете парола / ПИН..." class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; text-align:center; font-size:1.25em; letter-spacing:4px; font-weight:800;">
+            ${(typeof window.canChangeFinancePin === 'function' && window.canChangeFinancePin()) ? `<div style="margin-top:10px; font-size:0.8em;"><a href="#" onclick="event.preventDefault(); Swal.close(); setTimeout(() => { if(window.openUnlockFinancePinModal) window.openUnlockFinancePinModal(); }, 60);" style="color:#0369a1; font-weight:700; text-decoration:underline;">🔓 Отключи блокиран финансов ПИН</a></div>` : ''}
         `,
         showCancelButton: true,
         confirmButtonText: '🔓 Отключи',
@@ -181,7 +182,7 @@ window.promptUnlockFinancePin = async function (actionLabel = 'Достъп до
                     return false;
                 }
                 if (data !== true) {
-                    Swal.showValidationMessage('❌ Грешен ПИН / парола!');
+                    Swal.showValidationMessage('❌ Грешен ПИН / парола! (След 5 поредни грешни опита достъпът се заключва до отмяна от администратор.)');
                     return false;
                 }
                 return true;
@@ -221,8 +222,8 @@ window.openChangeFinancePinModal = async function () {
                     <input id="swalFinOldPin" type="password" name="fin_old_pin" autocomplete="current-password" data-lpignore="true" placeholder="••••••" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em;">
                 </div>
                 <div>
-                    <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Нова парола / ПИН (поне 4 символа):</label>
-                    <input id="swalFinNewPin1" type="password" name="fin_new_pin_1" autocomplete="new-password" data-lpignore="true" placeholder="Минимум 4 символа" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em;">
+                    <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Нова парола / ПИН (поне 6 символа):</label>
+                    <input id="swalFinNewPin1" type="password" name="fin_new_pin_1" autocomplete="new-password" data-lpignore="true" placeholder="Минимум 6 символа" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box; padding:9px 12px; height:40px; font-size:1.05em;">
                 </div>
                 <div>
                     <label style="font-weight:700; color:#334155; display:block; margin-bottom:4px;">Повторете новата парола / ПИН:</label>
@@ -275,8 +276,8 @@ window.openChangeFinancePinModal = async function () {
                 Swal.showValidationMessage('Въведете текущата финансова парола.');
                 return false;
             }
-            if (new1.length < 4) {
-                Swal.showValidationMessage('Новата парола трябва да е поне 4 символа.');
+            if (new1.length < 6) {
+                Swal.showValidationMessage('Новата парола трябва да е поне 6 символа.');
                 return false;
             }
             if (new1 !== new2) {
@@ -1602,17 +1603,23 @@ async function loadCurrentTableData(forceRefresh = false, silent = false) {
                 if (stLower === 'отчетено' && opLower.startsWith('опаковане') && pQty > 0) {
                     totalUnshippedPackedByCode[codeLower] = (totalUnshippedPackedByCode[codeLower] || 0) + pQty;
                     if (pId) {
-                        let pkKey = pId + '_' + codeLower;
-                        packedByPlanAndCode[pkKey] = (packedByPlanAndCode[pkKey] || 0) + pQty;
+                        const splitPlanIds = pId.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean);
+                        splitPlanIds.forEach(spId => {
+                            let pkKey = spId + '_' + codeLower;
+                            packedByPlanAndCode[pkKey] = (packedByPlanAndCode[pkKey] || 0) + pQty;
+                        });
                     }
                 }
 
                 if (/Опаковане - Кашон №/i.test(op)) {
-                    let key = pId + '_' + codeUpper;
-                    if (!packMap[key]) packMap[key] = {};
                     let boxMatch = op.match(/Опаковане - Кашон №\s*(.+)/i);
                     let boxNum = boxMatch ? boxMatch[1] : '?';
-                    packMap[key][boxNum] = (packMap[key][boxNum] || 0) + pQty;
+                    const splitPlanIds = pId ? pId.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean) : [''];
+                    splitPlanIds.forEach(spId => {
+                        let key = spId + '_' + codeUpper;
+                        if (!packMap[key]) packMap[key] = {};
+                        packMap[key][boxNum] = (packMap[key][boxNum] || 0) + pQty;
+                    });
                 }
             });
 
@@ -2260,7 +2267,7 @@ function buildDynamicTableRow(item, trueIndex, config) {
             else if (val === 'Проверка локация') td.innerHTML = `<span style="background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe; padding:4px 10px; border-radius:12px; font-weight:800; font-size:0.9em;">📍 ${val}</span>`;
             else td.innerText = val; row.appendChild(td); return;
         }
-        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && val.includes(',')) { let coords = encodeURIComponent(val.replace(/\s/g, '')); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
+        if (currentTab === 'chekiraniya' && f.name === 'Локация' && val && /^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/.test(String(val))) { let coords = encodeURIComponent(String(val).replace(/\s/g, '')); td.innerHTML = `<a href="https://www.google.com/maps?q=${coords}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; font-weight:bold; text-decoration:none;">📍 Карта</a>`; row.appendChild(td); return; }
         if (currentTab === 'chekiraniya' && f.name === 'Бележка' && val && (val.includes('ИЗВЪН ОБЕКТА') || val.includes('ЛИПСВА') || val.includes('GPS') || val.includes('ОБХВАТ') || val.includes('НЕПРАВИЛНО'))) { td.innerHTML = `<b style="color:#dc2626;">${escapeHtml(val)}</b>`; row.appendChild(td); return; }
         if (typeof val === 'string' && /^https?:\/\//i.test(val.trim())) { td.innerHTML = `<a href="${escapeHtml(val.trim())}" target="_blank" rel="noopener noreferrer" style="background:#e0e7ff; color:#4338ca; padding:5px 12px; border-radius:6px; font-weight:800; text-decoration:none; font-size:0.85em; display:inline-block;">🔗 Отвори</a>`; row.appendChild(td); return; }
         if ((currentTab === 'plan' || currentTab === 'nomenklatura' || currentTab === 'sklad_inventory' || currentTab === 'sklad') && f.name === 'ID Детайл' && val) {
@@ -3644,13 +3651,23 @@ async function saveForm(e) {
             }
 
             if (currentTab === 'porachki' && payload['Статус'] === 'Прието') {
-                const { data: insertedOrderRows, error } = await client.from(config.table).insert(inserts).select('id');
+                const insertPayload = { ...payload, 'Статус': 'Поръчано', 'Дата на приемане': null };
+                const { data: insertedOrderRows, error } = await client.from(config.table).insert([insertPayload]).select('id');
                 if (error) throw error;
+                const newOrderId = insertedOrderRows && insertedOrderRows[0] && insertedOrderRows[0].id;
                 try {
-                    await applyPorachkaSkladIncrement(payload['Материал'], payload['Количество']);
+                    const todayStr = payload['Дата на приемане'] || formatLocalYmd(new Date());
+                    const { data: rpcRes, error: rpcErr } = await client.rpc('accept_material_order_atomic', {
+                        p_order_id: newOrderId,
+                        p_qty: parseFloat(payload['Количество']) || null,
+                        p_accept_date: todayStr,
+                        p_admin_name: (typeof getAdminDisplayName === 'function') ? getAdminDisplayName() : 'Администратор'
+                    });
+                    if (rpcErr) throw rpcErr;
+                    if (!rpcRes || rpcRes.ok !== true) throw new Error((rpcRes && rpcRes.error) || 'Неуспешно приемане на поръчката.');
                 } catch (skladErr) {
-                    if (insertedOrderRows && insertedOrderRows[0] && insertedOrderRows[0].id !== undefined) {
-                        await client.from(config.table).delete().eq('id', insertedOrderRows[0].id);
+                    if (newOrderId !== undefined && newOrderId !== null) {
+                        await client.from(config.table).delete().eq('id', newOrderId);
                     }
                     throw skladErr;
                 }
@@ -3662,9 +3679,9 @@ async function saveForm(e) {
         }
 
         if (currentTab === 'porachki') {
-            let isNewOrder = !isEditMode;
+            let isNewOrdered = !isEditMode && payload['Статус'] === 'Поръчано';
             let isChangedToPorachano = isEditMode && payload['Статус'] === 'Поръчано' && globalRows[editingIndex]['Статус'] !== 'Поръчано';
-            if (isNewOrder || isChangedToPorachano) {
+            if (isNewOrdered || isChangedToPorachano) {
                 let recipient = payload['Имейл на доставчик'] || '';
                 let materialName = payload['Материал'] || '';
                 let orderQty = payload['Количество'] || 0;
@@ -3860,8 +3877,12 @@ window.openLogisticsModal = async function () {
                 packRes.data.forEach(p => {
                     let pId = String(p['ID План'] || '').trim();
                     let code = String(p['ID Детайл']).trim().toUpperCase();
-                    let key = pId + '_' + code;
-                    packMap[key] = (packMap[key] || 0) + (parseFloat(p['Количество']) || 0);
+                    let qty = parseFloat(p['Количество']) || 0;
+                    const splitPlanIds = pId ? pId.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean) : [''];
+                    splitPlanIds.forEach(spId => {
+                        let key = spId + '_' + code;
+                        packMap[key] = (packMap[key] || 0) + qty;
+                    });
                 });
                 rows.forEach(r => {
                     if (r['__total_packed'] === undefined) {
@@ -3985,13 +4006,62 @@ window.massLogisticsAction = async function (month, year) {
 };
 
 function escapeHtml(str) {
+    if (window.MesHtml && typeof window.MesHtml.escapeHtml === 'function') {
+        return window.MesHtml.escapeHtml(str);
+    }
     if (str === undefined || str === null) return '';
     return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
+        .replace(/'/g, '&#39;');
 }
 window.escapeHtml = escapeHtml;
+
+// Отключване на трайно блокиран финансов ПИН/парола (само за пълен администратор)
+window.openUnlockFinancePinModal = async function () {
+    if (typeof window.isViewerMode === 'function' && window.isViewerMode()) {
+        return window.showViewerReadOnlyAlert();
+    }
+    if (!window.canChangeFinancePin()) {
+        return Swal.fire('🔒 Ограничен достъп', 'Само оторизиран администратор може да отключва финансовата парола.', 'warning');
+    }
+    Swal.fire({ title: 'Проверка на заключени акаунти...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+        const { data: rows, error } = await client.rpc('get_finance_pin_lock_statuses');
+        if (error) throw error;
+        const lockedRows = (rows || []).filter(r => r && r.is_locked);
+        if (lockedRows.length === 0) {
+            return Swal.fire('✅ Няма заключени акаунти', 'Всички администраторски акаунти имат свободен достъп до финансовия ПИН.', 'info');
+        }
+        const optionsHtml = lockedRows.map(r => `<option value="${escapeHtml(r.user_key)}">${escapeHtml(r.user_key)} (${Number(r.failed_count || 0)} грешни опита)</option>`).join('');
+        const { value: selectedUser } = await Swal.fire({
+            title: '🔓 Отключване на финансов ПИН',
+            html: `
+                <div style="text-align:left; font-size:0.9em;">
+                    <p style="margin:0 0 8px 0; color:#475569;">Изберете акаунт, чийто финансов достъп да бъде отключен:</p>
+                    <select id="swalUnlockFinUser" class="swal2-select" style="width:100%; margin:0; box-sizing:border-box;">${optionsHtml}</select>
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: '🔓 Отключи достъпа',
+            cancelButtonText: 'Отказ',
+            confirmButtonColor: '#16a34a',
+            preConfirm: () => document.getElementById('swalUnlockFinUser')?.value || ''
+        });
+        if (!selectedUser) return;
+        const { data: unlRes, error: unlErr } = await client.rpc('unlock_finance_pin', { p_user_key: selectedUser });
+        if (unlErr) throw unlErr;
+        if (!unlRes || unlRes.ok !== true) throw new Error((unlRes && unlRes.error) || 'Неуспешно отключване.');
+        Swal.fire({ icon: 'success', title: '✅ Отключено!', text: `Финансовият достъп за ${selectedUser} е възстановен.`, timer: 2200, showConfirmButton: false });
+    } catch (err) {
+        const msg = String(err.message || err);
+        if (msg.includes('get_finance_pin_lock_statuses') || msg.includes('unlock_finance_pin')) {
+            Swal.fire('⚠️ Нужна е миграция', 'Първо изпълнете setup_fixes_v9.sql в Supabase SQL Editor.', 'warning');
+        } else {
+            Swal.fire('Грешка', msg, 'error');
+        }
+    }
+};
 

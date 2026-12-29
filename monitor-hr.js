@@ -15,6 +15,8 @@ window.onload = async function() {
 function isSystemReportRow(row) {
     if (!row) return true;
     const op = String(row['Оператор'] || '').trim().toUpperCase();
+    const planId = String(row['ID План'] || '').trim().toUpperCase();
+    if (planId.startsWith('PROBA_')) return true;
     return op === 'СИСТЕМА' || op.startsWith('СИСТЕМА ') || op.startsWith('СИСТЕМА(') || op.includes('💉 СИСТЕМА') || op.includes('СИСТЕМА (');
 }
 
@@ -300,15 +302,16 @@ function renderDashboard(chekiraniyaData, otchetiData, emailToName, selectedDate
         
         let rawPIds = plan.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
         let taskKey = `${name.toLowerCase()}___${plan.toLowerCase()}___${detail.toLowerCase()}___${op.toLowerCase()}`;
+        let baseOpKey = `${name.toLowerCase()}___${detail.toLowerCase()}___${op.toLowerCase()}`;
         
         if (status !== 'Започната' && (rawPIds.includes('СВРЪХПРОИЗВОДСТВО') || rawPIds.includes('ДООТЧИТАНЕ_ДЕФИЦИТ'))) {
-            closedExcessTasks.add(taskKey);
+            closedExcessTasks.add(baseOpKey);
         }
 
         if (!latestStatusPerTask[taskKey]) {
             latestStatusPerTask[taskKey] = status;
             
-            if (status === 'Започната' && !closedExcessTasks.has(taskKey)) {
+            if (status === 'Започната' && !closedExcessTasks.has(baseOpKey)) {
                 let startTime = new Date(normalizeIso(row['Време Старт'] || row['Дата']));
                 const normName = normalizePersonKey(name);
                 const lastUserCheckin = latestCheckins[normName];

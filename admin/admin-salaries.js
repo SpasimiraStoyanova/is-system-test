@@ -242,8 +242,11 @@ function parseSafeSalDate(raw) {
         const [y, m, d] = s.split('-').map(Number);
         return new Date(y, m - 1, d, 12, 0, 0);
     }
-    if (!s.endsWith('Z') && !s.includes('+') && !/\-\d{2}:?\d{2}$/.test(s)) {
-        s += 'Z';
+    if (window.MesDates && typeof window.MesDates.normalizeUtcIsoString === 'function') {
+        s = window.MesDates.normalizeUtcIsoString(s);
+    } else {
+        if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)) s = s.replace(/\s+/, 'T');
+        if (!s.endsWith('Z') && !s.includes('+') && !/\-\d{2}:?\d{2}$/.test(s)) s += 'Z';
     }
     const dt = new Date(s);
     return isNaN(dt.getTime()) ? null : dt;
@@ -289,7 +292,8 @@ function classifySalCheckinLocationAnomaly(row) {
             const dl = (wLng - parts[1]) * Math.PI / 180;
             const a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
             const dist = Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
-            if (dist > 260) {
+            const radiusMeters = (window.MesDates && window.MesDates.WORKSHOP_GEO && Number(window.MesDates.WORKSHOP_GEO.radiusMeters)) || 200;
+            if (dist > radiusMeters) {
                 return { type: 'outside', label: `🚨 Извън обекта (~${dist} м)`, reason: note || `${dist} м от цеха` };
             }
             return null;
@@ -1137,6 +1141,7 @@ function renderSalariesLayout() {
                     <button type="button" class="btn-primary" onclick="openPositionLevelMatrixModal()" style="padding:7px 13px; font-size:0.86em; background:#7c3aed;">📋 Матрица Нива</button>
                     <button type="button" class="btn-primary" onclick="exportSalariesToExcel()" style="padding:7px 13px; font-size:0.86em; background:#059669;">📥 Excel</button>
                     ${(typeof window.canChangeFinancePin === 'function' && window.canChangeFinancePin()) ? `<button type="button" class="btn-primary" onclick="if(window.openChangeFinancePinModal) window.openChangeFinancePinModal()" style="padding:7px 13px; font-size:0.86em; background:#0f766e;" title="Смени финансовата парола">🔑 Смени парола</button>` : ''}
+                    ${(!isViewer && typeof window.canChangeFinancePin === 'function' && window.canChangeFinancePin()) ? `<button type="button" class="btn-primary" onclick="if(window.openUnlockFinancePinModal) window.openUnlockFinancePinModal()" style="padding:7px 13px; font-size:0.86em; background:#0369a1;" title="Отключи блокирани акаунти с грешна финансова парола">🔓 Отключи ФП</button>` : ''}
                     <button type="button" class="btn-primary" onclick="if(window.lockFinanceAccess) window.lockFinanceAccess()" style="padding:7px 13px; font-size:0.86em; background:#dc2626;" title="Заключи финансовата информация с ПИН">🔒 Заключи</button>
                     ${isViewer ? '' : `
                     <button type="button" class="btn-primary" onclick="saveMonthlySalariesToDb('Чернова')" style="padding:7px 13px; font-size:0.86em; background:#475569;">💾 Чернова</button>
@@ -1832,8 +1837,9 @@ window.openManagerScoreModal = function (idx) {
         confirmButtonText: isViewer ? 'Затвори' : '💾 Запази оценката',
         cancelButtonText: 'Отказ',
         confirmButtonColor: '#2563eb'
-    }).then(res => {
+    }).then(async res => {
         if (res.isConfirmed && !isViewer) {
+            if (!(await ensureSalaryWriteAccess())) return;
             const pct = Math.min(100, Math.max(0, parseFloat(document.getElementById('mgrScoreInp')?.value) || 0));
             const note = (document.getElementById('mgrNoteInp')?.value || '').trim();
             if (pct < 100 && !note) {
@@ -2112,6 +2118,7 @@ window.openBonusRulesModal = function () {
         confirmButtonColor: '#2563eb'
     }).then(async res => {
         if (res.isConfirmed && !isViewer) {
+            if (!(await ensureSalaryWriteAccess())) return;
             const rulesToSave = Array.isArray(window._draftSalaryRules) ? window._draftSalaryRules : [];
             try {
                 for (const rule of rulesToSave) {

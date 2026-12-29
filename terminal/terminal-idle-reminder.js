@@ -17,6 +17,7 @@ function parseReminderUtcMs(dStr) {
         return window.parseSafeUtcDate(dStr).getTime();
     }
     let s = String(dStr).trim();
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)) s = s.replace(/\s+/, 'T');
     if (s.includes('T') && !s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) {
         s += 'Z';
     }
@@ -177,7 +178,8 @@ async function checkIdleWorkerReminder() {
         const reminders = reminderData || [];
         const latestReminder = reminders.length > 0 ? reminders[0] : null;
 
-        // 5. Търсим в otcheti за ДНЕС: има ли поета незавършена задача (независимо на коя машина) и кога е последният завършен отчет
+        // 5. Търсим в otcheti за последните 36 часа: има ли поета незавършена задача (независимо от вчера/днес) и кога е последният завършен отчет
+        const since36hIso = new Date(now.getTime() - 36 * 60 * 60 * 1000).toISOString();
         let hasOpenClaimedTaskInDb = false;
         let lastFinishedTime = null;
         try {
@@ -187,11 +189,11 @@ async function checkIdleWorkerReminder() {
                 opCandidates.map(opVal =>
                     client
                         .from('otcheti')
-                        .select('"ID Детайл", "Операция", "Дата", "Статус"')
+                        .select('"ID Детайл", "Операция", "Дата", "Статус", "ID План"')
                         .eq('Оператор', opVal)
-                        .gte('Дата', startOfTodayIso)
+                        .gte('Дата', since36hIso)
                         .order('Дата', { ascending: false })
-                        .limit(100)
+                        .limit(200)
                 )
             );
             const repData = repResults
@@ -203,7 +205,9 @@ async function checkIdleWorkerReminder() {
                 repData.forEach(r => {
                     const st = String(r['Статус'] || '').trim();
                     const ts = r['Дата'] ? parseReminderUtcMs(r['Дата']) : NaN;
-                    const pairKey = `${String(r['ID Детайл'] || '').trim().toLowerCase()}___${String(r['Операция'] || '').trim().toLowerCase()}`;
+                    const rawPid = String(r['ID План'] || '').trim().toUpperCase();
+                    const pCat = rawPid.startsWith('PROBA_') ? 'PROBA' : (rawPid === 'БУФЕРИ' ? 'BUF' : 'PLAN');
+                    const pairKey = `${pCat}___${String(r['ID Детайл'] || '').trim().toLowerCase()}___${String(r['Операция'] || '').trim().toLowerCase()}`;
                     if (!(pairKey in latestStatusByTask)) {
                         latestStatusByTask[pairKey] = st;
                         if (st === 'Започната') hasOpenClaimedTaskInDb = true;
