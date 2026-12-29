@@ -308,7 +308,26 @@ async function checkIdleWorkerReminder() {
             return;
         }
 
-        // 6. СЪЗДАВАМЕ НАПОМНЯНЕ
+        // 6. СЪЗДАВАМЕ НАПОМНЯНЕ (със свежа проверка срещу дублиране с workplace-tasks.html)
+        const { data: freshRecent } = await client
+            .from('task_reminders')
+            .select('*')
+            .eq('reminder_date', todayStr)
+            .eq('worker_email', cleanEmail)
+            .order('sent_at', { ascending: false })
+            .limit(1);
+        const freshLast = freshRecent && freshRecent[0] ? freshRecent[0] : null;
+        if (freshLast) {
+            if (freshLast.status === 'SENT' && !freshLast.read_at) {
+                showBlockingIdleTaskReminder(freshLast);
+                return;
+            }
+            const freshSentMs = freshLast.sent_at ? parseReminderUtcMs(freshLast.sent_at) : NaN;
+            if (!isNaN(freshSentMs) && (now.getTime() - freshSentMs) < 10 * 60 * 1000) {
+                return;
+            }
+        }
+
         const insertPayload = {
             reminder_date: todayStr,
             worker_name: currentOperator || currentEmail,
@@ -328,18 +347,43 @@ async function checkIdleWorkerReminder() {
             .single();
 
         if (!insErr && created) {
+            // Защита при едновременно вмъкване в същата секунда (побеждава най-малкото id)
+            const recentWindowIso = new Date(now.getTime() - 60 * 1000).toISOString();
+            const { data: dupRows } = await client
+                .from('task_reminders')
+                .select('id, sent_at, status, read_at')
+                .eq('reminder_date', todayStr)
+                .eq('worker_email', cleanEmail)
+                .gte('sent_at', recentWindowIso)
+                .order('id', { ascending: true })
+                .limit(2);
+            if (dupRows && dupRows.length > 1 && String(dupRows[0].id) !== String(created.id)) {
+                await client.from('task_reminders').delete().eq('id', created.id);
+                if (dupRows[0].status === 'SENT' && !dupRows[0].read_at) {
+                    showBlockingIdleTaskReminder({ ...created, id: dupRows[0].id, sent_at: dupRows[0].sent_at });
+                }
+                return;
+            }
             reminderToShow = created;
         } else if (insErr) {
             console.warn('task_reminders insert notice:', insErr.message);
-            // Ако уникалното ограничение все още съществува в базата данни, обновяваме само последния днешен запис:
+            // Ако уникалното ограничение все още съществува в базата данни, проверяваме cooldown преди обновяване
             const { data: existingRows } = await client
                 .from('task_reminders')
-                .select('id')
+                .select('id, sent_at, status, read_at')
                 .eq('reminder_date', todayStr)
                 .eq('worker_email', cleanEmail)
                 .order('sent_at', { ascending: false })
                 .limit(1);
             if (existingRows && existingRows.length > 0) {
+                const ex = existingRows[0];
+                const exSentMs = ex.sent_at ? parseReminderUtcMs(ex.sent_at) : NaN;
+                if (!isNaN(exSentMs) && (now.getTime() - exSentMs) < 10 * 60 * 1000) {
+                    if (ex.status === 'SENT' && !ex.read_at) {
+                        showBlockingIdleTaskReminder(ex);
+                    }
+                    return;
+                }
                 const { data: updated } = await client
                     .from('task_reminders')
                     .update({
@@ -350,7 +394,7 @@ async function checkIdleWorkerReminder() {
                         available_blue_tasks: unblockedBlueTasks.length,
                         notes: insertPayload.notes
                     })
-                    .eq('id', existingRows[0].id)
+                    .eq('id', ex.id)
                     .select()
                     .maybeSingle();
                 reminderToShow = updated;

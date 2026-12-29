@@ -3199,7 +3199,9 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
             let lastFinished = null;
             workerReports.forEach(rep => {
                 const st = String(rep['Статус'] || '').trim();
-                const pairKey = `${String(rep['ID Детайл'] || '').trim().toLowerCase()}___${String(rep['Операция'] || '').trim().toLowerCase()}`;
+                const rawPid = String(rep['ID План'] || '').trim().toUpperCase();
+                const pCat = rawPid.startsWith('PROBA_') ? 'PROBA' : (rawPid === 'БУФЕРИ' ? 'BUF' : 'PLAN');
+                const pairKey = `${pCat}___${String(rep['ID Детайл'] || '').trim().toLowerCase()}___${String(rep['Операция'] || '').trim().toLowerCase()}`;
                 if (!(pairKey in latestPairStatus)) {
                     latestPairStatus[pairKey] = st;
                     if (st === 'Започната') hasActiveTaskNow = true;
@@ -3265,7 +3267,22 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                 continue;
             }
 
-            // Д. Всички условия са изпълнени: изпращаме напомняне!
+            // Д. Свежа проверка срещу дублиране с таблета на оператора преди изпращане
+            const { data: freshRecent } = await client
+                .from('task_reminders')
+                .select('id, sent_at, status, read_at')
+                .eq('reminder_date', todayStr)
+                .eq('worker_email', worker.email)
+                .order('sent_at', { ascending: false })
+                .limit(1);
+            const freshLast = freshRecent && freshRecent[0] ? freshRecent[0] : null;
+            if (freshLast && !isManualTrigger) {
+                if (freshLast.status === 'SENT' && !freshLast.read_at) continue;
+                const freshSentMs = freshLast.sent_at ? parseCentralUtcMs(freshLast.sent_at) : NaN;
+                if (!isNaN(freshSentMs) && (now.getTime() - freshSentMs) < 10 * 60 * 1000) continue;
+            }
+
+            // Изпращаме напомняне!
             const insertPayload = {
                 reminder_date: todayStr,
                 worker_name: worker.name,
@@ -3285,17 +3302,36 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                 .single();
 
             if (!insErr && created) {
+                // Защита при едновременно вмъкване в същата секунда (побеждава най-малкото id)
+                const recentWindowIso = new Date(now.getTime() - 60 * 1000).toISOString();
+                const { data: dupRows } = await client
+                    .from('task_reminders')
+                    .select('id')
+                    .eq('reminder_date', todayStr)
+                    .eq('worker_email', worker.email)
+                    .gte('sent_at', recentWindowIso)
+                    .order('id', { ascending: true })
+                    .limit(2);
+                if (dupRows && dupRows.length > 1 && String(dupRows[0].id) !== String(created.id)) {
+                    await client.from('task_reminders').delete().eq('id', created.id);
+                    continue;
+                }
                 createdReminder = created;
             } else if (insErr) {
                 console.warn('workplace-tasks insert notice:', insErr.message);
                 const { data: latestExisting } = await client
                     .from('task_reminders')
-                    .select('id')
+                    .select('id, sent_at, status, read_at')
                     .eq('reminder_date', todayStr)
                     .eq('worker_email', worker.email)
                     .order('sent_at', { ascending: false })
                     .limit(1);
                 if (latestExisting && latestExisting[0] && latestExisting[0].id) {
+                    const ex = latestExisting[0];
+                    const exSentMs = ex.sent_at ? parseCentralUtcMs(ex.sent_at) : NaN;
+                    if (!isManualTrigger && !isNaN(exSentMs) && (now.getTime() - exSentMs) < 10 * 60 * 1000) {
+                        continue;
+                    }
                     const { data: updated, error: updRemErr } = await client
                         .from('task_reminders')
                         .update({
@@ -3306,7 +3342,7 @@ async function scanAndSendIdleRemindersCentral(isManualTrigger = false) {
                             available_blue_tasks: readyTasks.length,
                             notes: centralReason
                         })
-                        .eq('id', latestExisting[0].id)
+                        .eq('id', ex.id)
                         .select()
                         .single();
                     if (updRemErr) {
