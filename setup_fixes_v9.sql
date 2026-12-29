@@ -251,8 +251,8 @@ REVOKE ALL ON FUNCTION public._adjust_inventory_stock(text, text, numeric, boole
 CREATE OR REPLACE FUNCTION public.adjust_inventory_atomic(
     p_det text,
     p_op text,
-    p_expected_qty numeric,
     p_delta numeric,
+    p_expected_qty numeric,
     p_mode text DEFAULT 'adjust',
     p_admin_name text DEFAULT 'Администратор'
 )
